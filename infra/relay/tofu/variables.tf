@@ -1,3 +1,8 @@
+variable "state_bucket" {
+  description = "S3 bucket name for OpenTofu remote state (set via TF_VAR_state_bucket)."
+  type        = string
+}
+
 variable "hub_region" {
   description = "AWS region storing the SSM parameters under ssm_prefix."
   type        = string

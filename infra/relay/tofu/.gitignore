@@ -4,4 +4,4 @@
 terraform.tfvars
 *.auto.tfvars
 crash.log
-backend.tf
+.infisical.json

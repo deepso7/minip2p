@@ -35,9 +35,22 @@ infra/relay/scripts/seed-keys.sh --identity-file /path/to/identity.key ap-south-
 
 Confirm the printed identity Peer ID is `12D3KooWNAHhp6rp11SvCDA84zua3hhEYTLNjgKmEDmt1BddtLdf`. Existing keys are never overwritten; rerunning checks that every public `mesh-peer-id` parameter matches its stored backbone key.
 
-### 2. Optional: configure S3 remote state
+### 2. Configure the remote state bucket
 
-Copy `tofu/backend.tf.example` to `tofu/backend.tf` (gitignored) and set your S3 bucket name. OpenTofu 1.10+ uses native S3 lockfiles (`use_lockfile = true`, no DynamoDB table required).
+`tofu/backend.tf` stores OpenTofu state in S3 with native lockfiles (`use_lockfile = true`, no DynamoDB table required) and reads the bucket name from `TF_VAR_state_bucket`.
+
+Export `TF_VAR_state_bucket` directly (or inject it from Infisical / CI secrets, e.g. `infisical run --env=prod -- …`) before running any `tofu` or `deploy.sh` command. If the bucket does not exist yet:
+
+```bash
+aws s3api create-bucket --bucket "$TF_VAR_state_bucket" --region ap-south-1 \
+  --create-bucket-configuration LocationConstraint=ap-south-1
+aws s3api put-public-access-block --bucket "$TF_VAR_state_bucket" --region ap-south-1 \
+  --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+aws s3api put-bucket-versioning --bucket "$TF_VAR_state_bucket" --region ap-south-1 \
+  --versioning-configuration Status=Enabled
+aws s3api put-bucket-encryption --bucket "$TF_VAR_state_bucket" --region ap-south-1 \
+  --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+```
 
 ### 3. Create the Route 53 zone and delegate DNS from Cloudflare
 

@@ -1,8 +1,8 @@
 terraform {
   backend "s3" {
-    bucket       = "YOUR-OPENTOFU-STATE-BUCKET"
+    bucket       = var.state_bucket
     key          = "minip2p/relay/terraform.tfstate"
-    region       = "ap-south-1"
+    region       = var.hub_region
     encrypt      = true
     use_lockfile = true
   }
