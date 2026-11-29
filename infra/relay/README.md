@@ -1,180 +1,141 @@
 # Relay infrastructure
 
-This directory holds the relay container image (`Dockerfile`, published as `ghcr.io/deepso7/minip2p-relay`) and the runbook for the project's public relay, `relay.minip2p.com`. Its user-facing addresses are on the docs site at [Public relay](../../docs/md/docs/reference/public-relay.mdx).
+This directory holds the relay container image (`Dockerfile`, published as `ghcr.io/deepso7/minip2p-relay`), the OpenTofu stack (`tofu/`) for the multi-region public relay mesh behind `relay.minip2p.com`, and the helper scripts (`scripts/`) for key seeding and rolling SSM deploys. User-facing addresses live on the docs site at [Public relay](../../docs/md/docs/reference/public-relay.mdx).
 
-## `relay.minip2p.com`
+## Architecture
 
-- **Instance:** `i-06975a5524fb8024d` (`t3.micro`, Ubuntu, `ap-south-1c`). Log in as `ubuntu`.
-- **DNS:** `A 13.200.143.202` and `AAAA 2406:da1a:515:6cb6:8928:6c77:ed2:2ebe`. The IPv4 address is the instance's auto-assigned public IP, not an Elastic IP: stopping and starting the instance changes it, and the `A` record must follow. A reboot keeps it.
-- **Security groups:** `relay-server-sg` allows TCP and UDP `19876` (relay) and TCP `80` (certbot's HTTP-01 challenge).
-- **Peer ID:** `12D3KooWNAHhp6rp11SvCDA84zua3hhEYTLNjgKmEDmt1BddtLdf`, from `/var/lib/minip2p-relay/identity.key`. Losing that file changes the peer ID and breaks every published address, so back it up before replacing the instance.
-- **Service:** the systemd unit `minip2p-relay` from `minip2p-relay service install`, announcing `/dns/relay.minip2p.com/tcp/19876` and `/dns/relay.minip2p.com/udp/19876/quic-v1`, with WebTransport on a Let's Encrypt certificate. Its options live in `/etc/minip2p-relay/relay.toml`; change them with `sudoedit` and `sudo minip2p-relay service restart`.
+`relay.minip2p.com` runs as a multi-region relay mesh ([plan](../../docs/plans/relay-mesh.md), [ADR 0027](../../docs/adr/0027-relay-mesh-two-identities-and-single-hop-forwarding.md), [ADR 0028](../../docs/adr/0028-relay-mesh-identity-signed-membership.md)):
 
-### Operate it
+- **Default regions:** `ap-south-1` (Mumbai), `eu-central-1` (Frankfurt), `us-east-1` (N. Virginia), defined in `tofu/variables.tf`.
+- **Single public identity:** every node loads the same Ed25519 key (`12D3KooWNAHhp6rp11SvCDA84zua3hhEYTLNjgKmEDmt1BddtLdf`) from SSM Parameter Store (`/minip2p/relay/identity-key` in `ap-south-1`).
+- **Stable backbone identities:** each region has its own backbone key in SSM (`/minip2p/relay/mesh-key/<region>`, SecureString) and its public backbone Peer ID in `/minip2p/relay/mesh-peer-id/<region>` (String). Private keys never enter git or OpenTofu state, and replacing an EC2 instance keeps both its Elastic IP and backbone Peer ID.
+- **Shared config:** every node runs the same `relay.toml` (`minip2p-relay` skips its own entry in `[mesh] members`).
+- **Networking:** each region gets a dedicated dual-stack VPC, Elastic IP (IPv4), auto-assigned public IPv6, TCP/UDP `19876` open publicly, UDP `19877` open only to the other regions' Elastic IPs, and no SSH or HTTP ports.
+- **Least-privilege IAM:** nodes get SSM Session Manager / Run Command transport actions without wildcard `ssm:GetParameter*`, read-only `ssm:GetParameter` scoped to `/minip2p/relay/{identity-key,mesh-key/*}`, and Route 53 DNS-01 access scoped to `_acme-challenge.relay.minip2p.com` (`TXT` only).
+- **DNS & TLS:** `relay.minip2p.com` is delegated from Cloudflare to a Route 53 hosted zone with latency-routed `A` and `AAAA` records and independent IPv4 and IPv6 TCP `19876` health checks per region. Each node issues and renews its own Let's Encrypt ECDSA certificate via `certbot-dns-route53` on a per-region staggered schedule (`certbot.timer.d/stagger.conf`), and `minip2p-relay` live-reloads it without restarting.
+- **Operations:** AWS SSM handles shell access (`deploy.sh shell`) and rolling upgrades/config pushes (`deploy.sh upgrade`, `deploy.sh sync-config`).
 
-```bash
-minip2p-relay service status
-minip2p-relay service logs
-```
+## First-time setup (fresh multi-region deployment)
 
-A healthy start logs the peer ID, TCP, QUIC, and WebTransport listeners on IPv4 and IPv6, then `webtransport=/dns/relay.minip2p.com/udp/19876/quic-v1/webtransport/p2p/…` and `webtransport_certificate_not_after=…`.
+Prerequisites: `tofu` (>= 1.10), `aws` CLI with admin credentials, `jq`, `python3`, and the AWS Session Manager plugin (for `deploy.sh shell`).
 
-Upgrade to the latest release:
+### 1. Seed keys in SSM Parameter Store
 
-```bash
-curl -fsSL https://minip2p.com/install/relay.sh | sh
-sudo minip2p-relay service restart
-```
-
-### Move to the config file
-
-Releases before the config file baked every option into the unit's `ExecStart`. After upgrading the binary, reinstall once from a config with the current WebTransport paths. The unit then runs `minip2p-relay --config /etc/minip2p-relay/relay.toml` and never changes again:
-
-```toml
-# relay.toml
-hostname = "relay.minip2p.com"
-
-[webtransport]
-cert = "/etc/minip2p-relay/tls/fullchain.pem"
-key = "/etc/minip2p-relay/tls/privkey.pem"
-```
+Copy the existing Mumbai relay's `identity.key` into SSM and generate per-region backbone keys:
 
 ```bash
-sudo minip2p-relay service install --config relay.toml
-minip2p-relay service logs
+infra/relay/scripts/seed-keys.sh --from-ssh ubuntu@aws ap-south-1 eu-central-1 us-east-1
 ```
 
-The logs must show the same peer ID and `webtransport=/dns/relay.minip2p.com/udp/19876/quic-v1/webtransport/p2p/…`. Without that line the `[webtransport]` section is missing or wrong, and browsers can't connect.
-
-### Certificate
-
-Certbot owns the `relay.minip2p.com` lineage, issued with `--standalone --key-type ecdsa`. Its deploy hook, `/usr/local/sbin/minip2p-relay-cert-hook`, copies `fullchain.pem` and `privkey.pem` into `/etc/minip2p-relay/tls/` (root:minip2p-relay, 0640). The relay polls those files every 30 seconds and reloads them without a restart, logging `[relay] webtransport certificate reloaded not_after=…`. A rejected file (unreadable, mismatched key, expired) logs `[relay] webtransport certificate reload failed, still serving the previous one: …` instead. If neither line follows a renewal, the hook didn't run.
-
-Certbot renews about 30 days before expiry. To test the whole path:
+Or if you already backed up `identity.key` locally:
 
 ```bash
-sudo certbot renew --cert-name relay.minip2p.com --force-renewal
-sudo openssl x509 -noout -enddate -in /etc/letsencrypt/live/relay.minip2p.com/fullchain.pem
-minip2p-relay service logs
+infra/relay/scripts/seed-keys.sh --identity-file /path/to/identity.key ap-south-1 eu-central-1 us-east-1
 ```
 
-Within a minute, the logs should show a `certificate reloaded` line timestamped after the renewal, whose `not_after` matches the `notAfter` that `openssl` printed.
+Confirm the printed identity Peer ID is `12D3KooWNAHhp6rp11SvCDA84zua3hhEYTLNjgKmEDmt1BddtLdf`. Existing keys are never overwritten; rerunning checks that every public `mesh-peer-id` parameter matches its stored backbone key.
 
-The full setup, including the hook's contents, is in the [WebTransport CA certificates plan](../../docs/plans/webtransport-ca-certificates.md#ops-relayminip2pcom) and [Stable browser addresses](../../docs/md/docs/rust/webtransport-certificates.mdx).
+### 2. Optional: configure S3 remote state
 
-## Relay mesh runbook
+Copy `tofu/backend.tf.example` to `tofu/backend.tf` (gitignored) and set your S3 bucket name. OpenTofu 1.10+ uses native S3 lockfiles (`use_lockfile = true`, no DynamoDB table required).
 
-Not carried out yet. These steps turn `relay.minip2p.com` into a relay mesh: several regions behind one address, with geo DNS sending each client to the nearest one ([plan](../../docs/plans/relay-mesh.md#ops-relayminip2pcom-as-a-mesh), [ADR 0027](../../docs/adr/0027-relay-mesh-two-identities-and-single-hop-forwarding.md)). Every node runs with the current `identity.key`, so the peer ID and every published address stay the same. Each node also has its own backbone key and links to the others on UDP `19877`.
+### 3. Create the Route 53 zone and delegate DNS from Cloudflare
 
-### Regions
-
-| Region                     | Role                                     |
-| -------------------------- | ---------------------------------------- |
-| `ap-south-1` (Mumbai)      | the current instance; keeps its identity |
-| `eu-central-1` (Frankfurt) | new                                      |
-| `us-east-1`                | new                                      |
-
-Give every node an Elastic IP, Mumbai included: the current instance has an auto-assigned IPv4 address that changes on stop/start, and member entries and DNS records need fixed addresses. Attach Mumbai's before any DNS change, and update its `A` record to it. Keep NTP running on every node (Ubuntu's default `systemd-timesyncd` is enough): reservation expiries cross the backbone as UNIX seconds.
-
-### Keys
-
-- **Public identity.** Mumbai keeps `/var/lib/minip2p-relay/identity.key`. `service install` refuses to replace an existing identity, so Mumbai never imports one. Copy the key once into SSM Parameter Store as a SecureString, readable only by the relay instances' role. On Mumbai, with credentials allowed to write the parameter:
-
-  ```bash
-  sudo aws ssm put-parameter --region ap-south-1 --name /minip2p/relay/identity-key \
-    --type SecureString --value file:///var/lib/minip2p-relay/identity.key
-  ```
-
-  Each new node fetches the key into a file only root can read, imports it on its first install (below), and deletes the copy. The stored value keeps the file's trailing newline and `--output text` adds another, which `--import-key` rejects, so the fetch strips whitespace and keeps only the 64 hex characters:
-
-  ```bash
-  sudo sh -c 'umask 077; aws ssm get-parameter --region ap-south-1 --name /minip2p/relay/identity-key \
-    --with-decryption --query Parameter.Value --output text | tr -d "[:space:]" > /root/identity.key'
-  ```
-
-- **Backbone keys.** `service install` with a `[mesh]` section creates each node's own at `/var/lib/minip2p-relay/mesh.key`, and prints its backbone address as `mesh_member_candidate=/ip4/0.0.0.0/udp/19877/quic-v1/p2p/<backbone peer ID>`. Put the node's Elastic IP in place of `0.0.0.0` to get its member entry, `/ip4/<elastic ip>/udp/19877/quic-v1/p2p/<backbone peer ID>`. The shared identity signs each backbone key, so nodes accept each other without a member list to check against.
-
-A breach of any node exposes the public identity for the whole mesh, and replacing it changes every published address: no SSH open to the world, and nothing but the relay role can read the parameter.
-
-### Security groups
-
-Each node's group opens UDP `19877` only to the other members' Elastic IPs. The public ports (TCP and UDP `19876`) stay as they are. Once every node renews over DNS-01 (below), TCP `80` can close.
-
-### DNS
-
-`minip2p.com` stays on Cloudflare, whose geo steering needs the paid Load Balancing add-on. Instead, delegate `relay.minip2p.com` to Route 53:
-
-1. Create a public hosted zone `relay.minip2p.com` in Route 53, and add its four name servers in Cloudflare as `NS` records for `relay`. Remove the old `A`/`AAAA` records for `relay` in Cloudflare in the same change, since a name can't have both `NS` and address records.
-2. Before the delegation, recreate the current single `A` and `AAAA` records in the new zone, so the cutover itself changes nothing.
-3. Create one Route 53 health check per node: TCP on the node's Elastic IP, port `19876`. Route 53 can't probe UDP, so TCP stands in for the node being up.
-4. When the rollout reaches it, replace the single records with one latency-routed `A` record per region (the node's Elastic IP) and one `AAAA` per region (the node's IPv6 address), each with its region's set identifier and health check. Use plain records, not alias records, so each carries its health check directly ([how Route 53 chooses records](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-how-route-53-chooses-records.html)). A dead node then drops out of DNS.
-
-### Certificates
-
-Behind geo DNS, Let's Encrypt's HTTP-01 check reaches whichever region its vantage points resolve to, so every node switches to DNS-01 through the Route 53 zone. Each node issues its own certificate:
+Create the hosted zone first so `certbot-dns-route53` can pass Let's Encrypt DNS-01 on first boot:
 
 ```bash
-sudo apt install python3-certbot-dns-route53
-sudo certbot certonly --dns-route53 -d relay.minip2p.com --key-type ecdsa \
-  --cert-name relay.minip2p.com \
-  --deploy-hook /usr/local/sbin/minip2p-relay-cert-hook
+tofu -chdir=infra/relay/tofu init
+tofu -chdir=infra/relay/tofu apply -target=aws_route53_zone.relay
+tofu -chdir=infra/relay/tofu output route53_name_servers
 ```
 
-Mumbai already holds this certificate, issued over HTTP-01, and `certonly` can keep it without saving the new method. Switch its renewal instead (Certbot 2.3 or newer):
+If live traffic depends on the existing Mumbai instance during cutover, copy its current `A` (`13.200.143.202`) and `AAAA` (`2406:da1a:515:6cb6:8928:6c77:ed2:2ebe`) records into the Route 53 zone before changing Cloudflare so there is never an empty zone during delegation.
+
+In Cloudflare (`minip2p.com` DNS):
+
+1. Remove the old `A` and `AAAA` records for `relay`.
+2. Add four `NS` records for `relay` pointing to the four name servers printed above (DNS only / unproxied).
+3. Wait until `dig +short NS relay.minip2p.com` returns the Route 53 name servers.
+
+### 4. Provision the nodes and verify the mesh
+
+If you seeded temporary legacy records in step 3, provision the network, compute, and health checks first so the mesh is verified before cutting DNS over:
 
 ```bash
-sudo certbot reconfigure --cert-name relay.minip2p.com --dns-route53 \
-  --deploy-hook /usr/local/sbin/minip2p-relay-cert-hook
+tofu -chdir=infra/relay/tofu apply \
+  -target=aws_eip_association.relay \
+  -target=aws_route53_health_check.relay_v4 \
+  -target=aws_route53_health_check.relay_v6 \
+  -target=aws_vpc_security_group_ingress_rule.mesh_udp \
+  -target=aws_vpc_security_group_ingress_rule.public_tcp_v4 \
+  -target=aws_vpc_security_group_ingress_rule.public_tcp_v6 \
+  -target=aws_vpc_security_group_ingress_rule.public_udp_v4 \
+  -target=aws_vpc_security_group_ingress_rule.public_udp_v6
 ```
 
-On every node, check that `/etc/letsencrypt/renewal/relay.minip2p.com.conf` says `authenticator = dns-route53` and that `sudo certbot renew --cert-name relay.minip2p.com --dry-run` passes before closing TCP `80`.
+If no live clients depend on the old instance yet, skip the targeted apply and run `tofu -chdir=infra/relay/tofu apply` directly.
 
-The instance role needs, as in the [plugin's policy](https://certbot-dns-route53.readthedocs.io/en/stable/#credentials), `route53:ListHostedZones` and `route53:GetChange` on resource `*`, and `route53:ChangeResourceRecordSets` on the `relay.minip2p.com` zone only, limited to the challenge record with the condition `ForAllValues:StringEquals` `route53:ChangeResourceRecordSetsNormalizedRecordNames` = `_acme-challenge.relay.minip2p.com`. The deploy hook and live reload stay as in [Certificate](#certificate); set up the hook and `/etc/minip2p-relay/tls` on each new node as described there. Three nodes stay under Let's Encrypt's limit of 5 duplicate certificates per week, but the forced-renewal test counts against it, so test one node at a time.
+Cloud-init staggers initial Certbot issuance by 90 seconds per region (and assigns each region its explicit unique UTC renewal hour from `regions.<name>.renew_hour` in `certbot.timer.d/stagger.conf`), pulls the keys from SSM, installs `minip2p-relay`, and starts the full mesh. After ~4–5 minutes, verify every node is up and synced:
 
-### Rollout
-
-Mumbai's `relay.toml` lists no members:
-
-```toml
-hostname = "relay.minip2p.com"
-
-[webtransport]
-cert = "/etc/minip2p-relay/tls/fullchain.pem"
-key = "/etc/minip2p-relay/tls/privkey.pem"
-
-[mesh]
-members = []
+```bash
+infra/relay/scripts/deploy.sh status
 ```
 
-1. **Mumbai alone.** Upgrade it to the mesh release and install it from that config. It behaves as today:
+Each node should report `active`, Peer ID `12D3KooWNAHhp6rp11SvCDA84zua3hhEYTLNjgKmEDmt1BddtLdf`, `webtransport=/dns/relay.minip2p.com/…`, and `mesh member=<id> synced` for every other region.
 
-   ```bash
-   sudo minip2p-relay service install --config relay.toml
-   minip2p-relay service logs
-   ```
+### 5. Publish latency DNS and retire the legacy Mumbai instance
 
-   Install prints `mesh_member_candidate=/ip4/0.0.0.0/udp/19877/quic-v1/p2p/<backbone id>` (and an `/ip6/::` line). Put the Elastic IP in place of `0.0.0.0` to get its member entry, and check it against the `mesh listening=` log line.
+If you ran the zero-downtime path in steps 3–4, replace the legacy `A` and `AAAA` records with the latency-routed records in one transactional `aws route53 change-resource-record-sets` batch (deleting the legacy simple records and creating the per-region latency records with their health checks in the same batch so resolvers never cache an empty answer), then import each record into OpenTofu (`tofu -chdir=infra/relay/tofu import 'aws_route53_record.relay_a["<region>"]' '<zone_id>_relay.minip2p.com_A_<region>'` and the matching `relay_aaaa` record) and run `tofu -chdir=infra/relay/tofu apply` to confirm zero drift.
 
-2. **New regions, one at a time.** On each new node: attach its Elastic IP, install the relay, fetch the identity key from SSM, and set up its certificate. Its `relay.toml` is Mumbai's with `members` listing every node already running:
+Wait until the Route 53 change status reaches `INSYNC`, and then wait one full interval of the longest previously served legacy `A`/`AAAA` TTL (so resolvers can no longer serve cached legacy addresses). Once `dig relay.minip2p.com` returns the new Elastic IPs and cross-region forwarding works, terminate the legacy standalone instance (`i-06975a5524fb8024d` in `ap-south-1`) and remove its old `relay-server-sg` security group.
 
-   ```toml
-   [mesh]
-   members = [
-     "/ip4/<mumbai eip>/udp/19877/quic-v1/p2p/<mumbai backbone id>",
-     # "/ip4/<frankfurt eip>/udp/19877/quic-v1/p2p/<frankfurt backbone id>",  # for the next node
-   ]
-   ```
+## Day-to-day operations
 
-   Open UDP `19877` between the new node and every running one, then install with the imported identity:
+### Check fleet status and logs
 
-   ```bash
-   sudo minip2p-relay service install --config relay.toml --import-key /root/identity.key \
-     && sudo rm /root/identity.key
-   ```
+```bash
+infra/relay/scripts/deploy.sh status
+infra/relay/scripts/deploy.sh logs ap-south-1 100
+infra/relay/scripts/deploy.sh shell eu-central-1
+```
 
-   Check that its `[relay] peer=` line shows `12D3KooWNAHhp6rp11SvCDA84zua3hhEYTLNjgKmEDmt1BddtLdf`, and build its member entry from its `mesh_member_candidate=` line for the next node's list. The running nodes need no config change or restart: they accept the new node because the shared identity signed its backbone key.
+### Rolling binary upgrade
 
-3. **Check the links,** then **switch DNS.** Every node's logs should show `[relay] mesh member=<id> up`, then `[relay] mesh member=<id> synced entries=<n>`, for every other member; until a member is synced, the node holds CONNECTs that could route to it. Then replace the single records with the latency records (DNS step 4).
-4. **Verify live.** From a client in each region, connect to a peer reserved from another region through `relay.minip2p.com`. The entry node logs `circuit opened … via=<holding node's backbone id>`.
+Upgrades one region at a time via SSM, restarting `minip2p-relay` and waiting for every peer link to reach `synced` before moving to the next region:
 
-`[relay] mesh member=<id> down` means a backbone link dropped; the node that lists the other redials it with backoff. Health checks can't see a backbone partition, so alert on that line. While a link is down, the two nodes answer `NO_RESERVATION` for each other's peers.
+```bash
+infra/relay/scripts/deploy.sh upgrade 0.15.0
+```
+
+Also bump `relay_version` in `tofu/variables.tf` so newly launched or replaced instances install the new version on first boot (existing instances ignore `user_data` changes and are not replaced).
+
+### Add or remove a region
+
+1. **Adding a region** (for example `ap-northeast-1`):
+   - Seed its backbone key: `infra/relay/scripts/seed-keys.sh ap-northeast-1`
+   - Add `"ap-northeast-1" = { vpc_cidr = "10.84.0.0/24", renew_hour = 6 }` to `regions` in `tofu/variables.tf`
+   - Run `tofu -chdir=infra/relay/tofu apply` (opens UDP `19877` on existing nodes, boots the new node with the full member list, and adds its Route 53 latency records)
+   - Sync the updated `relay.toml` to existing nodes: `infra/relay/scripts/deploy.sh sync-config`
+2. **Removing a region:**
+   - Remove the region from `regions` in `tofu/variables.tf`, run `tofu -chdir=infra/relay/tofu apply`, then run `infra/relay/scripts/deploy.sh sync-config` so remaining nodes stop dialing the removed member.
+
+### Replace a single instance
+
+Instances ignore AMI and `user_data` drift by default so routine `tofu apply` runs never replace live relays. To intentionally rebuild one node (for example for a newer Ubuntu AMI) while keeping its Elastic IP and backbone Peer ID:
+
+```bash
+tofu -chdir=infra/relay/tofu apply -replace='aws_instance.relay["ap-south-1"]'
+```
+
+Note Let's Encrypt allows at most 5 duplicate certificates for `relay.minip2p.com` per week; avoid rebuilding all regions repeatedly in the same week (set `certbot_staging = true` when testing provisioning).
+
+### Certificate renewal
+
+Ubuntu's `certbot.timer` (staggered per region via `/etc/systemd/system/certbot.timer.d/stagger.conf`) renews automatically over DNS-01 about 30 days before expiry. The deploy hook `/usr/local/sbin/minip2p-relay-cert-hook` atomically copies `fullchain.pem` and `privkey.pem` into `/etc/minip2p-relay/tls/`, and `minip2p-relay` reloads them within 30 seconds without restarting (`[relay] webtransport certificate reloaded not_after=…`).
+
+To test renewal on one node (without consuming duplicate-cert quota):
+
+```bash
+infra/relay/scripts/deploy.sh shell ap-south-1
+sudo certbot renew --cert-name relay.minip2p.com --dry-run
+```
