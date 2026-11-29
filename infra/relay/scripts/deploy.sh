@@ -23,6 +23,10 @@ for cmd in aws tofu jq base64 python3; do
   command -v "$cmd" >/dev/null 2>&1 || { echo "missing required command: $cmd" >&2; exit 1; }
 done
 
+tmp_dir="$(mktemp -d)"
+chmod 700 "$tmp_dir"
+trap 'rm -rf "$tmp_dir"' EXIT
+
 run_with_timeout() {
   local seconds="$1"
   shift
@@ -85,8 +89,7 @@ run_ssm_shell() {
   not_found_deadline="$(( now + 30 ))"
   deadline="$(( now + 300 ))"
 
-  inv_err="$(mktemp)"
-  trap 'rm -f "$inv_err"' RETURN
+  inv_err="$tmp_dir/ssm-${region}-${instance_id}.err"
 
   while true; do
     now="$(date +%s)"
@@ -179,7 +182,7 @@ for _ in \$(seq 1 30); do
           print ok
         }
       ')
-      if [ "\$synced" -ge "\$expected_count" ]; then
+      if [ "\$synced" -ge "\$expected_count" ] && [ "\$(systemctl show -p InvocationID --value minip2p-relay)" = "\$inv" ]; then
         echo "synced \$synced/\$expected_count peers"
         exit 0
       fi

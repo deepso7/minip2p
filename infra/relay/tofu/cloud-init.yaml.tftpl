@@ -28,11 +28,13 @@ write_files:
 
       dest="/etc/minip2p-relay/tls"
       install -d -o root -g minip2p-relay -m 0750 "$dest"
+      trap 'rm -f "$dest/.fullchain.pem.tmp.$$" "$dest/.privkey.pem.tmp.$$"' EXIT
 
       for file in fullchain.pem privkey.pem; do
-        tmp="$dest/.$file.tmp.$$"
-        install -o root -g minip2p-relay -m 0640 "$expected/$file" "$tmp"
-        mv -f "$tmp" "$dest/$file"
+        install -o root -g minip2p-relay -m 0640 "$expected/$file" "$dest/.$file.tmp.$$"
+      done
+      for file in fullchain.pem privkey.pem; do
+        mv -f "$dest/.$file.tmp.$$" "$dest/$file"
       done
 
   - path: /usr/local/sbin/minip2p-relay-bootstrap

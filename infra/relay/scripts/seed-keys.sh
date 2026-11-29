@@ -195,10 +195,6 @@ ssm_put_secret_file() {
   aws ssm put-parameter --region "$HUB_REGION" --name "$name" --type SecureString --value "file://${src}" >/dev/null
 }
 
-ssm_get_string() {
-  aws ssm get-parameter --region "$HUB_REGION" --name "$1" --query 'Parameter.Value' --output text | tr -d '[:space:]'
-}
-
 seed_identity() {
   local param="${SSM_PREFIX}/identity-key"
   local secret_file="$tmp_dir/identity.key"
@@ -238,9 +234,9 @@ sync_peer_id_param() {
   local expected_id="$2"
   PEER_ID_ACTION="kept"
   if ssm_exists "$id_param"; then
-    local existing_id
-    existing_id="$(ssm_get_string "$id_param")"
-    if [ "$existing_id" = "$expected_id" ]; then
+    local raw
+    raw="$(aws ssm get-parameter --region "$HUB_REGION" --name "$id_param" --output json)"
+    if python3 -c 'import json, sys; raise SystemExit(0 if json.loads(sys.argv[1])["Parameter"]["Value"] == sys.argv[2] else 1)' "$raw" "$expected_id"; then
       return 0
     fi
     aws ssm put-parameter --region "$HUB_REGION" --name "$id_param" --type String --value "$expected_id" --overwrite >/dev/null

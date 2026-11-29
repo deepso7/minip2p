@@ -53,8 +53,8 @@ If live traffic depends on the existing Mumbai instance during cutover, copy its
 
 In Cloudflare (`minip2p.com` DNS):
 
-1. Remove the old `A` and `AAAA` records for `relay`.
-2. Add four `NS` records for `relay` pointing to the four name servers printed above (DNS only / unproxied).
+1. Add four `NS` records for `relay` pointing to the four name servers printed above (DNS only / unproxied).
+2. Remove the old `A` and `AAAA` records for `relay` (the `NS` delegation shadows them, so removing them second avoids a DNS gap).
 3. Wait until `dig +short NS relay.minip2p.com` returns the Route 53 name servers.
 
 ### 4. Provision the nodes and verify the mesh
