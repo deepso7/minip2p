@@ -12,11 +12,15 @@ data "aws_iam_policy_document" "ec2_assume" {
 }
 
 resource "aws_iam_role" "relay" {
-  name               = "minip2p-relay-node"
+  for_each = var.regions
+
+  name               = "minip2p-relay-node-${each.key}"
   assume_role_policy = data.aws_iam_policy_document.ec2_assume.json
 }
 
 data "aws_iam_policy_document" "relay_access" {
+  for_each = var.regions
+
   statement {
     sid = "SsmAgentWithoutWildcardParameterRead"
     actions = [
@@ -52,7 +56,7 @@ data "aws_iam_policy_document" "relay_access" {
     actions = ["ssm:GetParameter"]
     resources = [
       "arn:aws:ssm:${var.hub_region}:${data.aws_caller_identity.current.account_id}:parameter${var.ssm_prefix}/identity-key",
-      "arn:aws:ssm:${var.hub_region}:${data.aws_caller_identity.current.account_id}:parameter${var.ssm_prefix}/mesh-key/*",
+      "arn:aws:ssm:${var.hub_region}:${data.aws_caller_identity.current.account_id}:parameter${var.ssm_prefix}/mesh-key/${each.key}",
     ]
   }
 
@@ -85,12 +89,16 @@ data "aws_iam_policy_document" "relay_access" {
 }
 
 resource "aws_iam_role_policy" "relay_access" {
+  for_each = var.regions
+
   name   = "minip2p-relay-ssm-keys-and-acme"
-  role   = aws_iam_role.relay.id
-  policy = data.aws_iam_policy_document.relay_access.json
+  role   = aws_iam_role.relay[each.key].id
+  policy = data.aws_iam_policy_document.relay_access[each.key].json
 }
 
 resource "aws_iam_instance_profile" "relay" {
-  name = "minip2p-relay-node"
-  role = aws_iam_role.relay.name
+  for_each = var.regions
+
+  name = "minip2p-relay-node-${each.key}"
+  role = aws_iam_role.relay[each.key].name
 }
