@@ -17,23 +17,17 @@ This directory holds the relay container image (`Dockerfile`, published as `ghcr
 
 ## First-time setup (fresh multi-region deployment)
 
-Prerequisites: `tofu` (>= 1.10), `aws` CLI with admin credentials, `jq`, `python3`, and the AWS Session Manager plugin (for `deploy.sh shell`).
+Prerequisites: `tofu` (>= 1.10), `aws` CLI with admin credentials, `jq`, `python3`, and the AWS Session Manager plugin (for `deploy.sh shell`). Self-hosters can override `domain`, `regions`, `hub_region`, and other defaults in `tofu/variables.tf` via `terraform.tfvars` or `TF_VAR_*` environment variables.
 
 ### 1. Seed keys in SSM Parameter Store
 
-Copy the existing Mumbai relay's `identity.key` into SSM and generate per-region backbone keys:
-
-```bash
-infra/relay/scripts/seed-keys.sh --from-ssh ubuntu@aws ap-south-1 eu-central-1 us-east-1
-```
-
-Or if you already backed up `identity.key` locally:
+Upload your 64-hex Ed25519 `identity.key` into SSM and generate per-region backbone keys:
 
 ```bash
 infra/relay/scripts/seed-keys.sh --identity-file /path/to/identity.key ap-south-1 eu-central-1 us-east-1
 ```
 
-Confirm the printed identity Peer ID is `12D3KooWNAHhp6rp11SvCDA84zua3hhEYTLNjgKmEDmt1BddtLdf`. Existing keys are never overwritten; rerunning checks that every public `mesh-peer-id` parameter matches its stored backbone key.
+Or pull an existing server's `/var/lib/minip2p-relay/identity.key` directly over SSH with `--from-ssh <user@host>`. Existing keys are never overwritten; rerunning checks that every public `mesh-peer-id` parameter matches its stored backbone key.
 
 ### 2. Configure the remote state bucket
 
@@ -52,7 +46,7 @@ aws s3api put-bucket-encryption --bucket "$TF_VAR_state_bucket" --region ap-sout
   --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
 ```
 
-### 3. Create the Route 53 zone and delegate DNS from Cloudflare
+### 3. Create the Route 53 zone and delegate DNS
 
 Create the hosted zone first so `certbot-dns-route53` can pass Let's Encrypt DNS-01 on first boot:
 
@@ -62,31 +56,17 @@ tofu -chdir=infra/relay/tofu apply -target=aws_route53_zone.relay
 tofu -chdir=infra/relay/tofu output route53_name_servers
 ```
 
-If live traffic depends on the existing Mumbai instance during cutover, copy its current `A` (`13.200.143.202`) and `AAAA` (`2406:da1a:515:6cb6:8928:6c77:ed2:2ebe`) records into the Route 53 zone before changing Cloudflare so there is never an empty zone during delegation.
+In your parent DNS zone (for example Cloudflare):
 
-In Cloudflare (`minip2p.com` DNS):
+1. Add four `NS` records for the relay subdomain pointing to the four name servers printed above (DNS only / unproxied).
+2. Remove any prior `A` and `AAAA` records for that subdomain once the `NS` delegation is in place.
+3. Wait until `dig +short NS <your-relay-domain>` returns the Route 53 name servers.
 
-1. Add four `NS` records for `relay` pointing to the four name servers printed above (DNS only / unproxied).
-2. Remove the old `A` and `AAAA` records for `relay` (the `NS` delegation shadows them, so removing them second avoids a DNS gap).
-3. Wait until `dig +short NS relay.minip2p.com` returns the Route 53 name servers.
-
-### 4. Provision the nodes and verify the mesh
-
-If you seeded temporary legacy records in step 3, provision the network, compute, and health checks first so the mesh is verified before cutting DNS over:
+### 4. Provision all regions and verify the mesh
 
 ```bash
-tofu -chdir=infra/relay/tofu apply \
-  -target=aws_eip_association.relay \
-  -target=aws_route53_health_check.relay_v4 \
-  -target=aws_route53_health_check.relay_v6 \
-  -target=aws_vpc_security_group_ingress_rule.mesh_udp \
-  -target=aws_vpc_security_group_ingress_rule.public_tcp_v4 \
-  -target=aws_vpc_security_group_ingress_rule.public_tcp_v6 \
-  -target=aws_vpc_security_group_ingress_rule.public_udp_v4 \
-  -target=aws_vpc_security_group_ingress_rule.public_udp_v6
+tofu -chdir=infra/relay/tofu apply
 ```
-
-If no live clients depend on the old instance yet, skip the targeted apply and run `tofu -chdir=infra/relay/tofu apply` directly.
 
 Cloud-init staggers initial Certbot issuance by 90 seconds per region (and assigns each region its explicit unique UTC renewal hour from `regions.<name>.renew_hour` in `certbot.timer.d/stagger.conf`), pulls the keys from SSM, installs `minip2p-relay`, and starts the full mesh. After ~4–5 minutes, verify every node is up and synced:
 
@@ -94,15 +74,7 @@ Cloud-init staggers initial Certbot issuance by 90 seconds per region (and assig
 infra/relay/scripts/deploy.sh status
 ```
 
-Each node should report `active`, Peer ID `12D3KooWNAHhp6rp11SvCDA84zua3hhEYTLNjgKmEDmt1BddtLdf`, `webtransport=/dns/relay.minip2p.com/…`, and `mesh member=<id> synced` for every other region.
-
-### 5. Publish latency DNS and retire the legacy Mumbai instance
-
-If you ran the staged DNS cutover path in steps 3–4, replace the legacy `A` and `AAAA` records with the latency-routed records in one transactional `aws route53 change-resource-record-sets` batch (deleting the legacy simple records and creating the per-region latency records with their health checks in the same batch so resolvers never cache an empty answer), then import each record into OpenTofu (`tofu -chdir=infra/relay/tofu import 'aws_route53_record.relay_a["<region>"]' '<zone_id>_relay.minip2p.com_A_<region>'` and the matching `relay_aaaa` record) and run `tofu -chdir=infra/relay/tofu apply` to confirm zero drift.
-
-Note that this staged DNS cutover avoids DNS negative caching for a greenfield replacement, but does not migrate open reservations already held on the standalone legacy Mumbai node (which is outside the new mesh). If active peers must remain reachable without reconnecting, temporarily join the legacy Mumbai instance to the new mesh (by adding `[mesh]` with the new members' addresses and allowing UDP `19877`) before switching DNS and draining it.
-
-Wait until the Route 53 change status reaches `INSYNC`, and then wait one full interval of the longest previously served legacy `A`/`AAAA` TTL (so resolvers can no longer serve cached legacy addresses). Once `dig relay.minip2p.com` returns the new Elastic IPs and cross-region forwarding works, terminate the legacy standalone instance (`i-06975a5524fb8024d` in `ap-south-1`) and remove its old `relay-server-sg` security group.
+Each node should report `active`, the shared public Peer ID, `webtransport=/dns/<domain>/…`, and `mesh member=<id> synced` for every other region.
 
 ## Day-to-day operations
 
@@ -142,7 +114,7 @@ Instances ignore AMI and `user_data` drift by default so routine `tofu apply` ru
 tofu -chdir=infra/relay/tofu apply -replace='aws_instance.relay["ap-south-1"]'
 ```
 
-Note Let's Encrypt allows at most 5 duplicate certificates for `relay.minip2p.com` per week; avoid rebuilding all regions repeatedly in the same week (set `certbot_staging = true` when testing provisioning).
+Note Let's Encrypt allows at most 5 duplicate certificates for the same hostname per week; avoid rebuilding all regions repeatedly in the same week (set `certbot_staging = true` when testing provisioning).
 
 ### Certificate renewal
 
