@@ -1,0 +1,142 @@
+#cloud-config
+package_update: true
+packages:
+  - certbot
+  - curl
+  - python3-boto3
+  - python3-certbot-dns-route53
+
+write_files:
+  - path: /etc/systemd/system/certbot.timer.d/stagger.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Timer]
+      OnCalendar=
+      OnCalendar=*-*-* ${renew_hour}:00:00
+      RandomizedDelaySec=15m
+
+  - path: /usr/local/sbin/minip2p-relay-cert-hook
+    owner: root:root
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      set -eu
+
+      expected="/etc/letsencrypt/live/${domain}"
+      [ "$${RENEWED_LINEAGE:-}" = "$expected" ] || exit 0
+
+      dest="/etc/minip2p-relay/tls"
+      install -d -o root -g minip2p-relay -m 0750 "$dest"
+      trap 'rm -f "$dest/.fullchain.pem.tmp.$$" "$dest/.privkey.pem.tmp.$$"' EXIT
+
+      for file in fullchain.pem privkey.pem; do
+        install -o root -g minip2p-relay -m 0640 "$expected/$file" "$dest/.$file.tmp.$$"
+      done
+      for file in fullchain.pem privkey.pem; do
+        mv -f "$dest/.$file.tmp.$$" "$dest/$file"
+      done
+
+  - path: /usr/local/sbin/minip2p-relay-bootstrap
+    owner: root:root
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      tmp_dir="$(mktemp -d /root/.minip2p-relay-bootstrap.XXXXXX)"
+      trap 'rm -rf "$tmp_dir"' EXIT
+
+      systemctl daemon-reload
+      systemctl restart certbot.timer || true
+
+      groupadd --system --force minip2p-relay
+      if ! id -u minip2p-relay >/dev/null 2>&1; then
+        useradd --system --gid minip2p-relay --home /var/lib/minip2p-relay --shell /usr/sbin/nologin minip2p-relay
+      fi
+
+      install -d -o minip2p-relay -g minip2p-relay -m 0700 /var/lib/minip2p-relay
+      install -d -o root -g minip2p-relay -m 0750 /etc/minip2p-relay/tls
+
+      fetch_ssm_key() {
+        local param="$1"
+        local dest="$2"
+        local owner="$3"
+        local fetched=0
+        for _ in $(seq 1 12); do
+          if python3 - "$param" "$dest" <<'PY'
+      import boto3, os, sys
+      param, dest = sys.argv[1], sys.argv[2]
+      ssm = boto3.client("ssm", region_name="${hub_region}")
+      value = ssm.get_parameter(Name=param, WithDecryption=True)["Parameter"]["Value"].strip()
+      fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+      with os.fdopen(fd, "w", encoding="utf-8") as handle:
+          handle.write(value + "\n")
+      PY
+          then
+            fetched=1
+            break
+          fi
+          sleep 5
+        done
+        if [ "$fetched" -ne 1 ]; then
+          echo "failed to fetch SSM parameter $param after retries" >&2
+          exit 1
+        fi
+        chown "$owner" "$dest"
+        chmod 0600 "$dest"
+      }
+
+      fetch_ssm_key "${ssm_prefix}/mesh-key/${region}" /var/lib/minip2p-relay/mesh.key minip2p-relay:minip2p-relay
+      fetch_ssm_key "${ssm_prefix}/identity-key" "$tmp_dir/identity.key" root:root
+
+      sleep ${boot_stagger_secs}
+
+      certbot_args=(
+        certonly
+        --non-interactive
+        --agree-tos
+        --dns-route53
+        -d "${domain}"
+        --key-type ecdsa
+        --cert-name "${domain}"
+        --deploy-hook /usr/local/sbin/minip2p-relay-cert-hook
+      )
+      if [ -n "${certbot_email}" ]; then
+        certbot_args+=(--email "${certbot_email}")
+      else
+        certbot_args+=(--register-unsafely-without-email)
+      fi
+%{ if certbot_staging ~}
+      certbot_args+=(--staging)
+%{ endif ~}
+
+      issued=0
+      for _ in 1 2 3 4 5; do
+        if certbot "$${certbot_args[@]}"; then
+          issued=1
+          break
+        fi
+        sleep 30
+      done
+      if [ "$issued" -ne 1 ]; then
+        echo "certbot issuance failed after retries" >&2
+        exit 1
+      fi
+
+      if [ ! -f /etc/minip2p-relay/tls/fullchain.pem ] || [ ! -f /etc/minip2p-relay/tls/privkey.pem ]; then
+        RENEWED_LINEAGE="/etc/letsencrypt/live/${domain}" /usr/local/sbin/minip2p-relay-cert-hook
+      fi
+
+      curl -fsSL https://minip2p.com/install/relay.sh | MINIP2P_VERSION="${relay_version}" sh
+
+      printf '%s' "${relay_toml_b64}" | base64 -d > "$tmp_dir/relay.toml"
+
+      if [ -f /var/lib/minip2p-relay/identity.key ]; then
+        minip2p-relay service install --config "$tmp_dir/relay.toml"
+      else
+        minip2p-relay service install --config "$tmp_dir/relay.toml" --import-key "$tmp_dir/identity.key"
+      fi
+
+runcmd:
+  - /usr/local/sbin/minip2p-relay-bootstrap
