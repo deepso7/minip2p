@@ -21,9 +21,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use minip2p::{
-    CloseOutcome, ConnectId, ConnectOutcome, Ed25519Keypair, Endpoint, EndpointEvent,
-    EndpointWaitOutcome, MeshRejectionReason, NatConfig, NatEvent, Path, PeerAddr, PeerId,
-    RelayMeshConfig, RelayServerEvent, ReservationPolicy, WaitHandle,
+    BindError, CloseOutcome, ConnectId, ConnectOutcome, Ed25519Keypair, Endpoint, EndpointBuilder,
+    EndpointEvent, EndpointWaitOutcome, IoErrorKind, MeshRejectionReason, NatConfig, NatEvent,
+    Path, PeerAddr, PeerId, QuicBindError, RelayMeshConfig, RelayServerEvent, ReservationPolicy,
+    WaitHandle,
 };
 
 #[path = "../../../tests/support/endpoint.rs"]
@@ -157,6 +158,17 @@ fn bind_relay(
     port: u16,
     members: Vec<PeerAddr>,
 ) -> Endpoint {
+    relay_builder(public, backbone, port, members)
+        .bind()
+        .unwrap()
+}
+
+fn relay_builder(
+    public: &Ed25519Keypair,
+    backbone: &Ed25519Keypair,
+    port: u16,
+    members: Vec<PeerAddr>,
+) -> EndpointBuilder {
     Endpoint::builder()
         .identity(public.clone())
         .relay_server()
@@ -171,8 +183,26 @@ fn bind_relay(
         })
         .listen_on("/ip4/127.0.0.1/udp/0/quic-v1")
         .unwrap()
-        .bind()
-        .unwrap()
+}
+
+/// Binds a relay whose backbone must take `port`, a port
+/// [`free_udp_port`] found free earlier. Another test may take that port in
+/// the meantime, so an in-use port is retried until it frees up.
+fn bind_relay_on_reserved_port(
+    public: &Ed25519Keypair,
+    backbone: &Ed25519Keypair,
+    port: u16,
+) -> Endpoint {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match relay_builder(public, backbone, port, Vec::new()).bind() {
+            Err(BindError::RelayMesh(QuicBindError::Socket {
+                kind: IoErrorKind::AddrInUse,
+                ..
+            })) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+            bound => return bound.unwrap(),
+        }
+    }
 }
 
 /// Two meshed relays, their backbone link up on both ends. A lists
@@ -420,7 +450,7 @@ fn an_idle_backbone_retransmits_and_redials_on_its_own_timers() {
         vec![backbone_addr(port_b, &key_b)],
     ));
     thread::sleep(Duration::from_millis(300));
-    let bind_b = || Relay::spawn(bind_relay(&public, &key_b, port_b, Vec::new()));
+    let bind_b = || Relay::spawn(bind_relay_on_reserved_port(&public, &key_b, port_b));
     let b = bind_b();
     a.expect_member_up(&key_b.peer_id());
 
