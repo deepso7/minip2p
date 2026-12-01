@@ -163,7 +163,7 @@ fn populated_agent() -> (RelayServerAgent, BenchSwarm, SwarmEvent, Now) {
         let established = SwarmEvent::ConnectionEstablished {
             peer_id: peer,
             conn_id,
-            outbound: true,
+            outbound: false,
         };
         swarm.apply(&established);
         agent.handle_event(&mut swarm, &established, false, Now::from_millis(0));
@@ -297,7 +297,7 @@ fn establish(scale: &mut Scale, peer_id: &PeerId, conn_id: ConnectionId, now: No
         &SwarmEvent::ConnectionEstablished {
             peer_id: *peer_id,
             conn_id,
-            outbound: true,
+            outbound: false,
         },
         now,
     );
