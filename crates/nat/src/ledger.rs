@@ -206,11 +206,16 @@ impl PathLedger {
                     path: Path::Direct,
                     owner: Some(Owner::Attempt(id)),
                 },
-                _ if !outbound && let Some(owner) = self.window_owner(peer, now_ms) => punch(owner),
-                _ => Attribution {
-                    path: Path::Direct,
-                    owner: None,
-                },
+                _ => {
+                    if !outbound && let Some(owner) = self.window_owner(peer, now_ms) {
+                        punch(owner)
+                    } else {
+                        Attribution {
+                            path: Path::Direct,
+                            owner: None,
+                        }
+                    }
+                }
             },
         };
         self.paths.insert(conn_id, attribution.clone());
