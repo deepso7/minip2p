@@ -50,7 +50,9 @@ impl BenchSwarm {
     /// Mirrors a connection event, as a swarm does before delivering it.
     fn apply(&mut self, event: &SwarmEvent) {
         match event {
-            SwarmEvent::ConnectionEstablished { peer_id, conn_id } => {
+            SwarmEvent::ConnectionEstablished {
+                peer_id, conn_id, ..
+            } => {
                 self.connections.insert(*peer_id, *conn_id);
             }
             SwarmEvent::ConnectionClosed {
@@ -161,6 +163,7 @@ fn populated_agent() -> (RelayServerAgent, BenchSwarm, SwarmEvent, Now) {
         let established = SwarmEvent::ConnectionEstablished {
             peer_id: peer,
             conn_id,
+            outbound: false,
         };
         swarm.apply(&established);
         agent.handle_event(&mut swarm, &established, false, Now::from_millis(0));
@@ -294,6 +297,7 @@ fn establish(scale: &mut Scale, peer_id: &PeerId, conn_id: ConnectionId, now: No
         &SwarmEvent::ConnectionEstablished {
             peer_id: *peer_id,
             conn_id,
+            outbound: false,
         },
         now,
     );

@@ -995,7 +995,9 @@ impl RelayServerAgent {
     fn dispatch(&mut self, io: &mut Io<'_>, event: &SwarmEvent, is_circuit: bool) -> bool {
         self.tick_before_event(io);
         match event {
-            SwarmEvent::ConnectionEstablished { peer_id, conn_id } => {
+            SwarmEvent::ConnectionEstablished {
+                peer_id, conn_id, ..
+            } => {
                 if self.is_backbone(*conn_id) {
                     self.on_backbone_established(io, *peer_id, *conn_id);
                 } else {

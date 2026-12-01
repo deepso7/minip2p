@@ -143,6 +143,7 @@ pub fn establish_relay_session(
         &SwarmEvent::ConnectionEstablished {
             peer_id: *relay,
             conn_id: CLIENT_RELAY_CONN,
+            outbound: true,
         },
         false,
         at(ms),

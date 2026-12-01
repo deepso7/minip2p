@@ -48,7 +48,8 @@ use crate::protocols::ProtocolTable;
 ///
 /// Payloads move by value across the Endpoint boundary; callers own each
 /// delivered event. Swarm variants keep the same names and fields as
-/// [`SwarmEvent`], so existing `Event::PeerReady { .. }` patterns compile
+/// [`SwarmEvent`] (except connection direction, which stays on
+/// [`SwarmEvent`]), so existing `Event::PeerReady { .. }` patterns compile
 /// unchanged. The enum is non-exhaustive because enabling a capability
 /// feature adds variants.
 #[derive(Clone, Debug)]
@@ -313,9 +314,11 @@ impl EndpointEvent {
     /// protocol by its handle in `protocols`.
     pub(crate) fn from_swarm(event: SwarmEvent, protocols: &mut ProtocolTable) -> Self {
         match event {
-            SwarmEvent::ConnectionEstablished { peer_id, conn_id } => {
-                Self::ConnectionEstablished { peer_id, conn_id }
-            }
+            SwarmEvent::ConnectionEstablished {
+                peer_id,
+                conn_id,
+                outbound: _,
+            } => Self::ConnectionEstablished { peer_id, conn_id },
             SwarmEvent::ConnectionClosed {
                 peer_id,
                 conn_id,
@@ -331,6 +334,7 @@ impl EndpointEvent {
                 new,
                 old_path,
                 new_path,
+                new_outbound: _,
             } => Self::ConnectionReplaced {
                 peer_id,
                 old,

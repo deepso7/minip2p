@@ -66,6 +66,13 @@ enum RelayLeg {
 /// answers each round, dials the holder's addresses for one punch window,
 /// and settles on the Relayed path once [`MAX_DCUTR_ROUNDS`] rounds failed
 /// or an upgrade budget ran out.
+///
+/// The holder may win the simultaneous open with its own dial, so SYNC
+/// also opens this attempt's punch window in the path ledger until the
+/// upgrade deadline: the holder's inbound direct connections in it are
+/// Punched, even after a direct upgrade ended the attempt (the holder's
+/// punch may still replace ours). An attempt that ends without a direct
+/// upgrade closes its window at once.
 pub(crate) struct ConnectAttempt {
     id: ConnectId,
     peer: PeerId,
@@ -302,6 +309,11 @@ impl ConnectAttempt {
                 DcutrResponderOutput::Event(ResponderEvent::SyncReceived) => {
                     if let Some(budget) = self.budget.as_mut() {
                         budget.end_exchange();
+                        shared.ledger.expect_punches(
+                            self.peer,
+                            Owner::Attempt(self.id),
+                            budget.deadline(),
+                        );
                     }
                     self.teardown_dcutr_stream(swarm, shared, now);
                     if self.punch_addrs.is_empty() {
@@ -429,15 +441,15 @@ impl ConnectAttempt {
     }
 
     /// Abandons the attempt silently, cleaning up any held streams and
-    /// closing its circuit.
+    /// closing its circuit and punch window.
     pub(crate) fn cancel(&mut self, swarm: &mut dyn NatSwarm, shared: &mut Shared, now: Now) {
-        self.teardown_relay_leg(swarm, shared, now);
-        self.done = true;
+        self.end_without_upgrade(swarm, shared, now);
     }
 
     /// The host's engine settled the attempt on `kept`: drop everything the
     /// attempt still owns without closing that connection, and emit nothing
     /// more for it. A circuit the attempt promoted that is not `kept` closes.
+    /// A direct `kept` is an upgrade, so the punch window stays open.
     pub(crate) fn settled(
         &mut self,
         kept: ConnectionId,
@@ -448,14 +460,29 @@ impl ConnectAttempt {
         if self.promoted == Some(kept) {
             self.promoted = None;
         }
-        self.cancel(swarm, shared, now);
+        if kept.is_circuit() {
+            shared
+                .ledger
+                .end_punches(self.peer, Owner::Attempt(self.id));
+        }
+        self.teardown_relay_leg(swarm, shared, now);
+        self.done = true;
     }
 
     /// Ends the attempt keeping its circuit: aborts punch dials, resets the
     /// DCUtR stream, and disarms every timer.
     fn release(&mut self, swarm: &mut dyn NatSwarm, shared: &mut Shared, now: Now) {
         self.promoted = None;
+        self.end_without_upgrade(swarm, shared, now);
+    }
+
+    /// Ends the attempt with no direct upgrade: everything the relay leg
+    /// holds goes, and so does the punch window.
+    fn end_without_upgrade(&mut self, swarm: &mut dyn NatSwarm, shared: &mut Shared, now: Now) {
         self.teardown_relay_leg(swarm, shared, now);
+        shared
+            .ledger
+            .end_punches(self.peer, Owner::Attempt(self.id));
         self.done = true;
     }
 
@@ -472,10 +499,11 @@ impl ConnectAttempt {
     }
 
     /// Whether this attempt takes a direct connection to `peer` as its own:
-    /// it still waits for a path, or for a better one than its relay.
-    pub(crate) fn direct_claim(&self, peer: &PeerId) -> Option<Claim> {
+    /// it still waits for a path, or for a better one than its relay, and
+    /// the connection is outbound.
+    pub(crate) fn direct_claim(&self, peer: &PeerId, outbound: bool) -> Option<Claim> {
         let waiting = matches!(self.best, None | Some((Path::Relayed { .. }, _)));
-        (!self.done && *peer == self.peer && waiting).then_some(Claim::Direct(self.id))
+        (!self.done && outbound && *peer == self.peer && waiting).then_some(Claim::Direct(self.id))
     }
 
     /// A connection to the target established, attributed by the ledger
@@ -1258,13 +1286,12 @@ impl ConnectAttempt {
     }
 
     fn fail(&mut self, error: NatError, swarm: &mut dyn NatSwarm, shared: &mut Shared, now: Now) {
-        self.teardown_relay_leg(swarm, shared, now);
+        self.end_without_upgrade(swarm, shared, now);
         shared.push_event(NatEvent::ConnectFailed {
             connect_id: self.id,
             peer: self.peer,
             error,
         });
-        self.done = true;
     }
 
     /// Cancels whatever the relay leg is doing and resets any stream it

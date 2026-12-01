@@ -12,9 +12,15 @@ use minip2p_transport::{ConnectionCloseReason, ConnectionId, StreamId, Transport
 pub enum SwarmEvent {
     /// A peer went from disconnected to connected: its first connection was
     /// established and its identity verified.
+    ///
+    /// `outbound` is whether `conn_id` came from one of our dials, fixed
+    /// when the event is queued: by the time a buffered event is read, the
+    /// connection may already be gone and
+    /// [`SwarmCore::is_outbound`](crate::SwarmCore::is_outbound) `None`.
     ConnectionEstablished {
         peer_id: PeerId,
         conn_id: ConnectionId,
+        outbound: bool,
     },
     /// The peer's last connection closed, for `reason`; the peer is now
     /// disconnected. Its streams that got no prior
@@ -60,12 +66,16 @@ pub enum SwarmEvent {
     /// [`Path::Direct`] (a host that tracks hole punches refines that to
     /// [`Path::Punched`]). A relayed `old` with a direct `new` is a planned
     /// upgrade off the relay, not a lost link.
+    ///
+    /// `new_outbound` is whether `new` came from one of our dials, fixed like
+    /// [`ConnectionEstablished`](Self::ConnectionEstablished)'s `outbound`.
     ConnectionReplaced {
         peer_id: PeerId,
         old: ConnectionId,
         new: ConnectionId,
         old_path: Path,
         new_path: Path,
+        new_outbound: bool,
     },
     /// Identify information received from a remote peer on `conn_id`.
     ///

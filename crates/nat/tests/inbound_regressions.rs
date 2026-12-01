@@ -164,6 +164,7 @@ fn direct_connection_before_circuit_handshake_does_not_downgrade_the_path() {
         &SwarmEvent::ConnectionEstablished {
             conn_id: conn,
             peer_id: target,
+            outbound: true,
         },
         true,
         at(13),
@@ -514,6 +515,7 @@ fn inbound_direct_replacement_after_the_circuit_finished_reports_the_upgrade() {
             new: ConnectionId::new(50),
             old_path: minip2p_core::Path::Direct,
             new_path: minip2p_core::Path::Direct,
+            new_outbound: false,
         },
         false,
         at(20),
@@ -569,6 +571,7 @@ fn circuit_replacement_through_another_relay_is_not_an_upgrade() {
             new: circuit_b,
             old_path: minip2p_core::Path::Direct,
             new_path: minip2p_core::Path::Direct,
+            new_outbound: true,
         },
         true,
         at(23),
@@ -591,6 +594,7 @@ fn inbound_circuit_replacing_a_direct_connection_announces_its_path() {
         &SwarmEvent::ConnectionEstablished {
             conn_id: direct,
             peer_id: target,
+            outbound: true,
         },
         false,
         at(0),
@@ -607,6 +611,7 @@ fn inbound_circuit_replacing_a_direct_connection_announces_its_path() {
             new: circuit,
             old_path: minip2p_core::Path::Direct,
             new_path: minip2p_core::Path::Direct,
+            new_outbound: true,
         },
         true,
         at(12),
@@ -636,6 +641,7 @@ fn inbound_dcutr_is_not_opened_once_a_direct_connection_replaced_the_circuit() {
         &SwarmEvent::ConnectionEstablished {
             peer_id: target,
             conn_id: circuit,
+            outbound: true,
         },
         true,
         at(11),
@@ -869,7 +875,19 @@ fn complete_a_round(h: &mut Harness) -> ConnectionId {
     circuit
 }
 
+/// The source dials us: `new` replaces `old`.
 fn replace(h: &mut Harness, old: ConnectionId, new: ConnectionId, is_circuit: bool, t: u64) {
+    replace_dialed(h, old, new, is_circuit, false, t);
+}
+
+fn replace_dialed(
+    h: &mut Harness,
+    old: ConnectionId,
+    new: ConnectionId,
+    is_circuit: bool,
+    new_outbound: bool,
+    t: u64,
+) {
     let target = h.target;
     h.agent.handle_event(
         &SwarmEvent::ConnectionReplaced {
@@ -878,6 +896,7 @@ fn replace(h: &mut Harness, old: ConnectionId, new: ConnectionId, is_circuit: bo
             new,
             old_path: minip2p_core::Path::Direct,
             new_path: minip2p_core::Path::Direct,
+            new_outbound,
         },
         is_circuit,
         at(t),
@@ -942,6 +961,7 @@ fn a_buffered_second_inbound_punch_is_punched() {
                 new,
                 old_path: minip2p_core::Path::Direct,
                 new_path: minip2p_core::Path::Direct,
+                new_outbound: false,
             },
             false,
             at(30),
@@ -1011,6 +1031,7 @@ fn passive_attribution_leaves_other_connections_alone() {
         &SwarmEvent::ConnectionEstablished {
             conn_id: other,
             peer_id: peer(b"someone-else"),
+            outbound: false,
         },
         false,
         at(40),
@@ -1035,7 +1056,7 @@ fn passive_attribution_keeps_an_outbound_direct_path() {
     h.agent.swarm.disconnect(&h.target.clone());
     let id = h.start(NO_RELAY, at(40));
     let dialed = ConnectionId::new(71);
-    replace(&mut h, a, dialed, false, 50);
+    replace_dialed(&mut h, a, dialed, false, true, 50);
     assert!(!h.agent.is_punched(dialed));
     assert!(matches!(
         drain_events(&mut h.agent).as_slice(),

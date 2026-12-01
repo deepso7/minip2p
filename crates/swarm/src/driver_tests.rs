@@ -751,6 +751,7 @@ fn poll_next_with_never_deadline_returns_buffered_event() {
         .push_back(SwarmEvent::ConnectionEstablished {
             peer_id,
             conn_id: ConnectionId::new(1),
+            outbound: true,
         });
 
     let event = swarm
@@ -774,6 +775,7 @@ fn run_until_preserves_non_matching_events() {
         .push_back(SwarmEvent::ConnectionEstablished {
             peer_id: target_peer_id,
             conn_id: ConnectionId::new(1),
+            outbound: true,
         });
     swarm.core.state.events.push_back(SwarmEvent::PeerReady {
         peer_id: target_peer_id,
@@ -827,6 +829,7 @@ fn buffer_event(swarm: &mut Swarm<IdleTransport>) {
         .push_back(SwarmEvent::ConnectionEstablished {
             peer_id: Ed25519Keypair::generate().peer_id(),
             conn_id: ConnectionId::new(1),
+            outbound: true,
         });
 }
 
@@ -1014,6 +1017,7 @@ fn run_until_honors_expired_deadline_with_buffered_events() {
         .push_back(SwarmEvent::ConnectionEstablished {
             peer_id,
             conn_id: ConnectionId::new(1),
+            outbound: true,
         });
     swarm.core.state.events.push_back(SwarmEvent::PeerReady {
         peer_id,
@@ -1054,6 +1058,7 @@ fn run_until_finds_buffered_match_in_second_position_past_deadline() {
         .push_back(SwarmEvent::ConnectionEstablished {
             peer_id,
             conn_id: ConnectionId::new(1),
+            outbound: true,
         });
     swarm.core.state.events.push_back(SwarmEvent::PeerReady {
         peer_id,

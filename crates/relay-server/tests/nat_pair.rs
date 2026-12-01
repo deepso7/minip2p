@@ -99,6 +99,7 @@ fn two_nat_agents_reserve_and_connect_through_the_real_relay_server() {
             &SwarmEvent::ConnectionEstablished {
                 peer_id: client,
                 conn_id,
+                outbound: false,
             },
             false,
             at(0),
@@ -297,6 +298,7 @@ fn two_nat_agents_reserve_and_connect_through_the_real_relay_server() {
         &SwarmEvent::ConnectionEstablished {
             peer_id: destination,
             conn_id: source_circuit,
+            outbound: true,
         },
         true,
         at(20),
@@ -306,6 +308,7 @@ fn two_nat_agents_reserve_and_connect_through_the_real_relay_server() {
         &SwarmEvent::ConnectionEstablished {
             peer_id: source,
             conn_id: destination_circuit,
+            outbound: false,
         },
         true,
         at(20),
@@ -533,6 +536,7 @@ fn two_nat_agents_on_different_mesh_nodes_connect_across_the_backbone() {
         &SwarmEvent::ConnectionEstablished {
             peer_id: destination,
             conn_id: source_circuit,
+            outbound: true,
         },
         true,
         at(22),
@@ -542,6 +546,7 @@ fn two_nat_agents_on_different_mesh_nodes_connect_across_the_backbone() {
         &SwarmEvent::ConnectionEstablished {
             peer_id: source,
             conn_id: destination_circuit,
+            outbound: false,
         },
         true,
         at(22),

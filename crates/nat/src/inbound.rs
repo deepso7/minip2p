@@ -20,10 +20,12 @@
 //! This peer dials nothing, so the deadline is its only evidence that a
 //! direct connection is the dialer's punch. Once a round sends SYNC, the
 //! machine opens a punch window for the source in the path ledger until
-//! the upgrade deadline, and the ledger attributes direct connections from
-//! the source in it as `Punched`. The window outlives the machine: the
-//! dialer may land a second punch that replaces the first after this side's
-//! punch window, and that one is a punch too.
+//! the upgrade deadline, and the ledger attributes inbound direct
+//! connections from the source in it as `Punched`. The window outlives the
+//! machine: the dialer may land a second punch that replaces the first
+//! after this side's punch window, and that one is a punch too. The
+//! circuit dialer opens a window of its own on SYNC (see `ConnectAttempt`);
+//! each machine's window is its own.
 
 use alloc::vec::Vec;
 
@@ -412,7 +414,7 @@ impl InboundCircuit {
     pub(crate) fn circuit_claim(&self, conn_id: ConnectionId) -> Option<Claim> {
         (!self.is_done() && self.promoted() == Some(conn_id)).then_some(Claim::Circuit {
             relay: self.relay,
-            owner: Owner::Inbound,
+            owner: Owner::Inbound(self.id),
         })
     }
 
@@ -672,7 +674,11 @@ impl InboundCircuit {
                         });
                     }
                     if dcutr.send_sync().is_ok() {
-                        shared.ledger.expect_punches(*source, budget.deadline());
+                        shared.ledger.expect_punches(
+                            *source,
+                            Owner::Inbound(self.id),
+                            budget.deadline(),
+                        );
                         while let Some(DcutrInitiatorOutput::Outbound(data)) = dcutr.poll_output() {
                             send(swarm, source, conn, stream, data, now);
                         }
@@ -740,7 +746,7 @@ fn open_round(
             None
         };
     let Some((conn, stream)) = opened else {
-        shared.ledger.end_punches(source);
+        shared.ledger.end_punches(*source, Owner::Inbound(id));
         return None;
     };
     shared.own_stream(source, conn, stream, StreamRole::DcutrInbound(id));

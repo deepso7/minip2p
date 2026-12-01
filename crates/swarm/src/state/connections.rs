@@ -538,6 +538,7 @@ impl SwarmState {
                     new: conn_id,
                     old_path,
                     new_path,
+                    new_outbound: outbound,
                 });
             }
             _ => {
@@ -545,6 +546,7 @@ impl SwarmState {
                 self.events.push_back(SwarmEvent::ConnectionEstablished {
                     peer_id: *peer_id,
                     conn_id,
+                    outbound,
                 });
             }
         }

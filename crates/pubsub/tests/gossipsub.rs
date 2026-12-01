@@ -110,6 +110,7 @@ fn connect(agent: &mut GossipsubAgent, peer: &PeerId, protocols: &[&str], now_ms
         &SwarmEvent::ConnectionEstablished {
             peer_id: *peer,
             conn_id: ConnectionId::new(1),
+            outbound: true,
         },
         now_ms,
     );
@@ -1186,6 +1187,7 @@ fn disconnect_preserves_backoff_and_replacement_reannounces_subscriptions() {
             new: ConnectionId::new(2),
             old_path: minip2p_core::Path::Direct,
             new_path: minip2p_core::Path::Direct,
+            new_outbound: true,
         },
         6,
     );
@@ -1673,6 +1675,7 @@ fn disconnect_and_replace_aggregate_queued_failures() {
             new: ConnectionId::new(2),
             old_path: minip2p_core::Path::Direct,
             new_path: minip2p_core::Path::Direct,
+            new_outbound: true,
         },
         2,
     );
@@ -1715,6 +1718,7 @@ fn replaced_connection_waits_for_new_peer_ready_before_reannouncing() {
             new: ConnectionId::new(2),
             old_path: minip2p_core::Path::Direct,
             new_path: minip2p_core::Path::Direct,
+            new_outbound: true,
         },
         1,
     );
@@ -1929,6 +1933,7 @@ fn replacement_drops_undrained_actions_for_the_old_connection() {
             new: ConnectionId::new(2),
             old_path: minip2p_core::Path::Direct,
             new_path: minip2p_core::Path::Direct,
+            new_outbound: true,
         },
         1,
     );
@@ -1969,6 +1974,7 @@ fn replace(agent: &mut GossipsubAgent, peer: &PeerId, now_ms: u64) {
             new: ConnectionId::new(2),
             old_path: minip2p_core::Path::Direct,
             new_path: minip2p_core::Path::Direct,
+            new_outbound: true,
         },
         now_ms,
     );

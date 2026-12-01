@@ -198,6 +198,7 @@ impl Bob {
             &SwarmEvent::ConnectionEstablished {
                 peer_id: alice(),
                 conn_id: circuit,
+                outbound: true,
             },
             true,
             now,

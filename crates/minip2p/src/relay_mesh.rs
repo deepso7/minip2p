@@ -222,7 +222,9 @@ impl Links {
 
     fn observe(&mut self, event: &SwarmEvent, now: Now) {
         match event {
-            SwarmEvent::ConnectionEstablished { peer_id, conn_id }
+            SwarmEvent::ConnectionEstablished {
+                peer_id, conn_id, ..
+            }
             | SwarmEvent::ConnectionReplaced {
                 peer_id,
                 new: conn_id,
@@ -330,6 +332,7 @@ mod tests {
         SwarmEvent::ConnectionEstablished {
             peer_id: *peer,
             conn_id,
+            outbound: true,
         }
     }
 
@@ -455,6 +458,7 @@ mod tests {
                 new: conn(8),
                 old_path: minip2p_core::Path::Direct,
                 new_path: minip2p_core::Path::Direct,
+                new_outbound: true,
             },
             at(now),
         );

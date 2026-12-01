@@ -105,6 +105,7 @@ mod tests {
             new,
             old_path: minip2p_core::Path::Direct,
             new_path: minip2p_core::Path::Direct,
+            new_outbound: true,
         });
         assert_eq!(conns.get(&peer_id, stream_id), None);
 

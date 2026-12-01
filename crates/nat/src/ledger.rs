@@ -7,6 +7,12 @@
 //! claim about it, and every machine acts on that one answer. The answer
 //! follows a fixed order (see [`PathLedger::attribute`]), so it never
 //! depends on which machine sees the connection first.
+//!
+//! Both sides of a DCUtR hole punch open a punch window once SYNC passes:
+//! the reservation holder dials nothing, and the circuit dialer's peer may
+//! win the simultaneous open with its own dial, so a direct connection the
+//! peer dials to us inside a window is that peer's punch. Each machine owns
+//! its own window, so one machine ending never closes another's.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -45,13 +51,13 @@ impl DialPurpose {
     }
 }
 
-/// The NAT machine a path belongs to.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// The NAT machine a path or punch window belongs to.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum Owner {
     /// A connect attempt.
     Attempt(ConnectId),
-    /// An inbound circuit (a relay bridged the peer to us).
-    Inbound,
+    /// An inbound circuit (a relay bridged the peer to us), by its id.
+    Inbound(u64),
 }
 
 /// What a machine claims about a connection as it establishes.
@@ -61,6 +67,7 @@ pub(crate) enum Claim {
     Circuit { relay: PeerId, owner: Owner },
     /// A direct connection the attempt takes as its own: the engine dials
     /// an attempt's direct candidates, so no dial purpose records them.
+    /// Only an outbound connection can be one.
     Direct(ConnectId),
 }
 
@@ -88,10 +95,11 @@ pub(crate) struct PathLedger {
     /// Started dials still awaiting establishment or a dial failure:
     /// connection → (dial token, purpose).
     dialed: BTreeMap<ConnectionId, (NatToken, DialPurpose)>,
-    /// Peers whose next direct connections are punches, until a deadline
-    /// (monotonic ms). A reservation holder dials nothing, so the deadline
-    /// is its only evidence that a connection is the dialer's punch.
-    windows: BTreeMap<PeerId, u64>,
+    /// Punch windows by peer and owning machine: the peer's inbound direct
+    /// connections are punches until a deadline (monotonic ms). The peer's
+    /// own dial carries no purpose here, so the deadline is the only
+    /// evidence that a connection it made is its punch.
+    windows: BTreeMap<(PeerId, Owner), u64>,
     /// The attribution of each established connection.
     paths: BTreeMap<ConnectionId, Attribution>,
 }
@@ -146,36 +154,39 @@ impl PathLedger {
         (retired, close)
     }
 
-    /// Opens (or extends) a window in which direct connections from `peer`
-    /// are its punches, until `until` (monotonic ms, exclusive).
-    pub(crate) fn expect_punches(&mut self, peer: PeerId, until: u64) {
-        let end = self.windows.entry(peer).or_insert(until);
+    /// Opens (or extends) `owner`'s window in which inbound direct
+    /// connections from `peer` are its punches, until `until` (monotonic
+    /// ms, exclusive).
+    pub(crate) fn expect_punches(&mut self, peer: PeerId, owner: Owner, until: u64) {
+        let end = self.windows.entry((peer, owner)).or_insert(until);
         *end = (*end).max(until);
     }
 
-    /// Closes `peer`'s punch window early: the reservation holder gave up
-    /// on the hole punch.
-    pub(crate) fn end_punches(&mut self, peer: &PeerId) {
-        self.windows.remove(peer);
+    /// Closes `owner`'s punch window for `peer` early: it gave up on the
+    /// hole punch. Other machines' windows for `peer` stay open.
+    pub(crate) fn end_punches(&mut self, peer: PeerId, owner: Owner) {
+        self.windows.remove(&(peer, owner));
     }
 
     /// Decides, once, how the just-established `conn_id` from `peer` reached
-    /// it, and records that. `claim` is what the machines say about it.
-    /// In order:
+    /// it, and records that. `outbound` is whether we dialed it; `claim` is
+    /// what the machines say about it. In order:
     ///
     /// 1. a circuit is Relayed when a machine claims it, and otherwise
     ///    unattributed (`None`);
     /// 2. a punch dial is Punched, even when an attempt to the same peer
     ///    claims it as its own direct connection;
-    /// 3. an attempt's own direct connection is Direct, even inside an open
-    ///    punch window;
-    /// 4. a connection inside an open punch window for `peer` is Punched;
+    /// 3. an outbound connection an attempt claims is Direct, even inside
+    ///    an open punch window;
+    /// 4. an inbound connection inside an open punch window for `peer` is
+    ///    Punched;
     /// 5. anything else is Direct.
     pub(crate) fn attribute(
         &mut self,
         conn_id: ConnectionId,
         peer: &PeerId,
         is_circuit: bool,
+        outbound: bool,
         claim: Option<Claim>,
         now_ms: u64,
     ) -> Option<Attribution> {
@@ -191,15 +202,20 @@ impl PathLedger {
             (true, _) => return None,
             (false, claim) => match (self.dialed.get(&conn_id), claim) {
                 (Some((_, DialPurpose::Punch(id))), _) => punch(Owner::Attempt(*id)),
-                (_, Some(Claim::Direct(id))) => Attribution {
+                (_, Some(Claim::Direct(id))) if outbound => Attribution {
                     path: Path::Direct,
                     owner: Some(Owner::Attempt(id)),
                 },
-                _ if self.window_open(peer, now_ms) => punch(Owner::Inbound),
-                _ => Attribution {
-                    path: Path::Direct,
-                    owner: None,
-                },
+                _ => {
+                    if !outbound && let Some(owner) = self.window_owner(peer, now_ms) {
+                        punch(owner)
+                    } else {
+                        Attribution {
+                            path: Path::Direct,
+                            owner: None,
+                        }
+                    }
+                }
             },
         };
         self.paths.insert(conn_id, attribution.clone());
@@ -250,8 +266,12 @@ impl PathLedger {
         self.windows.is_empty()
     }
 
-    fn window_open(&self, peer: &PeerId, now_ms: u64) -> bool {
-        self.windows.get(peer).is_some_and(|until| now_ms < *until)
+    /// The owner of a punch window for `peer` open at `now_ms`.
+    fn window_owner(&self, peer: &PeerId, now_ms: u64) -> Option<Owner> {
+        self.windows
+            .iter()
+            .find(|((windowed, _), until)| windowed == peer && now_ms < **until)
+            .map(|((_, owner), _)| *owner)
     }
 }
 
@@ -277,14 +297,23 @@ mod tests {
         ConnectId::from_u64(n)
     }
 
+    /// The path of `conn_id` from `peer(1)`, dialed by us when `outbound`.
     fn path(
         ledger: &mut PathLedger,
         conn_id: ConnectionId,
+        outbound: bool,
         claim: Option<Claim>,
         now: u64,
     ) -> Path {
         ledger
-            .attribute(conn_id, &peer(1), conn_id.is_circuit(), claim, now)
+            .attribute(
+                conn_id,
+                &peer(1),
+                conn_id.is_circuit(),
+                outbound,
+                claim,
+                now,
+            )
             .expect("attributed")
             .path
     }
@@ -298,7 +327,14 @@ mod tests {
         let mut ledger = PathLedger::default();
         punch_dial(&mut ledger, conn(1), attempt(1));
         let attribution = ledger
-            .attribute(conn(1), &peer(1), false, Some(Claim::Direct(attempt(2))), 0)
+            .attribute(
+                conn(1),
+                &peer(1),
+                false,
+                true,
+                Some(Claim::Direct(attempt(2))),
+                0,
+            )
             .expect("attributed");
         assert_eq!(
             attribution,
@@ -316,37 +352,69 @@ mod tests {
         let relay = peer(9);
         let claim = Claim::Circuit {
             relay,
-            owner: Owner::Inbound,
+            owner: Owner::Inbound(0),
         };
         assert_eq!(
-            path(&mut ledger, circuit(1), Some(claim), 0),
+            path(&mut ledger, circuit(1), false, Some(claim), 0),
             Path::Relayed { relay }
         );
-        assert_eq!(ledger.attribute(circuit(2), &peer(1), true, None, 0), None);
+        ledger.expect_punches(peer(1), Owner::Inbound(0), 100);
+        assert_eq!(
+            ledger.attribute(circuit(2), &peer(1), true, false, None, 0),
+            None
+        );
         assert!(!ledger.is_punched(circuit(2)));
     }
 
     #[test]
-    fn a_punch_window_attributes_until_its_deadline() {
+    fn a_punch_window_attributes_inbound_connections_until_its_deadline() {
         let mut ledger = PathLedger::default();
-        ledger.expect_punches(peer(1), 100);
+        let owner = Owner::Attempt(attempt(1));
+        ledger.expect_punches(peer(1), owner, 100);
         assert!(!ledger.is_quiet());
         assert_eq!(ledger.next_deadline(), Some(100));
 
-        assert_eq!(path(&mut ledger, conn(1), None, 99), Path::Punched);
+        let inbound = ledger.attribute(conn(1), &peer(1), false, false, None, 99);
+        assert_eq!(
+            inbound,
+            Some(Attribution {
+                path: Path::Punched,
+                owner: Some(owner),
+            })
+        );
         let claim = Some(Claim::Direct(attempt(1)));
-        assert_eq!(path(&mut ledger, conn(2), claim, 99), Path::Direct);
-        let other = ledger.attribute(conn(3), &peer(2), false, None, 99);
+        assert_eq!(
+            path(&mut ledger, conn(2), true, claim.clone(), 99),
+            Path::Direct
+        );
+        assert_eq!(path(&mut ledger, conn(3), true, None, 99), Path::Direct);
+        assert_eq!(path(&mut ledger, conn(4), false, claim, 99), Path::Punched);
+        let other = ledger.attribute(conn(5), &peer(2), false, false, None, 99);
         assert_eq!(other.map(|a| a.path), Some(Path::Direct));
-        assert_eq!(path(&mut ledger, conn(4), None, 100), Path::Direct);
+        assert_eq!(path(&mut ledger, conn(6), false, None, 100), Path::Direct);
         ledger.on_tick(100);
         assert!(ledger.is_quiet());
-        assert_eq!(path(&mut ledger, conn(5), None, 50), Path::Direct);
+        assert_eq!(path(&mut ledger, conn(7), false, None, 50), Path::Direct);
 
-        ledger.expect_punches(peer(1), 200);
-        ledger.end_punches(&peer(1));
+        ledger.expect_punches(peer(1), owner, 200);
+        ledger.end_punches(peer(1), owner);
         assert!(ledger.is_quiet());
-        assert_eq!(path(&mut ledger, conn(6), None, 150), Path::Direct);
+        assert_eq!(path(&mut ledger, conn(8), false, None, 150), Path::Direct);
+    }
+
+    #[test]
+    fn ending_one_machines_punch_window_keeps_anothers_for_the_same_peer() {
+        let owners = [Owner::Attempt(attempt(1)), Owner::Inbound(0)];
+        for (ended, kept) in [(owners[0], owners[1]), (owners[1], owners[0])] {
+            let mut ledger = PathLedger::default();
+            ledger.expect_punches(peer(1), ended, 100);
+            ledger.expect_punches(peer(1), kept, 100);
+            ledger.end_punches(peer(1), ended);
+            let attribution = ledger.attribute(conn(1), &peer(1), false, false, None, 50);
+            assert_eq!(attribution.and_then(|a| a.owner), Some(kept));
+            ledger.end_punches(peer(1), kept);
+            assert!(ledger.is_quiet());
+        }
     }
 
     #[test]
@@ -358,6 +426,7 @@ mod tests {
                 circuit(1),
                 &peer(1),
                 true,
+                true,
                 Some(Claim::Circuit {
                     relay: peer(9),
                     owner: Owner::Attempt(id),
@@ -368,7 +437,7 @@ mod tests {
 
         punch_dial(&mut ledger, conn(1), id);
         let punched = ledger
-            .attribute(conn(1), &peer(1), false, None, 0)
+            .attribute(conn(1), &peer(1), false, true, None, 0)
             .expect("attributed");
         assert_eq!(
             ledger.replaced(&relayed, conn(1)),
@@ -380,10 +449,10 @@ mod tests {
         );
 
         punch_dial(&mut ledger, conn(2), id);
-        path(&mut ledger, conn(2), None, 0);
+        path(&mut ledger, conn(2), true, None, 0);
         assert_eq!(ledger.replaced(&punched, conn(2)), None);
 
-        path(&mut ledger, conn(3), None, 0);
+        path(&mut ledger, conn(3), true, None, 0);
         assert_eq!(
             ledger.replaced(&relayed, conn(3)).map(|up| up.to),
             Some(Path::Direct)
@@ -393,7 +462,7 @@ mod tests {
             relay: peer(8),
             owner: Owner::Attempt(id),
         };
-        path(&mut ledger, circuit(2), Some(claim), 0);
+        path(&mut ledger, circuit(2), true, Some(claim), 0);
         assert_eq!(ledger.replaced(&relayed, circuit(2)), None);
     }
 
@@ -401,7 +470,7 @@ mod tests {
     fn forgetting_a_connection_drops_its_dial_and_path() {
         let mut ledger = PathLedger::default();
         punch_dial(&mut ledger, conn(1), attempt(1));
-        path(&mut ledger, conn(1), None, 0);
+        path(&mut ledger, conn(1), true, None, 0);
         assert!(ledger.forget(conn(1)).is_some());
         assert!(!ledger.is_punched(conn(1)));
         assert_eq!(ledger.finish_dial(conn(1)), None);

@@ -94,7 +94,9 @@ impl FakeSwarm {
     /// before it delivers the event.
     pub fn apply(&mut self, event: &SwarmEvent) {
         match event {
-            SwarmEvent::ConnectionEstablished { peer_id, conn_id } => {
+            SwarmEvent::ConnectionEstablished {
+                peer_id, conn_id, ..
+            } => {
                 self.connect(peer_id, *conn_id);
             }
             SwarmEvent::ConnectionReplaced {
@@ -351,6 +353,7 @@ impl Node {
             &SwarmEvent::ConnectionEstablished {
                 peer_id: *peer,
                 conn_id,
+                outbound: true,
             },
             is_circuit,
             at(0),
@@ -372,6 +375,7 @@ impl Node {
                 new,
                 old_path: minip2p_core::Path::Direct,
                 new_path: minip2p_core::Path::Direct,
+                new_outbound: true,
             },
             new_is_circuit,
             at(now_ms),
