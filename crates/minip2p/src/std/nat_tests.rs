@@ -752,6 +752,7 @@ fn driver_prunes_promotions_on_every_external_cleanup_path() {
                 new: ConnectionId::new(9_998),
                 old_path: minip2p_core::Path::Direct,
                 new_path: minip2p_core::Path::Direct,
+                new_outbound: true,
             }
         } else {
             SwarmEvent::ConnectionClosed {

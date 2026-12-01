@@ -232,6 +232,7 @@ pub fn identify_observed(node: &mut Node, reporter: &PeerId, addr: &Multiaddr, n
                 &SwarmEvent::ConnectionEstablished {
                     peer_id: *reporter,
                     conn_id,
+                    outbound: true,
                 },
                 false,
                 now,
@@ -443,6 +444,7 @@ pub fn complete_promotion(
         &SwarmEvent::ConnectionEstablished {
             peer_id: *target,
             conn_id,
+            outbound: true,
         },
         true,
         now,
@@ -524,6 +526,7 @@ impl Harness {
             &SwarmEvent::ConnectionEstablished {
                 conn_id: minip2p_transport::ConnectionId::new(1),
                 peer_id: self.relay,
+                outbound: true,
             },
             false,
             now,
@@ -571,6 +574,7 @@ impl Harness {
             &SwarmEvent::ConnectionEstablished {
                 conn_id: minip2p_transport::ConnectionId::new(1),
                 peer_id: self.target,
+                outbound: true,
             },
             false,
             now,
@@ -700,7 +704,9 @@ impl FakeSwarm {
     /// swarm does before it delivers the event.
     pub fn apply(&mut self, event: &SwarmEvent) {
         match event {
-            SwarmEvent::ConnectionEstablished { peer_id, conn_id } => {
+            SwarmEvent::ConnectionEstablished {
+                peer_id, conn_id, ..
+            } => {
                 self.connect(peer_id, *conn_id);
             }
             SwarmEvent::ConnectionReplaced { peer_id, new, .. } => self.connect(peer_id, *new),

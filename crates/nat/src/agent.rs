@@ -747,9 +747,13 @@ impl NatAgent {
         let mut handled = false;
         let mut touched_state = false;
         match event {
-            SwarmEvent::ConnectionEstablished { peer_id, conn_id } => {
+            SwarmEvent::ConnectionEstablished {
+                peer_id,
+                conn_id,
+                outbound,
+            } => {
                 touched_state = true;
-                self.connection_up(peer_id, *conn_id, is_circuit, None, swarm, now);
+                self.connection_up(peer_id, *conn_id, is_circuit, *outbound, None, swarm, now);
             }
             SwarmEvent::ConnectionClosed {
                 peer_id, conn_id, ..
@@ -766,10 +770,22 @@ impl NatAgent {
                 );
             }
             SwarmEvent::ConnectionReplaced {
-                peer_id, old, new, ..
+                peer_id,
+                old,
+                new,
+                new_outbound,
+                ..
             } => {
                 touched_state = true;
-                self.connection_replaced(peer_id, *old, *new, is_circuit, swarm, now);
+                self.connection_replaced(
+                    peer_id,
+                    *old,
+                    *new,
+                    is_circuit,
+                    *new_outbound,
+                    swarm,
+                    now,
+                );
             }
             SwarmEvent::IdentifyReceived {
                 peer_id,
@@ -1209,15 +1225,21 @@ impl NatAgent {
     }
 
     /// A connection to `peer` became usable: the ledger attributes it
-    /// once, from what the machines claim about it, and every machine that
-    /// waits on the peer acts on that answer. `replaced` is the connection
-    /// it replaces, whose owner adopts a circuit no one else claims.
-    /// Returns whether a machine took the connection, announcing it itself.
+    /// once, from its direction (`outbound` when we dialed it) and what the
+    /// machines claim about it, and every machine that waits on the peer
+    /// acts on that answer. `replaced` is the connection it replaces, whose
+    /// owner adopts a circuit no one else claims. Returns whether a machine
+    /// took the connection, announcing it itself.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the connection's facts plus the call context"
+    )]
     fn connection_up(
         &mut self,
         peer: &PeerId,
         conn_id: ConnectionId,
         is_circuit: bool,
+        outbound: bool,
         replaced: Option<ConnectionId>,
         swarm: &mut dyn NatSwarm,
         now: Now,
@@ -1242,12 +1264,16 @@ impl NatAgent {
         } else {
             self.attempts
                 .values()
-                .find_map(|attempt| attempt.direct_claim(peer))
+                .find_map(|attempt| attempt.direct_claim(peer, outbound))
         };
-        let attribution =
-            self.shared
-                .ledger
-                .attribute(conn_id, peer, is_circuit, claim, now.monotonic_ms);
+        let attribution = self.shared.ledger.attribute(
+            conn_id,
+            peer,
+            is_circuit,
+            outbound,
+            claim,
+            now.monotonic_ms,
+        );
         if let Some((token, _)) = self.shared.ledger.finish_dial(conn_id) {
             self.shared.pending_session_dials.remove(&token);
         }
@@ -1309,17 +1335,22 @@ impl NatAgent {
     /// so no relay leg or inbound flow fails just because `old` went away.
     /// Cleanup ends only work owned by `old`, never work already started on
     /// `new`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the replacement's facts plus the call context"
+    )]
     fn connection_replaced(
         &mut self,
         peer: &PeerId,
         old: ConnectionId,
         new: ConnectionId,
         is_circuit: bool,
+        new_outbound: bool,
         swarm: &mut dyn NatSwarm,
         now: Now,
     ) {
         let old_path = self.forget_connection(old);
-        let taken = self.connection_up(peer, new, is_circuit, Some(old), swarm, now);
+        let taken = self.connection_up(peer, new, is_circuit, new_outbound, Some(old), swarm, now);
         let new_owned = self.attempts.values().any(|a| a.promotes(new))
             || self.inbound.values().any(|c| c.promotes(new));
         for attempt in self.attempts.values_mut() {
@@ -1347,7 +1378,7 @@ impl NatAgent {
                 old_conn_id: old,
                 new_conn_id: new,
             },
-            Owner::Inbound => NatEvent::InboundDirectUpgrade {
+            Owner::Inbound(_) => NatEvent::InboundDirectUpgrade {
                 peer: *peer,
                 old_conn_id: old,
                 new_conn_id: new,

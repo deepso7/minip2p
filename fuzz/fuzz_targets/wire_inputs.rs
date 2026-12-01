@@ -221,6 +221,7 @@ fn fuzz_pubsub(data: &[u8]) {
         &SwarmEvent::ConnectionEstablished {
             peer_id: remote,
             conn_id: ConnectionId::new(1),
+            outbound: true,
         },
         0,
     );

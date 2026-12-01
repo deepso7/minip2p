@@ -463,6 +463,7 @@ fn relay_replacement_does_not_abort_waiting_for_peer_ready() {
         &SwarmEvent::ConnectionEstablished {
             conn_id: ConnectionId::new(1),
             peer_id: h.relay,
+            outbound: true,
         },
         false,
         at(10),
@@ -474,6 +475,7 @@ fn relay_replacement_does_not_abort_waiting_for_peer_ready() {
             new: ConnectionId::new(2),
             old_path: minip2p_core::Path::Direct,
             new_path: minip2p_core::Path::Direct,
+            new_outbound: true,
         },
         false,
         at(11),
@@ -512,6 +514,7 @@ fn hop_work_started_on_a_replacement_survives_the_replacement_event() {
         SwarmEvent::ConnectionEstablished {
             peer_id: relay,
             conn_id: old,
+            outbound: true,
         },
         SwarmEvent::PeerReady {
             peer_id: relay,
@@ -524,6 +527,7 @@ fn hop_work_started_on_a_replacement_survives_the_replacement_event() {
             new,
             old_path: minip2p_core::Path::Direct,
             new_path: minip2p_core::Path::Direct,
+            new_outbound: true,
         },
         SwarmEvent::PeerReady {
             peer_id: relay,
@@ -593,6 +597,7 @@ fn a_stream_id_reused_on_a_replacement_belongs_to_its_own_attempt() {
             new,
             old_path: minip2p_core::Path::Direct,
             new_path: minip2p_core::Path::Direct,
+            new_outbound: true,
         },
         false,
         at(4),
@@ -624,6 +629,7 @@ fn a_stale_buffered_establishment_keeps_a_newer_relay_dial_gate() {
         &SwarmEvent::ConnectionEstablished {
             conn_id: ConnectionId::new(7),
             peer_id: h.relay,
+            outbound: true,
         },
         false,
         at(1),
@@ -904,6 +910,7 @@ fn reporter_disconnect_drops_its_observation() {
         &SwarmEvent::ConnectionEstablished {
             conn_id: ConnectionId::new(1),
             peer_id: relay,
+            outbound: true,
         },
         false,
         at(0),
@@ -977,6 +984,7 @@ fn with_connected_autonat_server() -> (Harness, PeerId) {
         &SwarmEvent::ConnectionEstablished {
             peer_id: autonat,
             conn_id: ConnectionId::new(2),
+            outbound: true,
         },
         false,
         at(0),
@@ -1011,6 +1019,7 @@ fn a_replaced_reporter_connection_drops_exactly_its_observation() {
             new: ConnectionId::new(3),
             old_path: minip2p_core::Path::Direct,
             new_path: minip2p_core::Path::Direct,
+            new_outbound: true,
         },
         false,
         at(1),
@@ -1066,6 +1075,7 @@ fn an_observation_from_a_stale_connection_is_ignored() {
             new: ConnectionId::new(3),
             old_path: minip2p_core::Path::Direct,
             new_path: minip2p_core::Path::Direct,
+            new_outbound: true,
         },
         false,
         at(1),

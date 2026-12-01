@@ -49,6 +49,7 @@ fn a_reservation_commits_once_its_success_reply_is_taken() {
         &minip2p_swarm::SwarmEvent::ConnectionEstablished {
             peer_id: remote,
             conn_id: stream.conn_id,
+            outbound: true,
         },
         false,
         now,
@@ -157,10 +158,12 @@ fn same_time_events_expire_control_streams_before_the_first_event() {
     let first = minip2p_swarm::SwarmEvent::ConnectionEstablished {
         peer_id: peer(b"first-at-deadline"),
         conn_id: ConnectionId::new(35),
+        outbound: true,
     };
     let second = minip2p_swarm::SwarmEvent::ConnectionEstablished {
         peer_id: peer(b"second-at-deadline"),
         conn_id: ConnectionId::new(36),
+        outbound: true,
     };
     node.handle_event(&first, false, at(5));
     assert!(!node.owns_stream(stream));

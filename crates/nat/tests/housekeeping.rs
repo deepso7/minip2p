@@ -111,6 +111,7 @@ impl Hk {
             &SwarmEvent::ConnectionEstablished {
                 conn_id: minip2p_transport::ConnectionId::new(1),
                 peer_id: *peer,
+                outbound: true,
             },
             false,
             now,
@@ -460,6 +461,7 @@ fn different_reporters_contribute_different_families() {
         &SwarmEvent::ConnectionEstablished {
             peer_id: relay,
             conn_id: ConnectionId::new(7),
+            outbound: true,
         },
         false,
         at(0),
@@ -984,6 +986,7 @@ fn retiring_another_relay_connection_keeps_the_reservation() {
         &SwarmEvent::ConnectionEstablished {
             conn_id: ConnectionId::new(2),
             peer_id: relay,
+            outbound: true,
         },
         false,
         at(20),
@@ -1019,6 +1022,7 @@ fn replace_relay_connection(hk: &mut Hk, now: Now) -> Vec<Out> {
             new: ConnectionId::new(2),
             old_path: minip2p_core::Path::Direct,
             new_path: minip2p_core::Path::Direct,
+            new_outbound: true,
         },
         false,
         now,
@@ -1100,6 +1104,7 @@ fn reservation_work_started_on_a_replacement_survives_the_replacement_event() {
         SwarmEvent::ConnectionEstablished {
             peer_id: relay,
             conn_id: old,
+            outbound: true,
         },
         SwarmEvent::PeerReady {
             peer_id: relay,
@@ -1112,6 +1117,7 @@ fn reservation_work_started_on_a_replacement_survives_the_replacement_event() {
             new,
             old_path: minip2p_core::Path::Direct,
             new_path: minip2p_core::Path::Direct,
+            new_outbound: true,
         },
         SwarmEvent::PeerReady {
             peer_id: relay,
@@ -1501,6 +1507,7 @@ fn ready_on(hk: &mut Hk, peer: &PeerId, conn: ConnectionId, protocol: &str, now:
         &SwarmEvent::ConnectionEstablished {
             conn_id: conn,
             peer_id: *peer,
+            outbound: true,
         },
         false,
         now,
@@ -1863,6 +1870,7 @@ fn a_timed_out_renewal_closes_its_own_connection_not_a_newer_one() {
         &SwarmEvent::ConnectionEstablished {
             conn_id: ConnectionId::new(2),
             peer_id: relay,
+            outbound: true,
         },
         false,
         at(5_100),

@@ -14,6 +14,11 @@ use minip2p_ping::PING_PROTOCOL_ID;
 use minip2p_transport::{ConnectionCloseReason, ConnectionEndpoint, TransportEvent};
 
 #[test]
+fn swarm_events_stay_within_their_size_budget() {
+    assert!(core::mem::size_of::<SwarmEvent>() <= 280);
+}
+
+#[test]
 fn error_predicates_separate_retryable_gone_and_closed() {
     let (conn_id, stream_id) = (ConnectionId::new(1), StreamId::new(2));
     let peer_id = PeerId::from_public_key_protobuf(b"predicate-peer");

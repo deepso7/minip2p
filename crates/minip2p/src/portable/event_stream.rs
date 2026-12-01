@@ -313,9 +313,9 @@ impl EndpointEvent {
     /// protocol by its handle in `protocols`.
     pub(crate) fn from_swarm(event: SwarmEvent, protocols: &mut ProtocolTable) -> Self {
         match event {
-            SwarmEvent::ConnectionEstablished { peer_id, conn_id } => {
-                Self::ConnectionEstablished { peer_id, conn_id }
-            }
+            SwarmEvent::ConnectionEstablished {
+                peer_id, conn_id, ..
+            } => Self::ConnectionEstablished { peer_id, conn_id },
             SwarmEvent::ConnectionClosed {
                 peer_id,
                 conn_id,
@@ -331,6 +331,7 @@ impl EndpointEvent {
                 new,
                 old_path,
                 new_path,
+                ..
             } => Self::ConnectionReplaced {
                 peer_id,
                 old,

@@ -488,6 +488,7 @@ fn opens_meant_for_a_replaced_connection_are_not_made_on_the_replacement() {
     let established = SwarmEvent::ConnectionEstablished {
         peer_id: member(PEER),
         conn_id: conn(1),
+        outbound: true,
     };
     node.agent
         .handle_event(&mut node.swarm, &established, false, at(0));

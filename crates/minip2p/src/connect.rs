@@ -698,7 +698,9 @@ impl ConnectEngine {
                 }
                 true
             }
-            SwarmEvent::ConnectionEstablished { peer_id, conn_id } => {
+            SwarmEvent::ConnectionEstablished {
+                peer_id, conn_id, ..
+            } => {
                 self.unannounced.remove(conn_id);
                 self.peer_connected(peer_id, *conn_id, runtime, now_ms);
                 false

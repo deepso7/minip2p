@@ -95,6 +95,7 @@ fn hop_exchange(
         &SwarmEvent::ConnectionEstablished {
             peer_id: *relay,
             conn_id,
+            outbound: true,
         },
         false,
         at(now),
@@ -212,6 +213,7 @@ fn a_relay_stalled_on_hop_status_reports_that_stage() {
         &SwarmEvent::ConnectionEstablished {
             peer_id: a,
             conn_id: a_conn,
+            outbound: true,
         },
         false,
         at(10),
@@ -350,6 +352,7 @@ fn dial_failure_after_the_relay_became_ready_is_ignored() {
         &SwarmEvent::ConnectionEstablished {
             peer_id: w.a,
             conn_id: ConnectionId::new(9),
+            outbound: true,
         },
         false,
         at(10),
@@ -385,6 +388,7 @@ fn dial_failure_while_the_relay_is_connected_waits_for_peer_ready() {
         &SwarmEvent::ConnectionEstablished {
             peer_id: w.a,
             conn_id: ConnectionId::new(9),
+            outbound: true,
         },
         false,
         at(10),
@@ -441,6 +445,7 @@ fn a_full_circuit_table_fails_the_leg_before_hop_connect() {
         SwarmEvent::ConnectionEstablished {
             peer_id: a,
             conn_id: a_conn,
+            outbound: true,
         },
         SwarmEvent::PeerReady {
             peer_id: a,
@@ -733,6 +738,7 @@ fn relay_ready(w: &mut World, relay: &PeerId, conn_id: ConnectionId, protocols: 
         SwarmEvent::ConnectionEstablished {
             peer_id: *relay,
             conn_id,
+            outbound: true,
         },
         SwarmEvent::PeerReady {
             peer_id: *relay,

@@ -44,6 +44,7 @@ fn connection_state_updates_before_establishment_event_is_queued() {
                 SwarmEvent::ConnectionEstablished {
                     peer_id: established,
                     conn_id: established_conn,
+                    ..
                 } if *established == peer_id && *established_conn == conn_id
             )
         }),
@@ -454,4 +455,90 @@ fn refused_identify_bytes_reset_the_owned_stream() {
         [Action::ResetStream { conn_id, stream_id: sid }]
             if *conn_id == original_conn && *sid == stream_id
     ));
+}
+
+/// Direction is stamped on each queued connection event so buffered
+/// replacements still carry it after the intermediate connection is retired.
+#[test]
+fn connection_events_record_direction_even_after_buffered_replacement() {
+    let mut core = test_core();
+    let peer_id = PeerId::from_public_key_protobuf(b"direction-buffered-peer");
+    let first = ConnectionId::new(101);
+    let mid = ConnectionId::new(102);
+    let last = ConnectionId::new(103);
+    let dial_addr = PeerAddr::new(loopback_transport(), peer_id).expect("valid peer addr");
+
+    core.note_dial(first, dial_addr.clone());
+    core.handle_transport_event(
+        TransportEvent::Connected {
+            id: first,
+            endpoint: Box::new(ConnectionEndpoint::with_peer_id(
+                loopback_transport(),
+                peer_id,
+            )),
+        },
+        0,
+    );
+    core.handle_transport_event(
+        TransportEvent::IncomingConnection {
+            id: mid,
+            endpoint: Box::new(ConnectionEndpoint::new(loopback_transport())),
+        },
+        10_000,
+    );
+    core.handle_transport_event(
+        TransportEvent::Connected {
+            id: mid,
+            endpoint: Box::new(ConnectionEndpoint::with_peer_id(
+                loopback_transport(),
+                peer_id,
+            )),
+        },
+        10_000,
+    );
+    core.note_dial(last, dial_addr);
+    core.handle_transport_event(
+        TransportEvent::Connected {
+            id: last,
+            endpoint: Box::new(ConnectionEndpoint::with_peer_id(
+                loopback_transport(),
+                peer_id,
+            )),
+        },
+        20_000,
+    );
+
+    assert_eq!(core.is_outbound(mid), None);
+    assert_eq!(core.is_outbound(last), Some(true));
+
+    let events = drain_events(&mut core);
+    assert!(
+        matches!(
+            events.as_slice(),
+            [
+                SwarmEvent::ConnectionEstablished {
+                    conn_id: c1,
+                    outbound: true,
+                    ..
+                },
+                SwarmEvent::ConnectionReplaced {
+                    old: r1_old,
+                    new: r1_new,
+                    new_outbound: false,
+                    ..
+                },
+                SwarmEvent::ConnectionReplaced {
+                    old: r2_old,
+                    new: r2_new,
+                    new_outbound: true,
+                    ..
+                },
+            ] if *c1 == first
+                && *r1_old == first
+                && *r1_new == mid
+                && *r2_old == mid
+                && *r2_new == last
+        ),
+        "events: {events:?}"
+    );
 }

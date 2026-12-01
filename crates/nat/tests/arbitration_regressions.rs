@@ -7,7 +7,8 @@ use minip2p_swarm::ConnectionCloseReason;
 
 use minip2p_core::{ConnectId, Multiaddr, PeerAddr};
 use minip2p_nat::{
-    ConnectLegs, MAX_PUNCH_CANDIDATES, NatConfig, NatEvent, Path, PromoteError, UpgradeStop,
+    ConnectLegs, Deadline, MAX_PUNCH_CANDIDATES, NatConfig, NatEvent, Path, PromoteError,
+    UpgradeStop,
 };
 use minip2p_relay::Status;
 use minip2p_swarm::SwarmEvent;
@@ -376,6 +377,7 @@ fn cancel_closes_an_in_flight_relay_dial() {
         &SwarmEvent::ConnectionEstablished {
             conn_id: conn,
             peer_id: h.relay,
+            outbound: true,
         },
         false,
         at(3),
@@ -405,6 +407,7 @@ fn cancel_closes_an_in_flight_punch_dial() {
         &SwarmEvent::ConnectionEstablished {
             conn_id: punch_conn,
             peer_id: h.target,
+            outbound: true,
         },
         false,
         at(315),
@@ -453,6 +456,7 @@ fn fallback_closes_an_in_flight_punch_dial() {
         &SwarmEvent::ConnectionEstablished {
             conn_id: punch_conn,
             peer_id: h.target,
+            outbound: true,
         },
         false,
         at(1_153),
@@ -669,6 +673,7 @@ fn established_during_punch_window_is_direct_dialed_unless_punch_conn() {
         &SwarmEvent::ConnectionEstablished {
             conn_id: ConnectionId::new(99),
             peer_id: h.target,
+            outbound: true,
         },
         false,
         at(314),
@@ -696,6 +701,7 @@ fn punch_conn_established_during_window_is_direct_punched() {
         &SwarmEvent::ConnectionEstablished {
             conn_id: punch_conn,
             peer_id: h.target,
+            outbound: true,
         },
         false,
         at(314),
@@ -751,6 +757,7 @@ fn a_second_punch_replacing_the_first_is_punched() {
                 new,
                 old_path: minip2p_core::Path::Direct,
                 new_path: minip2p_core::Path::Direct,
+                new_outbound: true,
             },
             false,
             at(314),
@@ -794,6 +801,7 @@ fn an_unclaimed_punch_replacing_the_circuit_upgrades_to_punched() {
             new: punch,
             old_path: minip2p_core::Path::Direct,
             new_path: minip2p_core::Path::Direct,
+            new_outbound: true,
         },
         false,
         at(9_510),
@@ -856,6 +864,7 @@ fn replace_target(h: &mut Harness, old: ConnectionId, new: ConnectionId, t: u64)
             new,
             old_path: minip2p_core::Path::Direct,
             new_path: minip2p_core::Path::Direct,
+            new_outbound: true,
         },
         new.is_circuit(),
         at(t),
@@ -1352,4 +1361,363 @@ fn settling_clears_what_the_attempt_held() {
         h.agent.is_idle(),
         "nothing stays held for a settled attempt"
     );
+}
+
+/// The dialer's upgrade deadline in these tests: Relayed at t=301 with the
+/// default 20 s upgrade budget.
+const UPGRADE_DEADLINE: u64 = 20_301;
+
+/// The target dials us: its direct connection `new` replaces `old`.
+fn inbound_replaces(h: &mut Harness, old: ConnectionId, new: ConnectionId, t: u64) {
+    h.agent.handle_event(
+        &SwarmEvent::ConnectionReplaced {
+            peer_id: h.target,
+            old,
+            new,
+            old_path: minip2p_core::Path::Direct,
+            new_path: minip2p_core::Path::Direct,
+            new_outbound: false,
+        },
+        false,
+        at(t),
+    );
+}
+
+fn upgrade_count(events: &[NatEvent]) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                NatEvent::PathUpgraded { .. } | NatEvent::InboundDirectUpgrade { .. }
+            )
+        })
+        .count()
+}
+
+/// The holder's own dial wins the simultaneous open before ours: after SYNC
+/// its inbound connection is the punch.
+#[test]
+fn an_inbound_punch_after_sync_upgrades_to_punched() {
+    let mut h = Harness::with_relay(NatConfig::default());
+    let (id, circuit) = drive_to_relayed(&mut h);
+    drive_dcutr_through_sync(&mut h, circuit, StreamId::new(90));
+    drain_events(&mut h.agent);
+
+    let inbound = ConnectionId::new(77);
+    inbound_replaces(&mut h, circuit, inbound, 314);
+    assert!(h.agent.is_punched(inbound));
+    assert!(matches!(
+        drain_events(&mut h.agent).as_slice(),
+        [NatEvent::PathUpgraded {
+            connect_id,
+            from: Path::Relayed { .. },
+            to: Path::Punched,
+            ..
+        }] if *connect_id == id
+    ));
+}
+
+/// Our punch upgrades first, then the holder's inbound punch wins the
+/// simultaneous-dial tie-break after the round's 3 s punch window: still a
+/// punch, and no second upgrade.
+#[test]
+fn an_inbound_punch_replacing_our_punch_before_the_upgrade_deadline_is_punched() {
+    let mut h = Harness::with_relay(NatConfig::default());
+    let (_, circuit) = drive_to_relayed(&mut h);
+    let actions = drive_dcutr_through_sync(&mut h, circuit, StreamId::new(90));
+    let punch = dial_conn_for(&actions, &h.target);
+    replace_target(&mut h, circuit, punch, 314);
+    assert_eq!(upgrade_count(&drain_events(&mut h.agent)), 1);
+
+    h.agent.handle_tick(at(5_000));
+    let inbound = ConnectionId::new(77);
+    inbound_replaces(&mut h, punch, inbound, 5_000);
+    assert!(h.agent.is_punched(inbound));
+    assert_eq!(upgrade_count(&drain_events(&mut h.agent)), 0);
+}
+
+/// The holder's punch and a second punch land in one batch: the swarm is
+/// already past both when NAT reads them, so only the events say who
+/// dialed. The second is our punch or another inbound one.
+#[test]
+fn buffered_punches_after_an_inbound_one_are_punched() {
+    for ours in [true, false] {
+        let mut h = Harness::with_relay(NatConfig::default());
+        let (id, circuit) = drive_to_relayed(&mut h);
+        let actions = drive_dcutr_through_sync(&mut h, circuit, StreamId::new(90));
+        drain_events(&mut h.agent);
+        let a = ConnectionId::new(77);
+        let b = if ours {
+            dial_conn_for(&actions, &h.target)
+        } else {
+            ConnectionId::new(78)
+        };
+        let target = h.target;
+        h.agent.swarm.connect(&target, b);
+        for (old, new, new_outbound) in [(circuit, a, false), (a, b, ours)] {
+            h.agent.deliver_late(
+                &SwarmEvent::ConnectionReplaced {
+                    peer_id: target,
+                    old,
+                    new,
+                    old_path: minip2p_core::Path::Direct,
+                    new_path: minip2p_core::Path::Direct,
+                    new_outbound,
+                },
+                false,
+                at(314),
+            );
+            assert!(h.agent.is_punched(new), "ours={ours} new={new:?}");
+        }
+        let events = drain_events(&mut h.agent);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [NatEvent::PathUpgraded { connect_id, to: Path::Punched, new_conn_id, .. }]
+                    if *connect_id == id && *new_conn_id == a
+            ),
+            "ours={ours}: {events:?}"
+        );
+    }
+}
+
+/// The holder's CONNECT offered nothing we can dial, so we dial nothing;
+/// it still got our candidates and may dial us.
+#[test]
+fn an_inbound_punch_after_a_sync_with_nothing_to_dial_is_punched() {
+    let mut h = Harness::with_relay(NatConfig::default());
+    let (_, circuit) = drive_to_relayed(&mut h);
+    let actions = drive_round_to(
+        &mut h,
+        circuit,
+        StreamId::new(90),
+        310,
+        &[maddr("/ip4/10.0.0.7/udp/4002/quic-v1")],
+    );
+    assert_eq!(dial_count_for(&actions, &h.target), 0);
+    assert!(matches!(
+        drain_events(&mut h.agent).as_slice(),
+        [NatEvent::HolePunchFailed { .. }]
+    ));
+
+    let inbound = ConnectionId::new(77);
+    inbound_replaces(&mut h, circuit, inbound, 400);
+    assert!(h.agent.is_punched(inbound));
+}
+
+/// After our punch upgraded, the window runs to the upgrade deadline, which
+/// the agent schedules; the last punch keeps its path once it closes.
+#[test]
+fn the_dialers_punch_window_ends_at_the_upgrade_deadline() {
+    let mut h = Harness::with_relay(NatConfig::default());
+    let (_, circuit) = drive_to_relayed(&mut h);
+    let actions = drive_dcutr_through_sync(&mut h, circuit, StreamId::new(90));
+    let punch = dial_conn_for(&actions, &h.target);
+    replace_target(&mut h, circuit, punch, 314);
+    drain_events(&mut h.agent);
+    drain_actions(&mut h.agent);
+
+    assert_eq!(
+        h.agent.next_deadline(at(314)),
+        Some(Deadline::from_millis(UPGRADE_DEADLINE))
+    );
+    let inbound = ConnectionId::new(77);
+    inbound_replaces(&mut h, punch, inbound, UPGRADE_DEADLINE - 1);
+    assert!(h.agent.is_punched(inbound));
+    assert!(!h.agent.is_idle());
+    h.agent.handle_tick(at(UPGRADE_DEADLINE));
+    assert!(h.agent.is_idle());
+    assert!(h.agent.is_punched(inbound));
+}
+
+/// An inbound replacement at the upgrade deadline is no punch, whether or
+/// not a tick ended the window first.
+#[test]
+fn the_dialers_punch_window_cuts_off_exactly_at_the_deadline() {
+    for ticked in [false, true] {
+        let mut h = Harness::with_relay(NatConfig::default());
+        let (_, circuit) = drive_to_relayed(&mut h);
+        let actions = drive_dcutr_through_sync(&mut h, circuit, StreamId::new(90));
+        let punch = dial_conn_for(&actions, &h.target);
+        replace_target(&mut h, circuit, punch, 314);
+        if ticked {
+            h.agent.handle_tick(at(UPGRADE_DEADLINE));
+        }
+        let inbound = ConnectionId::new(77);
+        inbound_replaces(&mut h, punch, inbound, UPGRADE_DEADLINE);
+        assert!(!h.agent.is_punched(inbound), "ticked={ticked}");
+    }
+}
+
+/// How an attempt that armed its punch window can end without a direct
+/// upgrade.
+#[derive(Clone, Copy, Debug)]
+enum Exit {
+    Cancel,
+    SettledNone,
+    SettledOnCircuit,
+    FellBackToRelay,
+    Failed,
+}
+
+/// Every exit without a direct upgrade closes the attempt's punch window at
+/// once.
+#[test]
+fn ending_an_attempt_without_an_upgrade_closes_its_punch_window() {
+    for exit in [
+        Exit::Cancel,
+        Exit::SettledNone,
+        Exit::SettledOnCircuit,
+        Exit::FellBackToRelay,
+        Exit::Failed,
+    ] {
+        let mut h = Harness::with_relay(NatConfig::default());
+        let (id, circuit) = drive_to_relayed(&mut h);
+        let nothing_to_dial = [maddr("/ip4/10.0.0.7/udp/4002/quic-v1")];
+        drive_round_to(&mut h, circuit, StreamId::new(90), 310, &nothing_to_dial);
+        let t = match exit {
+            Exit::Cancel => {
+                h.agent.cancel(id, at(400));
+                400
+            }
+            Exit::SettledNone => {
+                h.agent.settled(id, None, at(400));
+                400
+            }
+            Exit::SettledOnCircuit => {
+                h.agent.settled(id, Some(circuit), at(400));
+                400
+            }
+            Exit::FellBackToRelay => {
+                drive_round_to(&mut h, circuit, StreamId::new(91), 400, &nothing_to_dial);
+                drive_round_to(&mut h, circuit, StreamId::new(92), 500, &nothing_to_dial);
+                assert!(matches!(
+                    drain_events(&mut h.agent).last(),
+                    Some(NatEvent::FellBackToRelay { .. })
+                ));
+                600
+            }
+            Exit::Failed => {
+                h.agent.handle_event(
+                    &SwarmEvent::ConnectionClosed {
+                        peer_id: h.target,
+                        conn_id: circuit,
+                        reason: ConnectionCloseReason::Local,
+                    },
+                    true,
+                    at(400),
+                );
+                assert!(matches!(
+                    drain_events(&mut h.agent).last(),
+                    Some(NatEvent::ConnectFailed { .. })
+                ));
+                400
+            }
+        };
+        drain_events(&mut h.agent);
+        drain_actions(&mut h.agent);
+        assert!(h.agent.is_idle(), "{exit:?}");
+
+        let inbound = ConnectionId::new(77);
+        h.agent.handle_event(
+            &SwarmEvent::ConnectionEstablished {
+                peer_id: h.target,
+                conn_id: inbound,
+                outbound: false,
+            },
+            false,
+            at(t + 1),
+        );
+        assert!(!h.agent.is_punched(inbound), "{exit:?}");
+    }
+}
+
+/// An engine-dialed direct candidate landing inside our punch window is
+/// ours, Direct; so is an outbound connection no attempt claims.
+#[test]
+fn outbound_connections_inside_the_dialers_punch_window_stay_direct() {
+    let mut h = Harness::with_relay(NatConfig::default());
+    let (_, circuit) = drive_to_relayed(&mut h);
+    drive_round_to(
+        &mut h,
+        circuit,
+        StreamId::new(90),
+        310,
+        &[maddr("/ip4/10.0.0.7/udp/4002/quic-v1")],
+    );
+    let candidate = ConnectionId::new(50);
+    replace_target(&mut h, circuit, candidate, 400);
+    assert!(!h.agent.is_punched(candidate));
+
+    let unclaimed = ConnectionId::new(51);
+    replace_target(&mut h, candidate, unclaimed, 500);
+    assert!(!h.agent.is_punched(unclaimed));
+
+    let mut h = Harness::with_relay(NatConfig::default());
+    let (id, circuit) = drive_to_relayed(&mut h);
+    drive_round_to(
+        &mut h,
+        circuit,
+        StreamId::new(90),
+        310,
+        &[maddr("/ip4/10.0.0.7/udp/4002/quic-v1")],
+    );
+    let direct = ConnectionId::new(52);
+    h.agent.settled(id, Some(direct), at(400));
+    let inbound = ConnectionId::new(77);
+    inbound_replaces(&mut h, direct, inbound, 401);
+    assert!(h.agent.is_punched(inbound));
+}
+
+/// Before SYNC no window is open: an inbound direct connection is Direct.
+/// Nor does a window cover another peer, or a circuit.
+#[test]
+fn the_dialers_punch_window_covers_only_the_targets_direct_connections_after_sync() {
+    let mut h = Harness::with_relay(NatConfig::default());
+    let (_, circuit) = drive_to_relayed(&mut h);
+    let early = ConnectionId::new(77);
+    inbound_replaces(&mut h, circuit, early, 305);
+    assert!(!h.agent.is_punched(early));
+    drain_actions(&mut h.agent);
+    drain_events(&mut h.agent);
+    assert!(
+        h.agent.is_idle(),
+        "an early inbound connection opens no window"
+    );
+
+    let mut h = Harness::with_relay(NatConfig::default());
+    let (_, circuit) = drive_to_relayed(&mut h);
+    drive_round_to(
+        &mut h,
+        circuit,
+        StreamId::new(90),
+        310,
+        &[maddr("/ip4/10.0.0.7/udp/4002/quic-v1")],
+    );
+    let other = ConnectionId::new(80);
+    h.agent.handle_event(
+        &SwarmEvent::ConnectionEstablished {
+            peer_id: peer(b"someone-else"),
+            conn_id: other,
+            outbound: false,
+        },
+        false,
+        at(400),
+    );
+    assert!(!h.agent.is_punched(other));
+    let circuit_again = ConnectionId::new(TEST_CIRCUIT_ID + 1);
+    h.agent.handle_event(
+        &SwarmEvent::ConnectionReplaced {
+            peer_id: h.target,
+            old: circuit,
+            new: circuit_again,
+            old_path: minip2p_core::Path::Direct,
+            new_path: minip2p_core::Path::Direct,
+            new_outbound: false,
+        },
+        true,
+        at(410),
+    );
+    assert!(!h.agent.is_punched(circuit_again));
 }

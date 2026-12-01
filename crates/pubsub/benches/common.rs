@@ -104,6 +104,7 @@ fn join_peer(agent: &mut GossipsubAgent, index: u16, topics: &[String]) {
         &SwarmEvent::ConnectionEstablished {
             peer_id: remote,
             conn_id,
+            outbound: true,
         },
         0,
     );
