@@ -393,6 +393,7 @@ impl World {
             }
             Out::PromoteBridge {
                 remote_peer,
+                role,
                 result,
                 ..
             } => {
@@ -402,7 +403,7 @@ impl World {
                     &SwarmEvent::ConnectionEstablished {
                         peer_id: remote_peer,
                         conn_id,
-                        outbound: true,
+                        outbound: role == minip2p_nat::BridgeRole::Initiator,
                     },
                     true,
                     now,

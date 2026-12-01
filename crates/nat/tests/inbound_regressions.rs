@@ -515,7 +515,7 @@ fn inbound_direct_replacement_after_the_circuit_finished_reports_the_upgrade() {
             new: ConnectionId::new(50),
             old_path: minip2p_core::Path::Direct,
             new_path: minip2p_core::Path::Direct,
-            new_outbound: true,
+            new_outbound: false,
         },
         false,
         at(20),
