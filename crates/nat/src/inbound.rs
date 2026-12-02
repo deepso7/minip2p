@@ -13,6 +13,13 @@
 //! circuit dialer's punch lands ──▶ InboundDirectUpgrade
 //! ```
 //!
+//! A round may also be the source's. A spec-compliant circuit dialer opens
+//! `/libp2p/dcutr` on the circuit it dialed, so this machine answers one too:
+//! the responder replies to CONNECT, and on SYNC opens the punch window and
+//! blasts the source's candidates. It never dials, per ADR 0073 — the
+//! initiator dials and the responder only blasts, so the two cannot race.
+//! A responder round replaces one of ours still in flight.
+//!
 //! Each round is a fresh exchange on a fresh stream with its own RTT, timed
 //! from when CONNECT is fully written. Rounds are bounded by
 //! `dcutr_exchange_timeout_ms` each and `upgrade_timeout_ms` overall.
@@ -29,7 +36,10 @@
 
 use alloc::vec::Vec;
 
-use crate::dcutr::{DcutrError, DcutrInitiator, DcutrInitiatorOutput, InitiatorOutcome};
+use crate::dcutr::{
+    DcutrError, DcutrInitiator, DcutrInitiatorOutput, DcutrResponder, DcutrResponderOutput,
+    InitiatorOutcome, ResponderEvent,
+};
 use minip2p_core::platform::Now;
 use minip2p_core::{Multiaddr, PeerAddr, PeerAddrError, PeerId, Protocol, select_direct_addrs};
 use minip2p_relay::{RelayError, Status, StopResponder, StopResponderOutput};
@@ -90,12 +100,27 @@ enum Phase {
 enum Round {
     /// The round's exchange, on a stream this peer opened.
     Exchange(Exchange),
+    /// An exchange the source opened, which this side answers.
+    Responding(Responding),
     /// SYNC was sent: the source punches until `until` while this side
     /// blasts UDP at its addresses.
     Punching {
         until: u64,
         blast: Option<BlastSchedule>,
     },
+}
+
+/// One round's DCUtR exchange that the source initiated. The reserved peer
+/// also opens rounds of its own ([`Round::Exchange`]); a spec-compliant
+/// circuit dialer initiates, so both roles have to work on the same circuit.
+struct Responding {
+    conn: ConnectionId,
+    stream: StreamId,
+    /// The responder, or the error that kept it from being built, reported
+    /// once the stream carries input.
+    responder: Result<DcutrResponder, DcutrError>,
+    /// Candidates from the source's CONNECT, punched once SYNC arrives.
+    punch_addrs: Vec<Multiaddr>,
 }
 
 /// One round's DCUtR exchange.
@@ -181,7 +206,7 @@ impl InboundCircuit {
             }
             Phase::Upgrading { budget, round, .. } => {
                 let round = match round {
-                    Round::Exchange(_) => None,
+                    Round::Exchange(_) | Round::Responding(_) => None,
                     Round::Punching { until, blast } => Some(
                         blast
                             .as_ref()
@@ -571,6 +596,164 @@ impl InboundCircuit {
         }
     }
 
+    /// Whether a DCUtR stream the source opened on `conn_id` starts a
+    /// responder round here: this circuit must be upgrading on that
+    /// connection, with a round and upgrade budget left to spend on it.
+    /// Both conditions together are what [`UpgradeBudget::begin_round`]
+    /// needs, so a claimed stream always gets a round.
+    pub(crate) fn accepts_dcutr(&self, peer: &PeerId, conn_id: ConnectionId, now: Now) -> bool {
+        matches!(
+            &self.phase,
+            Phase::Upgrading { source, circuit, budget, .. }
+                if source == peer
+                    && *circuit == conn_id
+                    && budget.rounds_left()
+                    && now.monotonic_ms < budget.deadline()
+        )
+    }
+
+    /// The source opened a DCUtR stream: a responder round starts, replacing
+    /// a round of ours still in flight. A punch window already open stays,
+    /// because the source may land its dial from either round.
+    pub(crate) fn on_dcutr_stream_opened(
+        &mut self,
+        conn: ConnectionId,
+        stream: StreamId,
+        swarm: &mut dyn NatSwarm,
+        shared: &mut Shared,
+        now: Now,
+    ) {
+        self.end_exchange(swarm, shared, now);
+        let Phase::Upgrading { budget, round, .. } = &mut self.phase else {
+            return;
+        };
+        budget.begin_round(now.monotonic_ms);
+        *round = Round::Responding(Responding {
+            conn,
+            stream,
+            responder: DcutrResponder::new(&shared.punch_candidates()),
+            punch_addrs: Vec::new(),
+        });
+    }
+
+    /// Feeds a responder round's stream. On SYNC the source's candidates are
+    /// punched with the same blast schedule an initiator round uses.
+    fn on_responder_input(
+        &mut self,
+        stream: StreamId,
+        input: StreamInput<'_>,
+        swarm: &mut dyn NatSwarm,
+        shared: &mut Shared,
+        now: Now,
+    ) {
+        if matches!(input, StreamInput::Ready) {
+            return;
+        }
+        let remote_closed = matches!(&input, StreamInput::RemoteWriteClosed | StreamInput::Closed);
+        let Phase::Upgrading {
+            source,
+            round: Round::Responding(responding),
+            ..
+        } = &mut self.phase
+        else {
+            return;
+        };
+        if responding.stream != stream {
+            return;
+        }
+        let (conn, source, id) = (responding.conn, *source, self.id);
+        let Ok(dcutr) = responding.responder.as_mut() else {
+            self.fail_round(swarm, shared, now);
+            return;
+        };
+        let fed = match input {
+            StreamInput::Data(data) => dcutr.on_data(data),
+            StreamInput::RemoteWriteClosed | StreamInput::Closed => dcutr.on_remote_write_closed(),
+            StreamInput::Ready => return,
+        };
+        if fed.is_err() {
+            self.fail_round(swarm, shared, now);
+            return;
+        }
+        let mut outputs = Vec::new();
+        while let Some(output) = dcutr.poll_output() {
+            outputs.push(output);
+        }
+        let mut punching = None;
+        for output in outputs {
+            match output {
+                DcutrResponderOutput::Outbound(data) => {
+                    send(swarm, &source, conn, stream, data, now);
+                }
+                DcutrResponderOutput::Event(ResponderEvent::ConnectReceived {
+                    remote_addrs,
+                    ..
+                }) => {
+                    let kept = select_punch_candidates(
+                        &remote_addrs,
+                        &source,
+                        shared.config.allow_private_punch_targets,
+                    );
+                    if let Phase::Upgrading {
+                        round: Round::Responding(responding),
+                        ..
+                    } = &mut self.phase
+                    {
+                        responding.punch_addrs = kept;
+                    }
+                }
+                DcutrResponderOutput::Event(ResponderEvent::SyncReceived) => {
+                    let Phase::Upgrading {
+                        round: Round::Responding(responding),
+                        budget,
+                        ..
+                    } = &mut self.phase
+                    else {
+                        continue;
+                    };
+                    let addrs = core::mem::take(&mut responding.punch_addrs);
+                    let blast_until = budget.punch_window_end(now.monotonic_ms);
+                    let rounds = budget.rounds();
+                    shared
+                        .ledger
+                        .expect_punches(source, Owner::Inbound(id), budget.deadline());
+                    let mut blast = None;
+                    if !addrs.is_empty() {
+                        for addr in &addrs {
+                            shared.push_action(NatAction::SendRandomUdp {
+                                peer: source,
+                                attempt: rounds,
+                                target: addr.clone(),
+                                payload_len: shared.config.blast_payload_len,
+                            });
+                        }
+                        blast = now
+                            .monotonic_ms
+                            .checked_add(shared.config.blast_interval_ms.max(1))
+                            .filter(|next| *next <= blast_until)
+                            .map(|next_at| BlastSchedule {
+                                addrs,
+                                next_at,
+                                until: blast_until,
+                            });
+                    }
+                    punching = Some(Round::Punching {
+                        until: blast_until,
+                        blast,
+                    });
+                }
+            }
+        }
+        if let Some(punching) = punching {
+            self.end_exchange(swarm, shared, now);
+            if let Phase::Upgrading { round, .. } = &mut self.phase {
+                *round = punching;
+            }
+        } else if remote_closed {
+            self.fail_round(swarm, shared, now);
+        }
+    }
+
     pub(crate) fn on_dcutr_stream_input(
         &mut self,
         stream: StreamId,
@@ -579,6 +762,14 @@ impl InboundCircuit {
         shared: &mut Shared,
         now: Now,
     ) {
+        if matches!(
+            &self.phase,
+            Phase::Upgrading { round: Round::Responding(responding), .. }
+                if responding.stream == stream
+        ) {
+            self.on_responder_input(stream, input, swarm, shared, now);
+            return;
+        }
         let Some(conn) = self.exchange_mut(stream).map(|exchange| exchange.conn) else {
             return;
         };
@@ -708,14 +899,27 @@ impl InboundCircuit {
 
     /// Ends the current round's exchange, if one runs, resetting its stream.
     fn end_exchange(&mut self, swarm: &mut dyn NatSwarm, shared: &mut Shared, now: Now) {
-        if let Phase::Upgrading {
-            budget,
-            round: Round::Exchange(exchange),
-            ..
-        } = &mut self.phase
-        {
-            budget.end_exchange();
-            shared.reset_owned_stream(swarm, exchange.conn, exchange.stream, now);
+        let open = match &mut self.phase {
+            Phase::Upgrading {
+                budget,
+                round: Round::Exchange(exchange),
+                ..
+            } => {
+                budget.end_exchange();
+                Some((exchange.conn, exchange.stream))
+            }
+            Phase::Upgrading {
+                budget,
+                round: Round::Responding(responding),
+                ..
+            } => {
+                budget.end_exchange();
+                Some((responding.conn, responding.stream))
+            }
+            _ => None,
+        };
+        if let Some((conn, stream)) = open {
+            shared.reset_owned_stream(swarm, conn, stream, now);
         }
     }
 }

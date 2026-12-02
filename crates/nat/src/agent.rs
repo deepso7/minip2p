@@ -852,6 +852,14 @@ impl NatAgent {
                             })
                         })
                         .flatten();
+                    let dcutr_inbound = (protocol_id == DCUTR_PROTOCOL_ID
+                        && dcutr_attempt.is_none())
+                    .then(|| {
+                        self.inbound.iter().find_map(|(id, circuit)| {
+                            circuit.accepts_dcutr(peer_id, *conn_id, now).then_some(*id)
+                        })
+                    })
+                    .flatten();
                     if let Some(id) = dcutr_attempt {
                         self.shared.own_stream(
                             peer_id,
@@ -861,6 +869,23 @@ impl NatAgent {
                         );
                         if let Some(attempt) = self.attempts.get_mut(&id) {
                             attempt.on_dcutr_stream_opened(
+                                *conn_id,
+                                *stream_id,
+                                swarm,
+                                &mut self.shared,
+                                now,
+                            );
+                        }
+                        handled = true;
+                    } else if let Some(id) = dcutr_inbound {
+                        self.shared.own_stream(
+                            peer_id,
+                            *conn_id,
+                            *stream_id,
+                            StreamRole::DcutrInbound(id),
+                        );
+                        if let Some(circuit) = self.inbound.get_mut(&id) {
+                            circuit.on_dcutr_stream_opened(
                                 *conn_id,
                                 *stream_id,
                                 swarm,

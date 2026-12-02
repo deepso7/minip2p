@@ -437,3 +437,147 @@ fn inbound_unserved_nat_control_streams_are_reset_owned_and_consumed() {
     assert!(drain_events(&mut h.agent).is_empty());
     assert!(h.agent.is_idle());
 }
+
+/// The peer that dialed the circuit may drive DCUtR on it. minip2p advertises
+/// `/libp2p/dcutr` on an inbound relayed connection, so a DCUtR stream opened
+/// on it must reach the responder instead of being reset as unserved control.
+#[test]
+fn inbound_dcutr_on_a_peer_dialed_circuit_is_answered_not_reset() {
+    let mut h = inbound_harness(NatConfig::default());
+    let stop = StreamId::new(STOP_STREAM);
+    inbound_stop_stream(&mut h, stop, 0);
+    let target = h.target;
+    h.stream_data(stop, stop_connect(&target), at(10));
+    let promotion = drain_actions(&mut h.agent);
+    let circuit = complete_promotion(&mut h.agent, &target, &promotion, at(11));
+    let _ = drain_actions(&mut h.agent);
+    let _ = drain_events(&mut h.agent);
+
+    let dcutr = StreamId::new(STOP_STREAM + 90);
+    assert!(h.agent.handle_event(
+        &SwarmEvent::StreamReady {
+            conn_id: circuit,
+            peer_id: target,
+            stream_id: dcutr,
+            protocol_id: DCUTR_PROTOCOL_ID.to_string(),
+            initiated_locally: false,
+        },
+        false,
+        at(20),
+    ));
+    let actions = drain_actions(&mut h.agent);
+    assert!(
+        !has_reset_for(&actions, dcutr),
+        "the peer's DCUtR stream on its own circuit was reset"
+    );
+
+    h.agent.handle_event(
+        &SwarmEvent::StreamData {
+            conn_id: circuit,
+            peer_id: target,
+            stream_id: dcutr,
+            data: Bytes::from(dcutr_connect_reply(&[maddr(REMOTE_OBSERVED_ADDR)])),
+        },
+        false,
+        at(25),
+    );
+    let actions = drain_actions(&mut h.agent);
+    assert!(
+        !sent_data_on(&actions, dcutr).is_empty(),
+        "the responder sent no CONNECT reply"
+    );
+}
+
+/// The responder punches on SYNC: the source's CONNECT candidates get the
+/// same UDP blast schedule an initiator round opens.
+#[test]
+fn inbound_dcutr_responder_blasts_the_sources_candidates_on_sync() {
+    let mut h = inbound_harness(NatConfig::default());
+    let stop = StreamId::new(STOP_STREAM);
+    inbound_stop_stream(&mut h, stop, 0);
+    let target = h.target;
+    h.stream_data(stop, stop_connect(&target), at(10));
+    let promotion = drain_actions(&mut h.agent);
+    let circuit = complete_promotion(&mut h.agent, &target, &promotion, at(11));
+    let _ = drain_actions(&mut h.agent);
+    let _ = drain_events(&mut h.agent);
+
+    let dcutr = StreamId::new(STOP_STREAM + 91);
+    h.agent.handle_event(
+        &SwarmEvent::StreamReady {
+            conn_id: circuit,
+            peer_id: target,
+            stream_id: dcutr,
+            protocol_id: DCUTR_PROTOCOL_ID.to_string(),
+            initiated_locally: false,
+        },
+        false,
+        at(20),
+    );
+    let _ = drain_actions(&mut h.agent);
+
+    let remote = maddr(REMOTE_OBSERVED_ADDR);
+    h.agent.handle_event(
+        &SwarmEvent::StreamData {
+            conn_id: circuit,
+            peer_id: target,
+            stream_id: dcutr,
+            data: Bytes::from(dcutr_connect_reply(core::slice::from_ref(&remote))),
+        },
+        false,
+        at(25),
+    );
+    let _ = drain_actions(&mut h.agent);
+
+    h.agent.handle_event(
+        &SwarmEvent::StreamData {
+            conn_id: circuit,
+            peer_id: target,
+            stream_id: dcutr,
+            data: Bytes::from(dcutr_sync()),
+        },
+        false,
+        at(30),
+    );
+    let actions = drain_actions(&mut h.agent);
+    assert_eq!(
+        blast_targets(actions),
+        vec![remote],
+        "SYNC did not open a punch window at the source's candidate"
+    );
+}
+
+/// Past the upgrade deadline there is no round left to answer, so a DCUtR
+/// stream the source opens is reset like any unserved control stream rather
+/// than being owned by a circuit that is already finishing.
+#[test]
+fn inbound_dcutr_after_the_upgrade_deadline_is_reset() {
+    let mut h = inbound_harness(NatConfig::default());
+    let stop = StreamId::new(STOP_STREAM);
+    inbound_stop_stream(&mut h, stop, 0);
+    let target = h.target;
+    h.stream_data(stop, stop_connect(&target), at(10));
+    let promotion = drain_actions(&mut h.agent);
+    let circuit = complete_promotion(&mut h.agent, &target, &promotion, at(11));
+    let _ = drain_actions(&mut h.agent);
+    let _ = drain_events(&mut h.agent);
+
+    let late = NatConfig::default().upgrade_timeout_ms + 1_000;
+    let dcutr = StreamId::new(STOP_STREAM + 92);
+    h.agent.handle_event(
+        &SwarmEvent::StreamReady {
+            conn_id: circuit,
+            peer_id: target,
+            stream_id: dcutr,
+            protocol_id: DCUTR_PROTOCOL_ID.to_string(),
+            initiated_locally: false,
+        },
+        false,
+        at(late),
+    );
+    let actions = drain_actions(&mut h.agent);
+    assert!(
+        has_reset_for(&actions, dcutr),
+        "a DCUtR stream past the upgrade deadline was not reset"
+    );
+}
