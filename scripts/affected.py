@@ -59,6 +59,7 @@ NOOP_META_FILES = frozenset(
         ".github/dependabot.yml",
         "scripts/README.md",
         "scripts/check-comments.py",
+        "scripts/check-invariants.py",
         "scripts/clean.sh",
         "scripts/comment-baseline.json",
         "scripts/npm-trusted-publisher-web.sh",
@@ -66,6 +67,17 @@ NOOP_META_FILES = frozenset(
         "scripts/release.sh",
         "scripts/start-bench-runner.sh",
         "scripts/test_affected.py",
+        "scripts/test_invariants.py",
+    }
+)
+
+SCRIPT_TEST_FILES = frozenset(
+    {
+        "bench/test_bench_results.py",
+        "scripts/bench_results.py",
+        "scripts/check-invariants.py",
+        "scripts/test_affected.py",
+        "scripts/test_invariants.py",
     }
 )
 
@@ -622,7 +634,7 @@ def compute_plan(changed_files: list[str], force_full: bool = False, root: Path 
         if any(path == p or path.startswith(p) for p in WORKFLOW_TEST_PATHS):
             workflow_tests = True
 
-        if path in {"scripts/test_affected.py", "bench/test_bench_results.py", "scripts/bench_results.py"}:
+        if path in SCRIPT_TEST_FILES:
             script_tests = True
 
         crate = map_file_to_crate(path, dir_to_crate)

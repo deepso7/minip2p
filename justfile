@@ -13,6 +13,7 @@ clean:
 dev:
     cargo fmt --all -- --check
     python3 scripts/check-comments.py
+    python3 scripts/check-invariants.py
     cargo clippy --workspace --all-targets -- -D warnings
     cargo nextest run --workspace
 
@@ -47,6 +48,10 @@ matrix operation tier="ci":
 # Comment ratchet: `check`, `update` (lock in deletions), or `list [paths]`.
 comments operation="check" *paths:
     python3 scripts/check-comments.py {{ if operation == "check" { "" } else { "--" + operation } }} {{paths}}
+
+# Layer DAG, sans-I/O, unsafe budget, and binding/matrix/fuzz sync checks.
+invariants:
+    python3 scripts/check-invariants.py
 
 check-nostd:
     rustup target add thumbv7em-none-eabi

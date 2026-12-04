@@ -6,7 +6,7 @@
 //!   [`PortableEndpoint`](minip2p::PortableEndpoint) behind ffi-core's
 //!   thread-free host core, with the commands and event stream of ffi-core's
 //!   `P2pEndpoint`. It never touches wasm, so it is tested natively.
-//! - [`WebEndpoint`] (wasm32 only) exposes the host to JavaScript with the
+//! - `WebEndpoint` (wasm32 only) exposes the host to JavaScript with the
 //!   same surface as the Node addon's `NodeEndpoint`, over a
 //!   [`WebTransportClient`](minip2p_webtransport::WebTransportClient) whose
 //!   I/O is the TypeScript `JsIo` (`bindings/ts/web/src/io.ts`).

@@ -547,6 +547,88 @@ mod tests {
         ));
     }
 
+    const ECDSA_WITH_SHA256_OID_DER: [u8; 10] =
+        [0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+    const ECDSA_WITH_SHA384_OID_DER: [u8; 10] =
+        [0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
+
+    /// Signs `tbs_der` with `key_der` and wraps it in a certificate whose
+    /// outer `signatureAlgorithm` is ecdsa-with-SHA256.
+    fn resign_certificate(tbs_der: &[u8], key_der: &[u8]) -> Vec<u8> {
+        use der::asn1::BitString;
+        use ecdsa::signature::Signer;
+        use p256::pkcs8::DecodePrivateKey;
+
+        let signing_key = p256::ecdsa::SigningKey::from_pkcs8_der(key_der).expect("pkcs8 key");
+        let signature: p256::ecdsa::DerSignature = signing_key.sign(tbs_der);
+        let outer_algorithm = [&[0x30, 0x0a][..], &ECDSA_WITH_SHA256_OID_DER].concat();
+        let signature = BitString::from_bytes(signature.as_bytes())
+            .unwrap()
+            .to_der()
+            .unwrap();
+        let body = [tbs_der, &outer_algorithm, &signature].concat();
+        let header = der::Header::new(
+            der::Tag::Sequence,
+            der::Length::try_from(body.len()).unwrap(),
+        );
+        [header.to_der().unwrap(), body].concat()
+    }
+
+    #[test]
+    fn rejects_outer_signature_algorithm_that_disagrees_with_tbs_signature() {
+        let keypair = Ed25519Keypair::from_secret_key_bytes([9u8; 32]);
+        let (cert_der, key_der) =
+            build_certificate(&keypair, test_certificate_validity(), &mut TestRng(3), &[])
+                .expect("must generate");
+        let mut tbs_der = extract_tbs_der(&cert_der).unwrap().to_vec();
+        let now = Duration::from_secs(NOT_BEFORE);
+
+        let resigned = resign_certificate(&tbs_der, &key_der);
+        assert_eq!(
+            verify_libp2p_certificate(&resigned, now),
+            Ok(keypair.peer_id())
+        );
+
+        let tbs_signature_oid = tbs_der
+            .windows(ECDSA_WITH_SHA256_OID_DER.len())
+            .position(|window| window == ECDSA_WITH_SHA256_OID_DER)
+            .expect("TBS signature field names ecdsa-with-SHA256");
+        tbs_der[tbs_signature_oid..tbs_signature_oid + ECDSA_WITH_SHA384_OID_DER.len()]
+            .copy_from_slice(&ECDSA_WITH_SHA384_OID_DER);
+        let mismatched = resign_certificate(&tbs_der, &key_der);
+        let cert = Certificate::from_der(&mismatched).unwrap();
+        assert_ne!(
+            cert.signature_algorithm().oid,
+            cert.tbs_certificate().signature().oid
+        );
+
+        assert_eq!(
+            verify_libp2p_certificate(&mismatched, now),
+            Err(TlsError::InvalidSelfSignature)
+        );
+    }
+
+    #[test]
+    fn rejects_valid_certificate_with_trailing_bytes() {
+        let (mut cert_der, peer_id) = test_certificate(&[]);
+        let now = Duration::from_secs(NOT_BEFORE);
+        assert_eq!(verify_libp2p_certificate(&cert_der, now), Ok(peer_id));
+
+        cert_der.extend_from_slice(&[0x00, 0xde, 0xad]);
+        assert!(matches!(
+            verify_libp2p_certificate(&cert_der, now),
+            Err(TlsError::Der(_))
+        ));
+    }
+
+    #[test]
+    fn signed_key_with_trailing_bytes_is_rejected() {
+        let signed_key = [0x30, 0x06, 0x04, 0x01, 0xaa, 0x04, 0x01, 0xbb];
+        assert_eq!(decode_signed_key(&signed_key), Ok((vec![0xaa], vec![0xbb])));
+        let trailing = [&signed_key[..], &[0x00]].concat();
+        decode_signed_key(&trailing).expect_err("trailing bytes after the SignedKey are rejected");
+    }
+
     #[test]
     fn rejects_cert_without_extension() {
         verify_libp2p_certificate(&[0x30, 0x00], VECTOR_NOW)

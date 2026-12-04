@@ -947,6 +947,29 @@ pub(crate) fn convert_swarm(event: EndpointEvent) -> Option<P2pEvent> {
     })
 }
 
+/// The `EndpointEvent` variants [`convert_endpoint_event`] maps to `None`,
+/// so no binding ever sees them:
+///
+/// - `StreamWritable`: bindings write whole messages through
+///   [`send_whole`](crate::send_whole) and never hold a partial tail to
+///   resend, so a stream becoming writable again carries nothing for them.
+/// - `StreamWriteAborted`: a pending write's held bytes are dropped exactly
+///   when the stream or its connection ends, which bindings already learn
+///   from `StreamWriteStopped`, `StreamClosed`, or the connection closing.
+/// - `DialFailed`: it reports only capability-owned dials (relay or AutoNAT
+///   servers); every dial a binding starts settles as a `ConnectSettled`.
+/// - `RelayServer`: bindings do not expose the relay service; hosts that run
+///   one use the Rust API.
+///
+/// `scripts/check-invariants.py` keeps this list in step with the enum, so a
+/// new `EndpointEvent` variant must be converted or listed here.
+pub const DROPPED_ENDPOINT_EVENTS: &[&str] = &[
+    "DialFailed",
+    "RelayServer",
+    "StreamWritable",
+    "StreamWriteAborted",
+];
+
 /// Converts one Endpoint event, live or from a closed endpoint's drain:
 /// every event carries what its foreign event needs.
 pub fn convert_endpoint_event(event: EndpointEvent) -> Option<P2pEvent> {

@@ -53,10 +53,10 @@ pub use error::{map_gossipsub_error, map_topic_error};
 #[cfg(any(feature = "driver", feature = "relay"))]
 pub use events::convert_reachability;
 pub use events::{
-    CloseOutcome, ConnectionCloseReason, ConnectionInfo, DiscoverySource, DriverFailureKind,
-    EndpointErrorKind, EventDoorbell, IdentifyFailure, IdentifyInfo, MdnsFailureKind, NatErrorKind,
-    OpenStreamResult, P2pEvent, PathKind, PingFailure, Reachability, UnfinishedConnection,
-    convert_endpoint_event, convert_identify, convert_path,
+    CloseOutcome, ConnectionCloseReason, ConnectionInfo, DROPPED_ENDPOINT_EVENTS, DiscoverySource,
+    DriverFailureKind, EndpointErrorKind, EventDoorbell, IdentifyFailure, IdentifyInfo,
+    MdnsFailureKind, NatErrorKind, OpenStreamResult, P2pEvent, PathKind, PingFailure, Reachability,
+    UnfinishedConnection, convert_endpoint_event, convert_identify, convert_path,
 };
 pub use writes::{BINDING_WRITE_BUDGET, map_send_error, send_whole};
 

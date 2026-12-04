@@ -82,6 +82,8 @@ jobs:
           else
             python3 scripts/check-comments.py
           fi
+      - name: Repository invariants
+        run: python3 scripts/check-invariants.py
       - name: Python script tests
         if: needs.plan.outputs.script_tests == 'true'
         run: |
