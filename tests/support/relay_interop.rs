@@ -139,9 +139,9 @@ pub fn run_client(relays: &mut [Endpoint], mut client: Command) -> Observed {
 /// ids.
 #[cfg(feature = "quic")]
 pub fn mesh(limits: Limits) -> ([Endpoint; 2], [String; 2], [PeerId; 2]) {
-    use minip2p::{Ed25519Keypair, PeerAddr, RelayMeshConfig};
+    use minip2p::{Keypair, PeerAddr, RelayMeshConfig};
 
-    let public = Ed25519Keypair::generate();
+    let public = Keypair::generate_ed25519();
     let nodes = [(), ()].map(|()| {
         let port = std::net::UdpSocket::bind("127.0.0.1:0")
             .and_then(|socket| socket.local_addr())
@@ -150,7 +150,7 @@ pub fn mesh(limits: Limits) -> ([Endpoint; 2], [String; 2], [PeerId; 2]) {
         let listen: minip2p::Multiaddr = format!("/ip4/127.0.0.1/udp/{port}/quic-v1")
             .parse()
             .expect("backbone listen address");
-        (Ed25519Keypair::generate(), listen)
+        (Keypair::generate_ed25519(), listen)
     });
     let members: Vec<PeerAddr> = nodes
         .iter()

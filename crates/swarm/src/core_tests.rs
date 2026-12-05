@@ -8,7 +8,7 @@ use crate::IdentifyFailure;
 use crate::state::OUTBOUND_NEGOTIATION_TIMEOUT_MS;
 use minip2p_core::platform::EntropyError;
 use minip2p_identify::IDENTIFY_PROTOCOL_ID;
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_multistream_select::{MultistreamOutput, MultistreamSelect};
 use minip2p_ping::PING_PROTOCOL_ID;
 use minip2p_transport::{ConnectionCloseReason, ConnectionEndpoint, TransportEvent};
@@ -352,7 +352,7 @@ fn swarm_with<E: EntropySource>(
     transport: ScriptedTransport,
     entropy: E,
 ) -> SwarmCore<ScriptedTransport, E> {
-    let keypair = Ed25519Keypair::generate();
+    let keypair = Keypair::generate_ed25519();
     let identify = IdentifyConfig {
         protocol_version: "test/1".into(),
         agent_version: "test/1".into(),
@@ -400,7 +400,7 @@ fn settle<E: EntropySource>(swarm: &mut SwarmCore<ScriptedTransport, E>, from_ms
 /// path an embedded host takes.
 #[test]
 fn core_drives_without_a_clock_or_os_entropy() {
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     let mut swarm = swarm(vec![TransportEvent::Connected {
         id: ConnectionId::new(1),
         endpoint: Box::new(ConnectionEndpoint::with_peer_id(
@@ -442,7 +442,7 @@ fn core_drives_without_a_clock_or_os_entropy() {
 /// close's reason, not also as a transport error.
 #[test]
 fn an_operation_that_ends_its_connection_is_reported_once() {
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     let id = ConnectionId::new(1);
     let mut swarm = swarm_with(
         ScriptedTransport {
@@ -487,7 +487,7 @@ fn an_operation_that_ends_its_connection_is_reported_once() {
 
 #[test]
 fn actions_from_one_batched_event_run_before_the_next_event() {
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     let id = ConnectionId::new(1);
     let mut swarm = swarm(vec![
         TransportEvent::Connected {
@@ -582,7 +582,7 @@ fn queued_work_is_reported_as_immediately_due() {
 
     swarm.state.deferred_closes.clear();
     swarm.state.events.push_back(SwarmEvent::ConnectionClosed {
-        peer_id: Ed25519Keypair::generate().peer_id(),
+        peer_id: Keypair::generate_ed25519().peer_id(),
         conn_id: ConnectionId::new(1),
         reason: ConnectionCloseReason::Local,
     });
@@ -591,7 +591,7 @@ fn queued_work_is_reported_as_immediately_due() {
 
 #[test]
 fn ping_draws_from_the_injected_entropy_source() {
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     let mut swarm = swarm(vec![TransportEvent::Connected {
         id: ConnectionId::new(1),
         endpoint: Box::new(ConnectionEndpoint::with_peer_id(
@@ -618,7 +618,7 @@ fn ping_draws_from_the_injected_entropy_source() {
 /// back to whatever the buffer happened to contain.
 #[test]
 fn ping_is_refused_when_the_entropy_source_fails() {
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     let mut swarm = swarm_with(negotiating_transport(&peer), BrokenEntropy);
     swarm.poll(Now::from_millis(0)).expect("poll");
     assert!(
@@ -646,7 +646,7 @@ fn ping_is_refused_when_the_entropy_source_fails() {
 /// helper: the bytes the source produced are the bytes that get sent.
 #[test]
 fn ping_sends_the_payload_the_entropy_source_produced() {
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     let mut swarm = swarm_with(negotiating_transport(&peer), SeqEntropy(0xA0));
     swarm.poll(Now::from_millis(0)).expect("poll");
 
@@ -663,7 +663,7 @@ fn ping_sends_the_payload_the_entropy_source_produced() {
 
 #[test]
 fn a_second_close_of_the_same_connection_is_not_a_runtime_error() {
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     let conn = ConnectionId::new(1);
     let address = "/ip4/198.51.100.7/udp/4001/quic-v1"
         .parse()
@@ -757,7 +757,7 @@ fn app_swarm(peer: &PeerId) -> SwarmCore<ScriptedTransport, SeqEntropy> {
 /// action may add a runtime error.
 #[test]
 fn queued_actions_on_an_already_ended_target_are_not_runtime_errors() {
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     let conn = ConnectionId::new(1);
     let stream_id = StreamId::new(7);
     let opened = TransportEvent::IncomingStream {
@@ -847,7 +847,7 @@ fn ended_user_stream(
 
 #[test]
 fn a_reset_of_an_ended_stream_leaves_no_reset_pending() {
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     for ended in [stream_not_found, connection_not_found, connection_closed] {
         let (mut swarm, conn, stream_id) = ended_user_stream(&peer, ended);
         for at in [2, 3] {
@@ -867,7 +867,7 @@ fn a_reset_of_an_ended_stream_leaves_no_reset_pending() {
 
 #[test]
 fn a_write_side_close_the_transport_refuses_is_still_reported() {
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     let (mut swarm, conn, stream_id) = ended_user_stream(&peer, |id, stream_id| {
         TransportError::StreamCloseWriteFailed {
             id,
@@ -890,7 +890,7 @@ fn a_write_side_close_the_transport_refuses_is_still_reported() {
 
 #[test]
 fn application_writes_and_closes_on_an_ended_stream_still_fail() {
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     for (ended, terminal) in ended_targets(ConnectionId::new(1), StreamId::new(7)) {
         let (mut swarm, conn, stream_id) = ended_user_stream(&peer, ended);
         let write = swarm.send_stream(&peer, conn, stream_id, Bytes::from_static(b"x"), 2);
@@ -914,7 +914,7 @@ fn application_writes_and_closes_on_an_ended_stream_still_fail() {
 
 #[test]
 fn resetting_a_stream_the_transport_already_forgot_is_not_a_runtime_error() {
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     let conn = ConnectionId::new(1);
     let address = "/ip4/198.51.100.7/udp/4001/quic-v1"
         .parse()
@@ -955,13 +955,13 @@ fn identify_a_slow_peer(
     reply_at_ms: u64,
     polls: &[u64],
 ) -> Vec<(u64, SwarmEvent)> {
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     let transport = ScriptedTransport {
         answer_at_ms: Some(answer_at_ms),
         reply_at_ms: Some(reply_at_ms),
         ..negotiating_transport(&peer)
     };
-    let keypair = Ed25519Keypair::generate();
+    let keypair = Keypair::generate_ed25519();
     let mut swarm = crate::SwarmBuilder::new(&keypair)
         .timeouts(timeouts)
         .build_core(transport, SeqEntropy(1))
@@ -1047,7 +1047,7 @@ fn a_raised_identify_deadline_alone_lets_a_slower_peer_become_ready() {
 
 #[test]
 fn negotiation_deadline_starts_when_the_transport_opens_the_stream() {
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     let conn = ConnectionId::new(1);
     let address = "/ip4/198.51.100.7/udp/4001/quic-v1"
         .parse()
@@ -1093,7 +1093,7 @@ fn negotiation_deadline_starts_when_the_transport_opens_the_stream() {
 
 #[test]
 fn abort_dial_restores_pending_when_close_fails() {
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     let addr = PeerAddr::new(
         "/ip4/198.51.100.8/udp/4001/quic-v1".parse().expect("addr"),
         peer,
@@ -1136,7 +1136,7 @@ fn abort_dial_restores_pending_when_close_fails() {
 
 #[test]
 fn a_failed_abort_retry_keeps_the_veto() {
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     let addr = PeerAddr::new(
         "/ip4/198.51.100.12/udp/4001/quic-v1".parse().expect("addr"),
         peer,
@@ -1178,7 +1178,7 @@ fn a_failed_abort_retry_keeps_the_veto() {
 
 #[test]
 fn an_aborted_dial_that_connects_anyway_never_establishes() {
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     let addr = PeerAddr::new(
         "/ip4/198.51.100.11/udp/4001/quic-v1".parse().expect("addr"),
         peer,
@@ -1215,7 +1215,7 @@ fn an_aborted_dial_that_connects_anyway_never_establishes() {
 
 #[test]
 fn veto_establish_closes_dial_without_replacing_existing_peer() {
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     let existing_addr = PeerAddr::new(
         "/ip4/198.51.100.9/udp/4001/quic-v1".parse().expect("addr"),
         peer,

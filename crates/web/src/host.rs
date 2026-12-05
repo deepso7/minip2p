@@ -11,7 +11,7 @@
 //! and is tested natively.
 
 use minip2p::{
-    CircuitTransport, ConnectId, ConnectionId, Deadline, DriverError, Ed25519Keypair, ManualClock,
+    CircuitTransport, ConnectId, ConnectionId, Deadline, DriverError, Keypair, ManualClock,
     NatConfig, Now, PeerId, PortableBuildError, PortableEndpoint, PortableEndpointBuilder,
     ReservationPolicy, Transport,
 };
@@ -79,7 +79,7 @@ impl<T: Transport> Host<T> {
     pub fn new(
         secret_key: Vec<u8>,
         config: EndpointConfig,
-        transport: impl FnOnce(&Ed25519Keypair) -> T,
+        transport: impl FnOnce(&Keypair) -> T,
     ) -> Result<Self, FfiError> {
         let inbound_stream_limits = config.resolve_inbound_stream_limits()?;
         let keypair = keypair_from_bytes(secret_key)?;

@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 
-use minip2p_identity::{Ed25519Keypair, PeerId, PublicKey};
+use minip2p_identity::{Keypair, PeerId, PublicKey};
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
 
@@ -37,7 +37,7 @@ enum Step {
 pub(crate) struct HandshakeState {
     role: NoiseRole,
     step: Step,
-    identity: Ed25519Keypair,
+    identity: Keypair,
     local_static: [u8; 32],
     local_ephemeral: [u8; 32],
     expected_peer: Option<PeerId>,
@@ -56,7 +56,7 @@ struct VerifiedRemote {
 impl HandshakeState {
     pub(crate) fn new(
         role: NoiseRole,
-        identity: Ed25519Keypair,
+        identity: Keypair,
         local_static: [u8; 32],
         local_ephemeral: [u8; 32],
         expected_peer: Option<PeerId>,
@@ -135,7 +135,7 @@ impl HandshakeState {
         let local_s_public = public_key(self.local_static);
         self.symmetric.encrypt_and_hash(&mut out, &local_s_public)?;
         self.symmetric.mix_key(&dh(self.local_static, remote_e)?)?;
-        let payload = self.local_payload(local_s_public);
+        let payload = self.local_payload(local_s_public)?;
         self.symmetric.encrypt_and_hash(&mut out, &payload)?;
         self.step = Step::ResponderReadMessage3;
         Ok(out)
@@ -180,7 +180,7 @@ impl HandshakeState {
         let mut out = Vec::new();
         self.symmetric.encrypt_and_hash(&mut out, &local_s_public)?;
         self.symmetric.mix_key(&dh(self.local_static, remote_e)?)?;
-        let payload = self.local_payload(local_s_public);
+        let payload = self.local_payload(local_s_public)?;
         self.symmetric.encrypt_and_hash(&mut out, &payload)?;
         self.step = Step::Complete;
         Ok(out)
@@ -206,16 +206,20 @@ impl HandshakeState {
         Ok(verified)
     }
 
-    fn local_payload(&self, static_public: [u8; 32]) -> Vec<u8> {
+    fn local_payload(&self, static_public: [u8; 32]) -> Result<Vec<u8>, NoiseError> {
         let mut signed = Vec::with_capacity(SIGNATURE_PREFIX.len() + static_public.len());
         signed.extend_from_slice(SIGNATURE_PREFIX);
         signed.extend_from_slice(&static_public);
-        NoiseHandshakePayload::new(
+        let signature = self
+            .identity
+            .sign(&signed)
+            .map_err(NoiseError::SigningFailed)?;
+        Ok(NoiseHandshakePayload::new(
             self.identity.public_key(),
-            self.identity.sign(&signed),
+            signature,
             self.local_extensions.clone(),
         )
-        .encode()
+        .encode())
     }
 
     fn verify_payload(
@@ -230,14 +234,6 @@ impl HandshakeState {
         )]
         let identity_key = PublicKey::decode_protobuf(&payload.identity_key)
             .map_err(|_| NoiseError::InvalidIdentityKey)?;
-        #[expect(
-            clippy::map_err_ignore,
-            reason = "NoiseError deliberately exposes a stable identity-signature error."
-        )]
-        let signature: [u8; 64] = payload
-            .identity_sig
-            .try_into()
-            .map_err(|_| NoiseError::InvalidIdentitySignature)?;
         let mut signed = Vec::with_capacity(SIGNATURE_PREFIX.len() + remote_static.len());
         signed.extend_from_slice(SIGNATURE_PREFIX);
         signed.extend_from_slice(&remote_static);
@@ -246,7 +242,7 @@ impl HandshakeState {
             reason = "Signature verification details are intentionally not exposed to peers."
         )]
         identity_key
-            .verify(&signed, &signature)
+            .verify(&signed, &payload.identity_sig)
             .map_err(|_| NoiseError::InvalidIdentitySignature)?;
         let peer = PeerId::from_public_key(&identity_key);
         if self
@@ -371,6 +367,8 @@ fn exact_array<const N: usize>(input: &[u8], reason: &'static str) -> Result<[u8
 
 #[cfg(test)]
 mod tests {
+    use minip2p_identity::Ed25519Keypair;
+
     use super::*;
 
     const VECTOR: &str = include_str!("../../tests/fixtures/noise/noise-c-basic-xx.txt");
@@ -384,10 +382,11 @@ mod tests {
         let mut signature = remote_identity.sign(&signed);
         signature[0] ^= 1;
         let payload =
-            NoiseHandshakePayload::new(remote_identity.public_key(), signature, None).encode();
+            NoiseHandshakePayload::new(remote_identity.public_key(), signature.to_vec(), None)
+                .encode();
         let state = HandshakeState::new(
             NoiseRole::Initiator,
-            Ed25519Keypair::from_secret_key_bytes([1; 32]),
+            Ed25519Keypair::from_secret_key_bytes([1; 32]).into(),
             [2; 32],
             [3; 32],
             None,

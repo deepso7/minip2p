@@ -10,11 +10,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use minip2p_core::PeerId;
 use minip2p_core::platform::Now;
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::{Ed25519Keypair, Keypair};
 use minip2p_relay::{HopMessage, Status};
 use minip2p_relay_server::mesh::{
-    DIRECTORY_PROTOCOL_ID, MEMBER_ACCEPT, MEMBER_PROOF_LEN, MEMBER_PROTOCOL_ID, MeshConfig,
-    is_backbone_connection, sign_member_proof,
+    DIRECTORY_PROTOCOL_ID, MEMBER_ACCEPT, MEMBER_PROTOCOL_ID, MeshConfig, is_backbone_connection,
+    sign_member_proof,
 };
 use minip2p_relay_server::{RelayServerConfig, RelayServerEvent, StreamKey};
 use minip2p_swarm::SwarmEvent;
@@ -23,8 +23,8 @@ use minip2p_transport::{ConnectionId, ConnectionNamespace, StreamId};
 use super::{Call, Node, at, connect_request, peer, reserve_request, sends_on};
 
 /// The public identity every node of the mesh shares.
-pub fn relay_identity() -> Ed25519Keypair {
-    Ed25519Keypair::from_secret_key_bytes([7; 32])
+pub fn relay_identity() -> Keypair {
+    Keypair::from(Ed25519Keypair::from_secret_key_bytes([7; 32]))
 }
 
 /// The relay's peer id on every node.
@@ -38,14 +38,14 @@ pub fn member(i: usize) -> PeerId {
 }
 
 /// Node `i`'s member proof under the mesh's public identity.
-pub fn proof(i: usize) -> [u8; MEMBER_PROOF_LEN] {
-    sign_member_proof(&relay_identity(), &member(i))
+pub fn proof(i: usize) -> Vec<u8> {
+    sign_member_proof(&relay_identity(), &member(i)).expect("ed25519 signs")
 }
 
 /// Node `i` of a mesh: a relay under [`relay_identity`] whose backbone peer
 /// id is [`member`]`(i)`.
 pub fn mesh_node(i: usize, mut config: RelayServerConfig) -> Node {
-    config.mesh = Some(MeshConfig::new(&relay_identity(), &member(i)));
+    config.mesh = Some(MeshConfig::new(&relay_identity(), &member(i)).expect("ed25519 signs"));
     let mut node = Node::with_identity(relay_peer(), config);
     node.replace_announce_addrs(vec![super::direct_addr()])
         .expect("valid announce address");

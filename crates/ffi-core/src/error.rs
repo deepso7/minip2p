@@ -209,7 +209,8 @@ pub fn map_gossipsub_error(error: minip2p::GossipsubError) -> FfiError {
         minip2p::GossipsubError::Publish(minip2p::PublishError::Topic(error))
         | minip2p::GossipsubError::Topic(error) => map_topic_error(error),
         minip2p::GossipsubError::Driver(error) => map_driver_error(error),
-        minip2p::GossipsubError::NotEnabled => FfiError::Internal {
+        minip2p::GossipsubError::Publish(minip2p::PublishError::Signing(_))
+        | minip2p::GossipsubError::NotEnabled => FfiError::Internal {
             detail: error.to_string(),
         },
     }

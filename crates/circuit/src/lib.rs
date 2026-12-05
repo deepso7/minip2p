@@ -38,7 +38,7 @@ use alloc::vec::Vec;
 use minip2p_core::platform::StdEntropy;
 use minip2p_core::platform::{Deadline, EntropyError, EntropySource, Now};
 use minip2p_core::{Bytes, Multiaddr, Protocol, retain_slice};
-use minip2p_identity::{Ed25519Keypair, PeerId};
+use minip2p_identity::{Keypair, PeerId};
 use minip2p_secure_mux::{
     NOISE_WIRE_FRAME, SecureMuxSession, SessionConfig, SessionError, SessionOutput, SessionRole,
     YamuxConfig, YamuxError,
@@ -181,7 +181,7 @@ impl Circuit {
 pub struct CircuitTransport<T, E> {
     inner: T,
     entropy: E,
-    identity: Ed25519Keypair,
+    identity: Keypair,
     limits: CircuitLimits,
     circuits: BTreeMap<ConnectionId, Circuit>,
     /// Ended circuits whose delivered bytes are not settled yet; each still
@@ -203,25 +203,25 @@ pub struct CircuitTransport<T, E> {
 impl<T, E> CircuitTransport<T, E> {
     /// Wraps a transport with an explicit entropy source and local identity,
     /// under [`CircuitLimits::default`].
-    pub fn new(inner: T, identity: Ed25519Keypair, entropy: E) -> Self {
-        Self::from_valid(inner, identity, entropy, CircuitLimits::default())
+    pub fn new(inner: T, identity: impl Into<Keypair>, entropy: E) -> Self {
+        Self::from_valid(inner, identity.into(), entropy, CircuitLimits::default())
     }
 
     /// Wraps a transport under explicit limits, or returns the limit that
     /// cannot work ([`CircuitLimits::validate`]).
     pub fn with_limits(
         inner: T,
-        identity: Ed25519Keypair,
+        identity: impl Into<Keypair>,
         entropy: E,
         limits: CircuitLimits,
     ) -> Result<Self, InvalidLimit> {
         limits.validate()?;
-        Ok(Self::from_valid(inner, identity, entropy, limits))
+        Ok(Self::from_valid(inner, identity.into(), entropy, limits))
     }
 
     /// Builds the transport from limits that passed
     /// [`CircuitLimits::validate`].
-    fn from_valid(inner: T, identity: Ed25519Keypair, entropy: E, limits: CircuitLimits) -> Self {
+    fn from_valid(inner: T, identity: Keypair, entropy: E, limits: CircuitLimits) -> Self {
         Self {
             inner,
             entropy,
@@ -1206,7 +1206,7 @@ fn stream_error(
 #[cfg(feature = "std")]
 impl<T> CircuitTransport<T, StdEntropy> {
     /// Wraps a transport using operating-system entropy.
-    pub fn new_os(inner: T, identity: Ed25519Keypair) -> Self {
+    pub fn new_os(inner: T, identity: impl Into<Keypair>) -> Self {
         Self::new(inner, identity, StdEntropy::new())
     }
 }

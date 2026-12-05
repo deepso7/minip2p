@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use minip2p_core::platform::{EntropyError, EntropySource, Now};
 use minip2p_core::{Multiaddr, PeerAddr};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::{Ed25519Keypair, Keypair};
 use minip2p_nat::{NatAction, NatAgent, NatConfig, NatEvent};
 use minip2p_swarm::{SwarmBuilder, SwarmCore};
 use minip2p_transport::{ConnectionId, StreamId, Transport, TransportError, TransportEvent};
@@ -83,7 +83,7 @@ fn punch_setup(
     NatDriver<DatagramTransport>,
     SwarmCore<DatagramTransport, FailingEntropy>,
 ) {
-    let identity = Ed25519Keypair::from_secret_key_bytes([1; 32]);
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([1; 32]));
     let agent = NatAgent::new(identity.peer_id(), NatConfig::default());
     let swarm = SwarmBuilder::new(&identity)
         .build_core(

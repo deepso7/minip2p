@@ -89,7 +89,7 @@ fn a_failed_poll_keeps_queued_events_for_the_next() {
     )
     .expect("insert transport");
     let mut endpoint = Endpoint::builder().bind_over(set).expect("build");
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     endpoint
         .engine
         .events
@@ -127,7 +127,7 @@ fn close_reports_queued_events_with_a_drain_failure() {
     )
     .expect("insert transport");
     let mut endpoint = Endpoint::builder().bind_over(set).expect("build");
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     endpoint
         .engine
         .events
@@ -199,7 +199,7 @@ fn closing_within_zero_reports_the_live_connection_unfinished() {
 fn closing_within_zero_reports_a_pending_dial_unfinished() {
     let silent = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind silent socket");
     let port = silent.local_addr().expect("silent addr").port();
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     let target = PeerAddr::new(
         format!("/ip4/127.0.0.1/udp/{port}/quic-v1")
             .parse()

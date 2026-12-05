@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use minip2p_core::platform::{Deadline, EntropyError, EntropySource, Now};
 use minip2p_core::{Bytes, Multiaddr, Multihash, PeerAddr};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_secure_mux::noise::{
     NoiseConfig, NoiseExtensions, NoiseOutput, NoiseRole, NoiseSession,
 };
@@ -195,7 +195,7 @@ type Client = WebTransportClient<FakeIo, Entropy>;
 fn client(limits: WebTransportLimits) -> Client {
     WebTransportClient::with_limits(
         FakeIo::new(),
-        Ed25519Keypair::generate(),
+        Keypair::generate_ed25519(),
         Entropy(0),
         limits,
     )
@@ -231,7 +231,7 @@ fn certhashes() -> Vec<Multihash> {
 /// Dials `transport` and answers the Noise handshake as a server whose
 /// extensions list `offered` (`None`: no extensions at all).
 fn connect_to(client: &mut Client, transport: &str, offered: Option<Vec<Multihash>>) -> Conn {
-    let server = Ed25519Keypair::generate();
+    let server = Keypair::generate_ed25519();
     let addr: PeerAddr = format!("{transport}/p2p/{}", server.peer_id())
         .parse()
         .expect("peer addr");
@@ -426,7 +426,7 @@ fn reconnect_churn_leaves_unsettled_connections_until_ack_or_reset() {
     }
     let addr = format!(
         "/ip4/192.0.2.1/udp/4001/quic-v1/webtransport/certhash/{HASH}/p2p/{}",
-        Ed25519Keypair::generate().peer_id()
+        Keypair::generate_ed25519().peer_id()
     )
     .parse()
     .expect("addr");
@@ -638,7 +638,7 @@ fn a_handshake_that_does_not_finish_in_time_closes_with_timed_out() {
     let mut client = client(small_limits());
     let addr: PeerAddr = format!(
         "/ip4/192.0.2.1/udp/4001/quic-v1/webtransport/certhash/{HASH}/p2p/{}",
-        Ed25519Keypair::generate().peer_id()
+        Keypair::generate_ed25519().peer_id()
     )
     .parse()
     .expect("addr");
@@ -819,7 +819,7 @@ fn a_write_the_platform_refuses_fails_the_send() {
 fn a_noise_write_the_platform_later_refuses_fails_the_handshake() {
     let mut client = client(small_limits());
     client.io_mut().in_flight_cap = 10;
-    let server = Ed25519Keypair::generate();
+    let server = Keypair::generate_ed25519();
     let addr: PeerAddr = format!(
         "/ip4/192.0.2.1/udp/4001/quic-v1/webtransport/certhash/{HASH}/p2p/{}",
         server.peer_id()
@@ -877,7 +877,7 @@ fn a_queued_write_the_platform_later_refuses_stops_the_write_side() {
 fn dial_with_final_noise_message_queued(
     client: &mut Client,
 ) -> (ConnectionId, SessionHandle, StreamHandle, NoiseSession) {
-    let server = Ed25519Keypair::generate();
+    let server = Keypair::generate_ed25519();
     let addr: PeerAddr = format!(
         "/ip4/192.0.2.1/udp/4001/quic-v1/webtransport/certhash/{HASH}/p2p/{}",
         server.peer_id()

@@ -8,9 +8,8 @@
 use std::time::{Duration, Instant};
 
 use minip2p::{
-    ConnectionId, DriverError, Ed25519Keypair, Endpoint, EndpointEvent, EndpointWaitOutcome,
-    ManualClock, PeerAddr, PortableEndpointBuilder, SendError, SendOutcome, StreamId, StreamKey,
-    SwarmError,
+    ConnectionId, DriverError, Endpoint, EndpointEvent, EndpointWaitOutcome, Keypair, ManualClock,
+    PeerAddr, PortableEndpointBuilder, SendError, SendOutcome, StreamId, StreamKey, SwarmError,
 };
 use minip2p_core::platform::{Clock, StdClock, StdEntropy};
 
@@ -246,7 +245,7 @@ type Portable = minip2p::PortableEndpoint<
 >;
 
 fn bind_portable() -> Portable {
-    let key = Ed25519Keypair::generate();
+    let key = Keypair::generate_ed25519();
     let transport =
         minip2p::TcpTransport::new(minip2p_tcp::StdTcpProvider::new(), key.clone(), StdEntropy);
     PortableEndpointBuilder::new(&key, StdEntropy, ManualClock::default())

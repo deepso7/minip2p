@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use minip2p_core::platform::{Deadline, Now, StdEntropy};
 use minip2p_core::{Multiaddr, PeerAddr, PeerId, Protocol};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_quic::QuicTransport;
 use minip2p_swarm::{SwarmCore, SwarmEvent};
 use minip2p_transport::ConnectionId;
@@ -38,7 +38,7 @@ pub const DEFAULT_RELAY_MESH_PORT: u16 = 19_877;
 #[derive(Clone, Debug)]
 pub struct RelayMeshConfig {
     /// This node's backbone identity: one per node, never the public one.
-    pub identity: Ed25519Keypair,
+    pub identity: Keypair,
     /// Backbone QUIC listen addresses, `/ip4|ip6/<ip>/udp/<port>/quic-v1`,
     /// at most one per IP family. Members dial these.
     pub listen: Vec<Multiaddr>,
@@ -54,7 +54,7 @@ pub struct RelayMeshConfig {
 impl RelayMeshConfig {
     /// A backbone under `identity` listening on UDP
     /// [`DEFAULT_RELAY_MESH_PORT`] on every IPv4 and IPv6 interface.
-    pub fn new(identity: Ed25519Keypair, members: impl IntoIterator<Item = PeerAddr>) -> Self {
+    pub fn new(identity: impl Into<Keypair>, members: impl IntoIterator<Item = PeerAddr>) -> Self {
         let listen = [Protocol::Ip4([0; 4]), Protocol::Ip6([0; 16])]
             .into_iter()
             .map(|ip| {
@@ -66,7 +66,7 @@ impl RelayMeshConfig {
             })
             .collect();
         Self {
-            identity,
+            identity: identity.into(),
             listen,
             members: members.into_iter().collect(),
         }
@@ -311,13 +311,13 @@ mod tests {
     fn member() -> PeerAddr {
         PeerAddr::new(
             "/ip4/127.0.0.1/udp/19877/quic-v1".parse().expect("address"),
-            Ed25519Keypair::generate().peer_id(),
+            Keypair::generate_ed25519().peer_id(),
         )
         .expect("peer address")
     }
 
     fn links(members: impl IntoIterator<Item = PeerAddr>) -> Links {
-        Links::new(&Ed25519Keypair::generate().peer_id(), members)
+        Links::new(&Keypair::generate_ed25519().peer_id(), members)
     }
 
     fn conn(index: u64) -> ConnectionId {
@@ -396,7 +396,7 @@ mod tests {
 
     #[test]
     fn own_entry_and_unlisted_members_are_not_dialed() {
-        let identity = Ed25519Keypair::generate();
+        let identity = Keypair::generate_ed25519();
         let own = PeerAddr::new(
             "/ip4/127.0.0.1/udp/1/quic-v1".parse().expect("address"),
             identity.peer_id(),
@@ -406,7 +406,7 @@ mod tests {
         let mut links = Links::new(&identity.peer_id(), [own, other.clone()]);
         assert_eq!(links.due(at(0)), vec![other]);
 
-        let unlisted = Ed25519Keypair::generate().peer_id();
+        let unlisted = Keypair::generate_ed25519().peer_id();
         links.observe(&established(&unlisted, conn(5)), at(0));
         links.verified(&unlisted, conn(5));
         links.observe(&closed(&unlisted, conn(5)), at(10));

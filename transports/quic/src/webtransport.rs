@@ -47,7 +47,7 @@ use std::time::{Duration, Instant};
 
 use minip2p_core::platform::{EntropySource, StdEntropy};
 use minip2p_core::{Multihash, PeerId};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_secure_mux::noise::{
     NoiseConfig, NoiseExtensions, NoiseOutput, NoiseRole, NoiseSession,
 };
@@ -82,7 +82,7 @@ const WT_CLOSE_MAX: Duration = Duration::from_secs(2);
 #[derive(Debug)]
 pub(crate) struct WebTransportContext {
     /// The host identity Noise proves.
-    pub(crate) keypair: Ed25519Keypair,
+    pub(crate) keypair: Keypair,
     /// The certhashes Noise lists, so a client can tell it reached the
     /// server whose certificate it pinned.
     pub(crate) certhashes: Vec<Multihash>,

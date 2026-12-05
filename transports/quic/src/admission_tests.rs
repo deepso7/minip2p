@@ -4,7 +4,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use quinn_proto::{TimeSource, TokenStore};
 
 use super::*;
@@ -43,7 +43,7 @@ fn before_listen_an_initial_gets_no_reply_while_dials_still_work() {
     assert!(node.connections.is_empty());
     assert!(take_datagrams(&client.socket).is_empty());
 
-    let keypair = Ed25519Keypair::generate();
+    let keypair = Keypair::generate_ed25519();
     let mut listener = RawPeer::listen(&keypair);
     let addr = PeerAddr::new(
         socket_addr_to_multiaddr(listener.local_addr()),

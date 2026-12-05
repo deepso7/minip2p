@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use minip2p_core::platform::{Clock, Now, StdClock, StdEntropy};
 use minip2p_core::{Multiaddr, PeerAddr, Protocol};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_quic::pki_types::pem::PemObject;
 use minip2p_quic::pki_types::{CertificateDer, PrivateKeyDer};
 use minip2p_quic::{
@@ -67,7 +67,7 @@ fn webtransport_addr(server: &QuicTransport) -> PeerAddr {
 fn client(options: Options) -> Client {
     WebTransportClient::new(
         QuinnIo::new(options),
-        Ed25519Keypair::generate(),
+        Keypair::generate_ed25519(),
         StdEntropy::new(),
     )
 }
@@ -384,7 +384,7 @@ fn a_wrong_peer_id_fails_the_client() {
     let reason = failed_dial(|addr| {
         PeerAddr::new(
             addr.transport().clone(),
-            Ed25519Keypair::generate().peer_id(),
+            Keypair::generate_ed25519().peer_id(),
         )
         .expect("peer addr")
     });
@@ -393,8 +393,8 @@ fn a_wrong_peer_id_fails_the_client() {
 
 #[test]
 fn identify_and_ping_run_over_webtransport() {
-    let server_key = Ed25519Keypair::generate();
-    let client_key = Ed25519Keypair::generate();
+    let server_key = Keypair::generate_ed25519();
+    let client_key = Keypair::generate_ed25519();
     let mut transport = server_with(QuicNodeConfig::new(server_key.clone()));
     let addr = webtransport_addr(&transport);
     transport.listen_on_bound_addrs().expect("listen");
@@ -757,7 +757,7 @@ fn a_stop_code_outside_the_webtransport_range_passes_through() {
 }
 
 /// The certhash of `key`'s certificate for `period`.
-fn certhash_of(key: &Ed25519Keypair, period: u64) -> minip2p_core::Multihash {
+fn certhash_of(key: &Keypair, period: u64) -> minip2p_core::Multihash {
     let (der, _) = webtransport::webtransport_certificate(key, period).expect("certificate");
     webtransport::certhash(&der)
 }
@@ -782,7 +782,7 @@ fn listening(events: &[TransportEvent]) -> Vec<Multiaddr> {
 }
 
 /// A listener on `key` whose wall clock reads `unix`.
-fn server_at(key: &Ed25519Keypair, unix: u64) -> QuicTransport {
+fn server_at(key: &Keypair, unix: u64) -> QuicTransport {
     let mut server = server_with(QuicNodeConfig::new(key.clone()));
     server.listen_on_bound_addrs().expect("listen");
     server.poll(server_now(Some(unix))).expect("poll");
@@ -791,7 +791,7 @@ fn server_at(key: &Ed25519Keypair, unix: u64) -> QuicTransport {
 
 #[test]
 fn a_period_boundary_rotates_the_certificate_and_keeps_live_connections() {
-    let key = Ed25519Keypair::generate();
+    let key = Keypair::generate_ed25519();
     let k = 2_000;
     let boundary = (k + 1) * webtransport::PERIOD_SECS;
     let mut server = server_at(&key, boundary - 5);
@@ -855,7 +855,7 @@ fn a_period_boundary_rotates_the_certificate_and_keeps_live_connections() {
 
 #[test]
 fn clock_jumps_and_restarts_yield_the_current_periods_hashes() {
-    let key = Ed25519Keypair::generate();
+    let key = Keypair::generate_ed25519();
     let k = 2_000;
     let mut server = server_at(&key, k * webtransport::PERIOD_SECS + 10);
 

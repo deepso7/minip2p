@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use bytes::{Bytes, BytesMut};
 use minip2p_core::platform::Now;
 use minip2p_core::{PeerAddr, PqKexPolicy};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_transport::{ConnectionId, Transport, TransportEvent};
 use quinn_proto::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn_proto::{
@@ -96,7 +96,7 @@ impl RawPeer {
     }
 
     /// A listener with a libp2p identity that accepts one connection.
-    pub(crate) fn listen(keypair: &Ed25519Keypair) -> Self {
+    pub(crate) fn listen(keypair: &Keypair) -> Self {
         let tls = TlsIdentity::new(
             keypair,
             Arc::new(HostTime::default()),
@@ -281,7 +281,7 @@ impl RawPeer {
 /// and limits the peer grants.
 pub(crate) fn client_config(tune: impl FnOnce(&mut TransportConfig)) -> ClientConfig {
     let tls = TlsIdentity::new(
-        &Ed25519Keypair::generate(),
+        &Keypair::generate_ed25519(),
         Arc::new(HostTime::default()),
         PqKexPolicy::default(),
     )

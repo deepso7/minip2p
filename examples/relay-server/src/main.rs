@@ -312,7 +312,7 @@ fn try_bind(
                 .collect()
         };
         builder = builder.relay_mesh(RelayMeshConfig {
-            identity,
+            identity: identity.into(),
             listen: listen
                 .iter()
                 .map(|address| address.parse())

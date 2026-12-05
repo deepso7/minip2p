@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use minip2p_core::platform::{Now, StdEntropy};
 use minip2p_core::{Multiaddr, PeerAddr, Protocol};
-use minip2p_identity::{Ed25519Keypair, PeerId};
+use minip2p_identity::{Ed25519Keypair, Keypair, PeerId};
 use minip2p_tcp::{StdTcpProvider, TcpProvider, TcpTransport};
 use minip2p_transport::{
     Bytes, ConnectionCloseReason, ConnectionId, ConnectionToken, PollSource, SharedPoll, StreamId,
@@ -122,11 +122,11 @@ impl<S> std::ops::DerefMut for Attached<S> {
 /// Long enough to absorb a loaded CI machine, short enough to fail a hang.
 const PATIENCE: Duration = Duration::from_secs(20);
 
-fn identity(seed: u8) -> Ed25519Keypair {
-    Ed25519Keypair::from_secret_key_bytes([seed; 32])
+fn identity(seed: u8) -> Keypair {
+    Keypair::from(Ed25519Keypair::from_secret_key_bytes([seed; 32]))
 }
 
-fn node(key: Ed25519Keypair) -> Node {
+fn node(key: Keypair) -> Node {
     TcpTransport::new(StdTcpProvider::new(), key, StdEntropy)
 }
 

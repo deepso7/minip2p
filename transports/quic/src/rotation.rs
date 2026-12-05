@@ -18,7 +18,7 @@ use std::sync::{Arc, RwLock};
 
 use minip2p_core::Multihash;
 use minip2p_core::platform::{Deadline, Now};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_tls::webtransport::{certhash, next_boundary, period_at, webtransport_certificate};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::sign::CertifiedKey;
@@ -57,7 +57,7 @@ impl Certificates {
     /// The derived state for the period containing `unix`.
     pub(crate) fn derived(
         tls: &TlsIdentity,
-        keypair: &Ed25519Keypair,
+        keypair: &Keypair,
         unix: u64,
     ) -> Result<Self, QuicBindError> {
         let period = period_at(unix);
@@ -77,7 +77,7 @@ impl Certificates {
     /// not yet valid is accepted: the host's clock may be the one that's off.
     pub(crate) fn provided(
         tls: &TlsIdentity,
-        keypair: &Ed25519Keypair,
+        keypair: &Keypair,
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
         unix: u64,
@@ -130,12 +130,7 @@ impl Certificates {
     /// A certificate that cannot be built (a period past year 9999) keeps
     /// the current one, recorded as the new period so it is not retried
     /// every poll.
-    pub(crate) fn advance(
-        &mut self,
-        tls: &TlsIdentity,
-        keypair: &Ed25519Keypair,
-        unix: u64,
-    ) -> bool {
+    pub(crate) fn advance(&mut self, tls: &TlsIdentity, keypair: &Keypair, unix: u64) -> bool {
         let Some(schedule) = &mut self.schedule else {
             return false;
         };
@@ -227,7 +222,7 @@ impl core::fmt::Debug for WebTransportCertificateHandle {
 /// accepted: the host's clock may be the one that's off.
 fn load_provided(
     tls: &TlsIdentity,
-    keypair: &Ed25519Keypair,
+    keypair: &Keypair,
     chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
     unix: u64,
@@ -269,7 +264,7 @@ fn store<T>(cell: &RwLock<T>, value: T) {
 /// Period `period`'s advertised certhashes `{k, k+1}` and the context
 /// whose Noise extensions list `{k−1, k, k+1}`.
 fn hashes(
-    keypair: &Ed25519Keypair,
+    keypair: &Keypair,
     period: u64,
 ) -> Result<(Vec<Multihash>, Arc<WebTransportContext>), QuicBindError> {
     let hash = |period| {

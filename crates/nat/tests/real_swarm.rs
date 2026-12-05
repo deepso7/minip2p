@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 
 use minip2p_core::platform::{EntropyError, EntropySource, Now as SwarmNow};
 use minip2p_core::{Multiaddr, PeerAddr, PeerId};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::{Ed25519Keypair, Keypair};
 use minip2p_nat::{
     BridgeHandoff, BridgeRole, ConnectLegs, HOP_PROTOCOL_ID, NatAgent, NatConfig, NatError,
     NatEvent, NatSwarm, Now, PromoteError, ReservationPolicy,
@@ -107,9 +107,11 @@ impl Transport for PendingDials {
 }
 
 fn pending_swarm() -> SwarmCore<PendingDials, ZeroEntropy> {
-    SwarmBuilder::new(&Ed25519Keypair::from_secret_key_bytes([1; 32]))
-        .build_core(PendingDials::default(), ZeroEntropy)
-        .expect("valid swarm")
+    SwarmBuilder::new(&Keypair::from(Ed25519Keypair::from_secret_key_bytes(
+        [1; 32],
+    )))
+    .build_core(PendingDials::default(), ZeroEntropy)
+    .expect("valid swarm")
 }
 
 #[test]
@@ -162,8 +164,8 @@ fn a_reservation_and_a_connect_share_one_relay_dial() {
 
 #[test]
 fn a_command_between_buffered_deliveries_keeps_the_swarm_order() {
-    let local_key = Ed25519Keypair::from_secret_key_bytes([2; 32]);
-    let relay_key = Ed25519Keypair::from_secret_key_bytes([3; 32]);
+    let local_key = Keypair::from(Ed25519Keypair::from_secret_key_bytes([2; 32]));
+    let relay_key = Keypair::from(Ed25519Keypair::from_secret_key_bytes([3; 32]));
     let (local_io, relay_io) = InMemoryTransport::pair(local_key.peer_id(), relay_key.peer_id());
     let mut local = SwarmBuilder::new(&local_key)
         .protocol(HOP_PROTOCOL_ID)
@@ -239,8 +241,8 @@ fn a_command_between_buffered_deliveries_keeps_the_swarm_order() {
 
 #[test]
 fn the_bare_swarm_resets_a_bridge_it_cannot_promote() {
-    let local_key = Ed25519Keypair::from_secret_key_bytes([2; 32]);
-    let relay_key = Ed25519Keypair::from_secret_key_bytes([3; 32]);
+    let local_key = Keypair::from(Ed25519Keypair::from_secret_key_bytes([2; 32]));
+    let relay_key = Keypair::from(Ed25519Keypair::from_secret_key_bytes([3; 32]));
     let relay_peer = relay_key.peer_id();
     let (local_io, relay_io) = InMemoryTransport::pair(local_key.peer_id(), relay_peer);
     let mut local = SwarmBuilder::new(&local_key)

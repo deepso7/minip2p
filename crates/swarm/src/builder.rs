@@ -13,7 +13,7 @@ use alloc::{
 use core::num::NonZeroUsize;
 use minip2p_core::PeerId;
 use minip2p_identify::{IDENTIFY_PROTOCOL_ID, IdentifyConfig};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_ping::PING_PROTOCOL_ID;
 use minip2p_transport::Transport;
 
@@ -64,12 +64,12 @@ pub struct SwarmBuilder {
 }
 
 impl SwarmBuilder {
-    /// Starts a builder from an Ed25519 host keypair.
+    /// Starts a builder from a host keypair.
     ///
     /// The keypair's public key is used to populate the Identify protobuf
     /// `publicKey` field so remote peers can derive this node's `PeerId`
     /// without a separate handshake.
-    pub fn new(keypair: &Ed25519Keypair) -> Self {
+    pub fn new(keypair: &Keypair) -> Self {
         Self {
             protocol_version: DEFAULT_PROTOCOL_VERSION.to_string(),
             agent_version: DEFAULT_AGENT_VERSION.to_string(),
@@ -331,7 +331,7 @@ mod tests {
 
     #[test]
     fn build_core_registers_protocol_for_stream_routing() {
-        let keypair = Ed25519Keypair::generate();
+        let keypair = Keypair::generate_ed25519();
         let peer_id = keypair.peer_id();
         let mut core = SwarmBuilder::new(&keypair)
             .protocol(PROTOCOL)
@@ -339,7 +339,7 @@ mod tests {
             .expect("portable swarm configuration is valid");
 
         assert_eq!(core.local_peer_id(), &peer_id);
-        let remote = Ed25519Keypair::generate().peer_id();
+        let remote = Keypair::generate_ed25519().peer_id();
         assert!(matches!(
             core.open_stream(&remote, PROTOCOL, 0),
             Err(DriverError::Swarm(SwarmError::NotConnected { .. }))
@@ -352,7 +352,7 @@ mod tests {
 
     #[test]
     fn protocol_registers_for_identify_advertisement() {
-        let keypair = Ed25519Keypair::generate();
+        let keypair = Keypair::generate_ed25519();
         let identify = SwarmBuilder::new(&keypair)
             .protocol(PROTOCOL)
             .into_identify_config();
@@ -363,7 +363,7 @@ mod tests {
 
     #[test]
     fn both_builds_apply_the_simultaneous_dial_window() {
-        let keypair = Ed25519Keypair::generate();
+        let keypair = Keypair::generate_ed25519();
         let builder = || SwarmBuilder::new(&keypair).simultaneous_dial_window_ms(200);
         let core = builder()
             .build_core(NoopTransport, ZeroEntropy)
@@ -378,7 +378,7 @@ mod tests {
 
     #[test]
     fn both_builds_reject_a_zero_timeout_by_name() {
-        let keypair = Ed25519Keypair::generate();
+        let keypair = Keypair::generate_ed25519();
         let zeroed = [
             SwarmTimeouts {
                 negotiation_ms: 0,
@@ -415,13 +415,13 @@ mod tests {
     #[test]
     #[cfg(feature = "std")]
     fn std_build_registers_protocol_for_stream_routing() {
-        let keypair = Ed25519Keypair::generate();
+        let keypair = Keypair::generate_ed25519();
         let mut swarm = SwarmBuilder::new(&keypair)
             .protocol(PROTOCOL)
             .build(NoopTransport)
             .expect("user protocol id is not reserved");
 
-        let peer_id = Ed25519Keypair::generate().peer_id();
+        let peer_id = Keypair::generate_ed25519().peer_id();
         assert!(matches!(
             swarm.open_stream(&peer_id, PROTOCOL),
             Err(DriverError::Swarm(SwarmError::NotConnected { .. }))
@@ -435,7 +435,7 @@ mod tests {
     #[test]
     fn build_core_rejects_reserved_protocol_ids() {
         for reserved in RESERVED_PROTOCOL_IDS {
-            let keypair = Ed25519Keypair::generate();
+            let keypair = Keypair::generate_ed25519();
             let error = SwarmBuilder::new(&keypair)
                 .protocol(reserved)
                 .build_core(NoopTransport, ZeroEntropy)
@@ -452,7 +452,7 @@ mod tests {
 
     #[test]
     fn core_add_protocol_rejects_reserved_protocol_ids_after_build() {
-        let keypair = Ed25519Keypair::generate();
+        let keypair = Keypair::generate_ed25519();
         let mut swarm = SwarmBuilder::new(&keypair)
             .build_core(NoopTransport, ZeroEntropy)
             .expect("no user protocols registered");

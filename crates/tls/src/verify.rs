@@ -276,22 +276,9 @@ fn verify_host_signature(
     signature: &[u8],
 ) -> Result<(), TlsError> {
     match public_key.key_type() {
-        KeyType::Ed25519 => {
-            #[expect(
-                clippy::map_err_ignore,
-                reason = "signature conversion errors are represented by the reported length"
-            )]
-            let sig_array: [u8; 64] = signature.try_into().map_err(|_| {
-                TlsError::SignatureVerification(format!(
-                    "invalid Ed25519 signature length: expected 64, got {}",
-                    signature.len()
-                ))
-            })?;
-
-            public_key
-                .verify(message, &sig_array)
-                .map_err(|e| TlsError::SignatureVerification(format!("{e}")))
-        }
+        KeyType::Ed25519 => public_key
+            .verify(message, signature)
+            .map_err(|e| TlsError::SignatureVerification(format!("{e}"))),
         KeyType::Ecdsa => verify_ecdsa_p256(public_key.data(), message, signature),
         other => Err(TlsError::UnsupportedKeyType(format!("{other:?}"))),
     }
@@ -338,7 +325,7 @@ fn verify_ecdsa_p256(spki_der: &[u8], message: &[u8], signature: &[u8]) -> Resul
 
 #[cfg(test)]
 mod tests {
-    use minip2p_identity::Ed25519Keypair;
+    use minip2p_identity::{Ed25519Keypair, Keypair};
     use x509_cert::time::{Time, Validity};
 
     use super::*;
@@ -411,7 +398,7 @@ mod tests {
     /// Generates an Ed25519-identity certificate valid from `NOT_BEFORE` to
     /// `NOT_AFTER` (Unix seconds), with `extra` extensions appended.
     fn test_certificate(extra: &[Extension]) -> (Vec<u8>, PeerId) {
-        let keypair = Ed25519Keypair::from_secret_key_bytes([9u8; 32]);
+        let keypair = Keypair::from(Ed25519Keypair::from_secret_key_bytes([9u8; 32]));
         let (cert_der, _key_der) = build_certificate(
             &keypair,
             test_certificate_validity(),
@@ -507,7 +494,7 @@ mod tests {
 
     #[test]
     fn certificate_spki_is_the_key_the_extension_signs() {
-        let keypair = Ed25519Keypair::from_secret_key_bytes([9u8; 32]);
+        let keypair = Keypair::from(Ed25519Keypair::from_secret_key_bytes([9u8; 32]));
         let (cert_der, key_der) =
             build_certificate(&keypair, test_certificate_validity(), &mut TestRng(3), &[])
                 .expect("must generate");
@@ -533,7 +520,7 @@ mod tests {
 
     #[test]
     fn certificate_peer_id_reads_the_extension_verify_accepts() {
-        let keypair = Ed25519Keypair::from_secret_key_bytes([9u8; 32]);
+        let keypair = Keypair::from(Ed25519Keypair::from_secret_key_bytes([9u8; 32]));
         let (cert_der, _) =
             build_certificate(&keypair, test_certificate_validity(), &mut TestRng(3), &[])
                 .expect("must generate");
@@ -576,7 +563,7 @@ mod tests {
 
     #[test]
     fn rejects_outer_signature_algorithm_that_disagrees_with_tbs_signature() {
-        let keypair = Ed25519Keypair::from_secret_key_bytes([9u8; 32]);
+        let keypair = Keypair::from(Ed25519Keypair::from_secret_key_bytes([9u8; 32]));
         let (cert_der, key_der) =
             build_certificate(&keypair, test_certificate_validity(), &mut TestRng(3), &[])
                 .expect("must generate");

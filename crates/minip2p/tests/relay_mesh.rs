@@ -21,9 +21,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use minip2p::{
-    BindError, CloseOutcome, ConnectId, ConnectOutcome, Ed25519Keypair, Endpoint, EndpointBuilder,
-    EndpointEvent, EndpointWaitOutcome, IoErrorKind, MeshRejectionReason, NatConfig, NatEvent,
-    Path, PeerAddr, PeerId, QuicBindError, RelayMeshConfig, RelayServerEvent, ReservationPolicy,
+    BindError, CloseOutcome, ConnectId, ConnectOutcome, Endpoint, EndpointBuilder, EndpointEvent,
+    EndpointWaitOutcome, IoErrorKind, Keypair, MeshRejectionReason, NatConfig, NatEvent, Path,
+    PeerAddr, PeerId, QuicBindError, RelayMeshConfig, RelayServerEvent, ReservationPolicy,
     WaitHandle,
 };
 
@@ -140,7 +140,7 @@ fn free_udp_port() -> u16 {
         .port()
 }
 
-fn backbone_addr(port: u16, identity: &Ed25519Keypair) -> PeerAddr {
+fn backbone_addr(port: u16, identity: &Keypair) -> PeerAddr {
     PeerAddr::new(
         format!("/ip4/127.0.0.1/udp/{port}/quic-v1")
             .parse()
@@ -152,20 +152,15 @@ fn backbone_addr(port: u16, identity: &Ed25519Keypair) -> PeerAddr {
 
 /// Binds a relay under the mesh's shared `public` identity, with its
 /// backbone on `port` (0 for any).
-fn bind_relay(
-    public: &Ed25519Keypair,
-    backbone: &Ed25519Keypair,
-    port: u16,
-    members: Vec<PeerAddr>,
-) -> Endpoint {
+fn bind_relay(public: &Keypair, backbone: &Keypair, port: u16, members: Vec<PeerAddr>) -> Endpoint {
     relay_builder(public, backbone, port, members)
         .bind()
         .unwrap()
 }
 
 fn relay_builder(
-    public: &Ed25519Keypair,
-    backbone: &Ed25519Keypair,
+    public: &Keypair,
+    backbone: &Keypair,
     port: u16,
     members: Vec<PeerAddr>,
 ) -> EndpointBuilder {
@@ -188,11 +183,7 @@ fn relay_builder(
 /// Binds a relay whose backbone must take `port`, a port
 /// [`free_udp_port`] found free earlier. Another test may take that port in
 /// the meantime, so an in-use port is retried until it frees up.
-fn bind_relay_on_reserved_port(
-    public: &Ed25519Keypair,
-    backbone: &Ed25519Keypair,
-    port: u16,
-) -> Endpoint {
+fn bind_relay_on_reserved_port(public: &Keypair, backbone: &Keypair, port: u16) -> Endpoint {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         match relay_builder(public, backbone, port, Vec::new()).bind() {
@@ -208,8 +199,8 @@ fn bind_relay_on_reserved_port(
 /// Two meshed relays, their backbone link up on both ends. A lists
 /// nobody; B, added later, lists A.
 fn meshed_pair() -> (Relay, Relay) {
-    let public = Ed25519Keypair::generate();
-    let (key_a, key_b) = (Ed25519Keypair::generate(), Ed25519Keypair::generate());
+    let public = Keypair::generate_ed25519();
+    let (key_a, key_b) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
     let a = Relay::spawn(bind_relay(&public, &key_a, 0, Vec::new()));
     let b = Relay::spawn(bind_relay(&public, &key_b, 0, vec![a.backbone.clone()]));
     a.expect_member_up(b.backbone.peer_id());
@@ -440,8 +431,8 @@ fn dcutr_punches_a_direct_path_over_a_forwarded_circuit() {
 /// schedules its backbone timers.
 #[test]
 fn an_idle_backbone_retransmits_and_redials_on_its_own_timers() {
-    let public = Ed25519Keypair::generate();
-    let (key_a, key_b) = (Ed25519Keypair::generate(), Ed25519Keypair::generate());
+    let public = Keypair::generate_ed25519();
+    let (key_a, key_b) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
     let port_b = free_udp_port();
     let a = Relay::spawn(bind_relay(
         &public,
@@ -462,16 +453,16 @@ fn an_idle_backbone_retransmits_and_redials_on_its_own_timers() {
 
 #[test]
 fn a_node_under_another_public_identity_is_rejected() {
-    let key_a = Ed25519Keypair::generate();
+    let key_a = Keypair::generate_ed25519();
     let a = Relay::spawn(bind_relay(
-        &Ed25519Keypair::generate(),
+        &Keypair::generate_ed25519(),
         &key_a,
         0,
         Vec::new(),
     ));
-    let stranger = Ed25519Keypair::generate();
+    let stranger = Keypair::generate_ed25519();
     let c = Relay::spawn(bind_relay(
-        &Ed25519Keypair::generate(),
+        &Keypair::generate_ed25519(),
         &stranger,
         0,
         vec![a.backbone.clone()],
@@ -514,9 +505,8 @@ fn a_node_under_another_public_identity_is_rejected() {
 /// forwards circuits, with no node listing every other.
 #[test]
 fn a_node_that_lists_the_existing_ones_joins_a_full_mesh() {
-    let public = Ed25519Keypair::generate();
-    let [key_a, key_b, key_c]: [Ed25519Keypair; 3] =
-        std::array::from_fn(|_| Ed25519Keypair::generate());
+    let public = Keypair::generate_ed25519();
+    let [key_a, key_b, key_c]: [Keypair; 3] = std::array::from_fn(|_| Keypair::generate_ed25519());
     let a = Relay::spawn(bind_relay(&public, &key_a, 0, Vec::new()));
     let b = Relay::spawn(bind_relay(&public, &key_b, 0, vec![a.backbone.clone()]));
     let c = Relay::spawn(bind_relay(
@@ -580,10 +570,10 @@ fn a_node_that_lists_the_existing_ones_joins_a_full_mesh() {
 
 #[test]
 fn close_waits_for_a_pending_member_dial() {
-    let member = backbone_addr(free_udp_port(), &Ed25519Keypair::generate());
+    let member = backbone_addr(free_udp_port(), &Keypair::generate_ed25519());
     let mut relay = bind_relay(
-        &Ed25519Keypair::generate(),
-        &Ed25519Keypair::generate(),
+        &Keypair::generate_ed25519(),
+        &Keypair::generate_ed25519(),
         0,
         vec![member],
     );

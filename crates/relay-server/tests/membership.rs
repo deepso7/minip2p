@@ -6,7 +6,7 @@ mod common;
 
 use minip2p_core::PeerId;
 use minip2p_core::platform::Deadline;
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::{Ed25519Keypair, Keypair};
 use minip2p_relay_server::mesh::{
     DIRECTORY_PROTOCOL_ID, DirectoryMessage, FORWARD_PROTOCOL_ID, MEMBER_ACCEPT,
     MEMBER_PROTOCOL_ID, sign_member_proof,
@@ -186,7 +186,7 @@ fn a_pending_peer_gets_no_snapshot_and_neither_holds_up_nor_takes_a_connect() {
 
 #[test]
 fn a_malformed_or_foreign_proof_closes_the_connection() {
-    let other_identity = Ed25519Keypair::from_secret_key_bytes([9; 32]);
+    let other_identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([9; 32]));
     let mut long = proof(PEER).to_vec();
     long.push(0);
     let cases: [(&str, Vec<u8>, MeshRejectionReason); 5] = [
@@ -204,7 +204,9 @@ fn a_malformed_or_foreign_proof_closes_the_connection() {
         ),
         (
             "another public identity's",
-            sign_member_proof(&other_identity, &member(PEER)).to_vec(),
+            sign_member_proof(&other_identity, &member(PEER))
+                .expect("ed25519 signs")
+                .to_vec(),
             MeshRejectionReason::InvalidProof,
         ),
     ];
@@ -528,10 +530,13 @@ fn opens_meant_for_a_replaced_connection_are_not_made_on_the_replacement() {
 #[test]
 fn a_mesh_key_that_is_not_the_relays_own_is_refused() {
     let mut config = unlimited_rates();
-    config.mesh = Some(minip2p_relay_server::mesh::MeshConfig::new(
-        &Ed25519Keypair::from_secret_key_bytes([9; 32]),
-        &member(0),
-    ));
+    config.mesh = Some(
+        minip2p_relay_server::mesh::MeshConfig::new(
+            &Keypair::from(Ed25519Keypair::from_secret_key_bytes([9; 32])),
+            &member(0),
+        )
+        .expect("ed25519 signs"),
+    );
     let error = minip2p_relay_server::RelayServerAgent::new(common::mesh::relay_peer(), config)
         .err()
         .expect("refused");

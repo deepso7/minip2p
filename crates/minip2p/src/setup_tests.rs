@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 #[cfg(feature = "autonat")]
 use minip2p_core::PeerAddr;
 use minip2p_core::platform::{EntropyError, EntropySource, Now};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::{Ed25519Keypair, Keypair};
 use minip2p_swarm::SwarmBuilder;
 use minip2p_test_support::InMemoryTransport;
 
@@ -83,8 +83,8 @@ type TestCarrier = ();
 
 type TestEngine<E> = Engine<InMemoryTransport, E, TestCarrier>;
 
-fn key(byte: u8) -> Ed25519Keypair {
-    Ed25519Keypair::from_secret_key_bytes([byte; 32])
+fn key(byte: u8) -> Keypair {
+    Keypair::from(Ed25519Keypair::from_secret_key_bytes([byte; 32]))
 }
 
 #[cfg(feature = "autonat")]
@@ -97,7 +97,7 @@ fn server(byte: u8) -> PeerAddr {
 }
 
 fn engine<E: EntropySource>(
-    identity: &Ed25519Keypair,
+    identity: &Keypair,
     transport: InMemoryTransport,
     entropy: E,
 ) -> TestEngine<E> {
@@ -111,7 +111,7 @@ fn setup<E: EntropySource>(
     engine: &mut TestEngine<E>,
     capabilities: Capabilities,
     platform: PlatformCaps,
-    identity: &Ed25519Keypair,
+    identity: &Keypair,
 ) -> Result<(), SetupError> {
     let validated = validate(capabilities, platform, &identity.peer_id())?;
     install(

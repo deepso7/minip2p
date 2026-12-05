@@ -4,23 +4,20 @@
 //!
 //! Every node holds the public identity's secret key, so at startup it signs
 //! [`member_proof_message`] for its own backbone peer id. On each new
-//! backbone connection both sides open a member stream, send that 64-byte
-//! signature and half-close. The receiver checks it against the public key
+//! backbone connection both sides open a member stream, send that signature
+//! and half-close. The receiver checks it against the public key
 //! and the connection's remote peer id (authenticated by the transport's
 //! handshake), answers [`MEMBER_ACCEPT`] and half-closes. Each message is
 //! judged only at its sender's half-close, so a short or long one is a
-//! rejection; [`MemberReader`] buffers it in a fixed buffer.
+//! rejection; [`MemberReader`] buffers it, never past the expected length.
 
 use alloc::vec::Vec;
 
 use minip2p_core::PeerId;
-use minip2p_identity::{Ed25519Keypair, PublicKey};
+use minip2p_identity::{Keypair, PublicKey, SignError};
 
 /// The member protocol, opened by both sides of every backbone connection.
 pub const MEMBER_PROTOCOL_ID: &str = "/minip2p/relay-mesh/member/1.0.0";
-
-/// A member proof's length: one Ed25519 signature.
-pub const MEMBER_PROOF_LEN: usize = 64;
 
 /// The receiver's whole answer to a valid proof.
 pub const MEMBER_ACCEPT: u8 = 0x01;
@@ -40,16 +37,12 @@ pub fn member_proof_message(backbone: &PeerId) -> Vec<u8> {
 }
 
 /// Signs the member proof for `backbone` with the public identity.
-pub fn sign_member_proof(public: &Ed25519Keypair, backbone: &PeerId) -> [u8; MEMBER_PROOF_LEN] {
+pub fn sign_member_proof(public: &Keypair, backbone: &PeerId) -> Result<Vec<u8>, SignError> {
     public.sign(&member_proof_message(backbone))
 }
 
 /// Whether `proof` is `public_key`'s signature for `backbone`.
-pub fn verify_member_proof(
-    public_key: &PublicKey,
-    backbone: &PeerId,
-    proof: &[u8; MEMBER_PROOF_LEN],
-) -> bool {
+pub fn verify_member_proof(public_key: &PublicKey, backbone: &PeerId, proof: &[u8]) -> bool {
     public_key
         .verify(&member_proof_message(backbone), proof)
         .is_ok()
@@ -67,21 +60,21 @@ pub enum MemberMessageError {
 }
 
 /// Buffers one fixed-size member message (a proof, or an accept) until its
-/// sender half-closes. The buffer never grows past the proof's length,
+/// sender half-closes. The buffer never grows past the expected length,
 /// however much an unverified peer sends: bytes past the message only mark
 /// it too long, judged at the half-close like a short one.
 #[derive(Clone, Debug)]
 pub struct MemberReader {
-    buf: [u8; MEMBER_PROOF_LEN],
-    len: usize,
+    buf: Vec<u8>,
     expected: usize,
     too_long: bool,
 }
 
 impl MemberReader {
-    /// A reader for a peer's [`MEMBER_PROOF_LEN`]-byte proof.
-    pub const fn proof() -> Self {
-        Self::exactly(MEMBER_PROOF_LEN)
+    /// A reader for a peer's `expected_len`-byte proof: the public key's
+    /// [`expected_signature_len`](PublicKey::expected_signature_len).
+    pub const fn proof(expected_len: usize) -> Self {
+        Self::exactly(expected_len)
     }
 
     /// A reader for the one-byte answer to this node's proof.
@@ -91,8 +84,7 @@ impl MemberReader {
 
     const fn exactly(expected: usize) -> Self {
         Self {
-            buf: [0; MEMBER_PROOF_LEN],
-            len: 0,
+            buf: Vec::new(),
             expected,
             too_long: false,
         }
@@ -101,13 +93,10 @@ impl MemberReader {
     /// Takes one read. Bytes past the message are dropped and make
     /// [`finish`](Self::finish) fail.
     pub fn push(&mut self, data: &[u8]) {
-        let end = self.len.saturating_add(data.len());
-        match self.buf.get_mut(self.len..end) {
-            Some(slot) if end <= self.expected => {
-                slot.copy_from_slice(data);
-                self.len = end;
-            }
-            _ => self.too_long = true,
+        if self.buf.len().saturating_add(data.len()) <= self.expected {
+            self.buf.extend_from_slice(data);
+        } else {
+            self.too_long = true;
         }
     }
 
@@ -116,17 +105,10 @@ impl MemberReader {
         if self.too_long {
             return Err(MemberMessageError::TooLong);
         }
-        if self.len < self.expected {
+        if self.buf.len() < self.expected {
             return Err(MemberMessageError::TooShort);
         }
-        self.buf.get(..self.len).ok_or(MemberMessageError::TooShort)
-    }
-
-    /// The whole proof, at the sender's half-close.
-    pub fn finish_proof(&self) -> Result<[u8; MEMBER_PROOF_LEN], MemberMessageError> {
-        self.finish()?
-            .try_into()
-            .map_err(|_wrong_length| MemberMessageError::TooShort)
+        Ok(&self.buf)
     }
 }
 
@@ -134,15 +116,17 @@ impl MemberReader {
 mod tests {
     use super::*;
 
-    fn keypair(seed: u8) -> Ed25519Keypair {
-        Ed25519Keypair::from_secret_key_bytes([seed; 32])
+    use minip2p_identity::Ed25519Keypair;
+
+    fn keypair(seed: u8) -> Keypair {
+        Ed25519Keypair::from_secret_key_bytes([seed; 32]).into()
     }
 
     #[test]
     fn a_proof_verifies_only_for_its_backbone_and_public_key() {
         let (public, other) = (keypair(1), keypair(2));
         let (backbone, stranger) = (keypair(3).peer_id(), keypair(4).peer_id());
-        let proof = sign_member_proof(&public, &backbone);
+        let proof = sign_member_proof(&public, &backbone).expect("ed25519 signs");
         assert!(verify_member_proof(&public.public_key(), &backbone, &proof));
         assert!(!verify_member_proof(
             &public.public_key(),
@@ -154,11 +138,11 @@ mod tests {
 
     #[test]
     fn a_reader_takes_split_reads_and_rejects_short_or_long_messages() {
-        let mut reader = MemberReader::proof();
+        let mut reader = MemberReader::proof(64);
         reader.push(&[7; 10]);
         assert_eq!(reader.finish(), Err(MemberMessageError::TooShort));
         reader.push(&[7; 54]);
-        assert_eq!(reader.finish_proof(), Ok([7; MEMBER_PROOF_LEN]));
+        assert_eq!(reader.finish(), Ok(&[7; 64][..]));
         reader.push(&[7]);
         assert_eq!(reader.finish(), Err(MemberMessageError::TooLong));
 

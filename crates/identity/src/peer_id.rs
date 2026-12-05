@@ -77,6 +77,16 @@ impl PeerId {
         Ok(Self { multihash })
     }
 
+    /// Returns whether this peer id uses the `identity` multihash code
+    /// (`0x00`) rather than a hash digest such as SHA-256.
+    ///
+    /// This inspects only the multihash code and does not verify that the
+    /// embedded bytes decode to a supported public key. A hashed peer id
+    /// requires the public key to be sent alongside its signatures.
+    pub fn is_inline_public_key(&self) -> bool {
+        self.multihash.code() == IDENTITY_MULTIHASH_CODE
+    }
+
     /// Returns the underlying typed multihash value.
     pub fn multihash(&self) -> &PeerMultihash {
         &self.multihash

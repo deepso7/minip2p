@@ -87,12 +87,12 @@ pub struct NoiseHandshakePayload {
 impl NoiseHandshakePayload {
     pub(crate) fn new(
         identity_key: PublicKey,
-        identity_sig: [u8; 64],
+        identity_sig: Vec<u8>,
         extensions: Option<NoiseExtensions>,
     ) -> Self {
         Self {
             identity_key: identity_key.encode_protobuf(),
-            identity_sig: identity_sig.to_vec(),
+            identity_sig,
             extensions,
         }
     }
@@ -171,6 +171,7 @@ fn set_unique_field<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
     use minip2p_core::WireError;
     use minip2p_identity::{Ed25519Keypair, KeyType};
 
@@ -238,7 +239,7 @@ mod tests {
     #[test]
     fn round_trips_payload() {
         let key = Ed25519Keypair::from_secret_key_bytes([3; 32]).public_key();
-        let payload = NoiseHandshakePayload::new(key.clone(), [7; 64], None);
+        let payload = NoiseHandshakePayload::new(key.clone(), vec![7; 64], None);
         let decoded = NoiseHandshakePayload::decode(&payload.encode()).unwrap();
         assert_eq!(decoded, payload);
         assert_eq!(
@@ -252,7 +253,7 @@ mod tests {
     #[test]
     fn rejects_invalid_field_numbers() {
         let key = Ed25519Keypair::from_secret_key_bytes([3; 32]).public_key();
-        let encoded = NoiseHandshakePayload::new(key, [7; 64], None).encode();
+        let encoded = NoiseHandshakePayload::new(key, vec![7; 64], None).encode();
 
         let cases: [(&[u8], u64); 3] = [
             (&[0x00, 0x00], 0),

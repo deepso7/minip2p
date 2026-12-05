@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_tls::webtransport::PERIOD_SECS;
 use minip2p_transport::ConnectionCloseReason;
 use quinn_proto::crypto::rustls::HandshakeData;
@@ -232,7 +232,7 @@ fn a_client_offering_both_alpns_without_a_certificate_is_negotiated_as_libp2p_an
 
 #[test]
 fn an_h3_client_gets_the_webtransport_certificate_and_no_connection_before_noise() {
-    let keypair = Ed25519Keypair::generate();
+    let keypair = Keypair::generate_ed25519();
     let mut server = dual_loopback(QuicNodeConfig::new(keypair.clone()));
     server.listen_on_bound_addrs().expect("listen");
     let seen = Arc::new(AnyServer::default());
@@ -275,7 +275,7 @@ fn an_h3_only_socket_offers_only_h3() {
 
 #[test]
 fn an_h3_only_socket_serves_the_webtransport_certificate_to_a_client_also_offering_libp2p() {
-    let keypair = Ed25519Keypair::generate();
+    let keypair = Keypair::generate_ed25519();
     let addr = "/ip4/127.0.0.1/udp/0/quic-v1/webtransport"
         .parse()
         .expect("multiaddr");
@@ -302,7 +302,7 @@ fn an_h3_only_socket_serves_the_webtransport_certificate_to_a_client_also_offeri
 fn an_invalid_libp2p_certificate_under_h3_is_rejected_inside_the_handshake() {
     let mut server = dual_server();
     let invalid =
-        minip2p_tls::webtransport::webtransport_certificate(&Ed25519Keypair::generate(), 1)
+        minip2p_tls::webtransport::webtransport_certificate(&Keypair::generate_ed25519(), 1)
             .expect("cert");
     let mut peer = RawPeer::connect_with(
         server.local_addr(),

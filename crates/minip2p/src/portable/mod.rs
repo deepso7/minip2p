@@ -11,7 +11,7 @@ pub use minip2p_core::{
     Bytes, Multiaddr, MultiaddrError, Path, PeerAddr, PeerAddrError, PeerId, Protocol,
     TransportKind,
 };
-pub use minip2p_identity::Ed25519Keypair;
+pub use minip2p_identity::{Ed25519Keypair, Keypair, SignError};
 pub use minip2p_swarm::{
     DriverError, IDENTIFY_TIMEOUT_MS, IdentifyFailure, IdentifyMessage,
     OUTBOUND_NEGOTIATION_TIMEOUT_MS, PingFailure, SwarmError, SwarmErrorKind, SwarmEvent,
@@ -345,7 +345,7 @@ pub type PortableEndpointBuilder<E, C> = EndpointBuilder<PortableBuilderState<E,
 
 /// What a [`PortableEndpointBuilder`] adds to the shared options.
 pub struct PortableBuilderState<E, C> {
-    identity: Ed25519Keypair,
+    identity: Keypair,
     entropy: E,
     clock: C,
     /// The carrier `mdns` hands over with `capabilities.mdns`.
@@ -356,7 +356,7 @@ pub struct PortableBuilderState<E, C> {
 impl<E: EntropySource, C: Clock> EndpointBuilder<PortableBuilderState<E, C>> {
     /// Starts a builder with explicit identity, entropy, and the clock every
     /// endpoint call samples.
-    pub fn new(identity: &Ed25519Keypair, entropy: E, clock: C) -> Self {
+    pub fn new(identity: &Keypair, entropy: E, clock: C) -> Self {
         Self {
             common: CommonBuilder::default(),
             state: PortableBuilderState {

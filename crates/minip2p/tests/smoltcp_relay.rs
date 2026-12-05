@@ -19,7 +19,7 @@ use minip2p::smoltcp::time::Instant;
 use minip2p::smoltcp::wire::{HardwareAddress, IpCidr};
 use minip2p::{
     ConnectFailure, ConnectOutcome, DriverError, Ed25519Keypair, EndpointEvent, EntropySource,
-    ManualClock, Multiaddr, NatConfig, NatEvent, Now, Path, PeerAddr, PeerId,
+    Keypair, ManualClock, Multiaddr, NatConfig, NatEvent, Now, Path, PeerAddr, PeerId,
     PortableEndpointBuilder, ReservationPolicy, SmoltcpStack, StreamKey, SwarmError,
 };
 use minip2p_core::platform::EntropyError;
@@ -138,8 +138,8 @@ impl Device for BusDevice {
     }
 }
 
-fn identity(seed: u8) -> Ed25519Keypair {
-    Ed25519Keypair::from_secret_key_bytes([seed; 32])
+fn identity(seed: u8) -> Keypair {
+    Keypair::from(Ed25519Keypair::from_secret_key_bytes([seed; 32]))
 }
 
 fn stack(device: BusDevice, ip: &str) -> SmoltcpStack<BusDevice> {

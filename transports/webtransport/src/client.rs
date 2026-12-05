@@ -20,7 +20,7 @@ use core::net::{Ipv4Addr, Ipv6Addr};
 
 use minip2p_core::platform::{Deadline, EntropySource, IoErrorKind, Now};
 use minip2p_core::{Bytes, Multiaddr, Multihash, PeerAddr, Protocol, retain_slice};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_secure_mux::noise::{NoiseConfig, NoiseOutput, NoiseRole, NoiseSession};
 use minip2p_transport::{
     ConnectionCloseReason, ConnectionEndpoint, ConnectionId, ConnectionIdAllocator,
@@ -116,7 +116,7 @@ pub fn webtransport_url(addr: &Multiaddr) -> Result<String, TransportError> {
 /// down or freed mid-dial leaves no platform session behind.
 pub struct WebTransportClient<Io: WebTransportIo, E> {
     io: Io,
-    identity: Ed25519Keypair,
+    identity: Keypair,
     entropy: E,
     limits: WebTransportLimits,
     caps: SendCaps,
@@ -391,22 +391,22 @@ impl Session {
 impl<Io: WebTransportIo, E: EntropySource> WebTransportClient<Io, E> {
     /// A client that dials as `identity` over `io`, drawing Noise keys from
     /// `entropy`, within the default [`WebTransportLimits`].
-    pub fn new(io: Io, identity: Ed25519Keypair, entropy: E) -> Self {
-        Self::build(io, identity, entropy, WebTransportLimits::default())
+    pub fn new(io: Io, identity: impl Into<Keypair>, entropy: E) -> Self {
+        Self::build(io, identity.into(), entropy, WebTransportLimits::default())
     }
 
     /// A client within `limits`, once they [validate](WebTransportLimits::validate).
     pub fn with_limits(
         io: Io,
-        identity: Ed25519Keypair,
+        identity: impl Into<Keypair>,
         entropy: E,
         limits: WebTransportLimits,
     ) -> Result<Self, InvalidLimit> {
         limits.validate()?;
-        Ok(Self::build(io, identity, entropy, limits))
+        Ok(Self::build(io, identity.into(), entropy, limits))
     }
 
-    fn build(io: Io, identity: Ed25519Keypair, entropy: E, limits: WebTransportLimits) -> Self {
+    fn build(io: Io, identity: Keypair, entropy: E, limits: WebTransportLimits) -> Self {
         Self {
             io,
             identity,

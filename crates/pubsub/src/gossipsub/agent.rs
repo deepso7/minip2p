@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use minip2p_core::platform::{Deadline, Now};
 use minip2p_core::{Bytes, PeerId, uvarint_len};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_swarm::SwarmEvent;
 use minip2p_transport::StreamId;
 
@@ -438,7 +438,7 @@ impl PeerState {
 /// A deterministic, sans-I/O gossipsub router supporting meshsub v1.0 and
 /// the v1.1 PRUNE backoff extension.
 pub struct GossipsubAgent {
-    keypair: Ed25519Keypair,
+    keypair: Keypair,
     local_peer_id: PeerId,
     config: GossipsubConfig,
     actions: VecDeque<GossipsubAction>,
@@ -472,12 +472,13 @@ impl GossipsubAgent {
     /// repeat across restarts; `entropy_seed` controls deterministic peer
     /// selection.
     pub fn new(
-        keypair: Ed25519Keypair,
+        keypair: impl Into<Keypair>,
         config: GossipsubConfig,
         initial_seqno: u64,
         entropy_seed: u64,
     ) -> Result<Self, GossipsubConfigError> {
         config.validate()?;
+        let keypair = keypair.into();
         let local_peer_id = keypair.peer_id();
         let mcache = MessageCache::new(config.mcache_len, config.max_mcache_messages);
         Ok(Self {
@@ -604,7 +605,7 @@ impl GossipsubAgent {
         }
 
         let seqno = self.next_seqno;
-        let message = RawMessage::build_signed(&self.keypair, topic, data, seqno);
+        let message = RawMessage::build_signed(&self.keypair, topic, data, seqno)?;
         let frame: Bytes = encode_publish_frame(&message)
             .ok_or(PublishError::TooLarge)?
             .into();
@@ -2023,6 +2024,8 @@ impl SplitMix64 {
 
 #[cfg(test)]
 mod tests {
+    use minip2p_identity::Ed25519Keypair;
+
     use super::*;
 
     #[test]

@@ -86,7 +86,7 @@ fuzz_target!(|data: &[u8]| {
 fn fuzz_relay_mesh(data: &[u8]) {
     let _ = mesh::decode_mesh_frame(data, mesh::DirectoryMessage::decode);
     let _ = mesh::decode_mesh_frame(data, mesh::ForwardMessage::decode);
-    fuzz_member_reader(mesh::MemberReader::proof, data);
+    fuzz_member_reader(|| mesh::MemberReader::proof(64), data);
     fuzz_member_reader(mesh::MemberReader::accept, data);
 
     let member = fuzz_peer_id();
@@ -122,11 +122,11 @@ fn fuzz_member_reader(reader: fn() -> mesh::MemberReader, data: &[u8]) {
     if let Ok(message) = whole.finish() {
         assert_eq!(message, data);
     }
-    if let Ok(proof) = whole.finish_proof() {
+    if let Ok(proof) = whole.finish() {
         let _ = mesh::verify_member_proof(
             &PublicKey::new(KeyType::Ed25519, vec![0; 32]),
             &fuzz_peer_id(),
-            &proof,
+            proof,
         );
     }
 }
@@ -431,7 +431,7 @@ fn fuzz_secure_mux(data: &[u8]) {
         let identity = minip2p_identity::Ed25519Keypair::from_secret_key_bytes([7; 32]);
         let mut session = SecureMuxSession::new(SessionConfig {
             role,
-            identity,
+            identity: identity.into(),
             static_secret: [11; 32],
             ephemeral_secret: [13; 32],
             expected_peer: None,
@@ -703,7 +703,7 @@ fn fuzz_noise(data: &[u8]) {
         let identity = minip2p_identity::Ed25519Keypair::from_secret_key_bytes([1; 32]);
         let mut session = NoiseSession::new(NoiseConfig {
             role,
-            identity,
+            identity: identity.into(),
             static_secret: [2; 32],
             ephemeral_secret: [3; 32],
             expected_peer: None,
@@ -1008,14 +1008,16 @@ impl<'a> Script<'a> {
 /// derived once: key setup dominates a run that never gets far.
 struct WtFixture {
     client: minip2p_identity::Ed25519Keypair,
-    server: minip2p_identity::Ed25519Keypair,
+    server: minip2p_identity::Keypair,
     addr: PeerAddr,
     certhashes: Vec<Multihash>,
 }
 
 static WT_FIXTURE: LazyLock<WtFixture> = LazyLock::new(|| {
     const HASH: &str = "uEiDDq4_xNyDorZBH3TlGazyJdOWSwvo4PUo5YHFMrvDE8g";
-    let server = minip2p_identity::Ed25519Keypair::from_secret_key_bytes([9; 32]);
+    let server = minip2p_identity::Keypair::from(
+        minip2p_identity::Ed25519Keypair::from_secret_key_bytes([9; 32]),
+    );
     let addr: PeerAddr = format!(
         "/ip4/192.0.2.1/udp/4001/quic-v1/webtransport/certhash/{HASH}/p2p/{}",
         server.peer_id()

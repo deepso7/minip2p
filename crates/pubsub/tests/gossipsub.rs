@@ -2,7 +2,7 @@
 
 use minip2p_core::PeerId;
 use minip2p_core::platform::{Deadline, Now};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::{Ed25519Keypair, Keypair};
 use minip2p_pubsub::{
     ControlGraft, ControlIHave, ControlIWant, ControlMessage, ControlPrune, FrameDecode,
     GossipsubAction, GossipsubAgent, GossipsubConfig, GossipsubEvent, MESHSUB_PROTOCOL_ID_V10,
@@ -12,8 +12,8 @@ use minip2p_swarm::ConnectionCloseReason;
 use minip2p_swarm::SwarmEvent;
 use minip2p_transport::{Bytes, ConnectionId, StreamId};
 
-fn keypair(seed: u8) -> Ed25519Keypair {
-    Ed25519Keypair::from_secret_key_bytes([seed; 32])
+fn keypair(seed: u8) -> Keypair {
+    Keypair::from(Ed25519Keypair::from_secret_key_bytes([seed; 32]))
 }
 
 fn peer(seed: u8) -> PeerId {
@@ -673,12 +673,10 @@ fn new_remote_subscriptions_graft_and_relay_before_heartbeat() {
         &first,
         StreamId::new(5),
         Rpc {
-            publish: vec![RawMessage::build_signed(
-                &keypair(2),
-                "room",
-                b"before heartbeat".to_vec(),
-                1,
-            )],
+            publish: vec![
+                RawMessage::build_signed(&keypair(2), "room", b"before heartbeat".to_vec(), 1)
+                    .expect("ed25519 signs"),
+            ],
             ..Rpc::default()
         },
         2,
@@ -1335,7 +1333,8 @@ fn valid_message_delivers_once_and_invalid_signature_never_delivers() {
     drain_actions(&mut agent);
     inbound_open(&mut agent, &remote, StreamId::new(5), 0);
     let signer = keypair(9);
-    let valid = RawMessage::build_signed(&signer, "room", b"hello".to_vec(), 1);
+    let valid =
+        RawMessage::build_signed(&signer, "room", b"hello".to_vec(), 1).expect("ed25519 signs");
     let mut replay_with_bad_signature = valid.clone();
     replay_with_bad_signature.signature.as_mut().unwrap()[0] ^= 1;
     replay_with_bad_signature.raw = Vec::new();
@@ -1364,7 +1363,8 @@ fn valid_message_delivers_once_and_invalid_signature_never_delivers() {
         "a known replay is discarded before signature verification"
     );
 
-    let mut invalid = RawMessage::build_signed(&signer, "room", b"bad".to_vec(), 2);
+    let mut invalid =
+        RawMessage::build_signed(&signer, "room", b"bad".to_vec(), 2).expect("ed25519 signs");
     invalid.signature.as_mut().unwrap()[0] ^= 1;
     invalid.raw = Vec::new();
     inbound_rpc(
@@ -1394,7 +1394,7 @@ fn valid_message_delivers_once_and_invalid_signature_never_delivers() {
 /// its StrictSign bytes, carrying `key` in the key field.
 fn impersonating_message(
     victim: &PeerId,
-    signer: &Ed25519Keypair,
+    signer: &Keypair,
     key: Option<Vec<u8>>,
     seqno: u64,
 ) -> RawMessage {
@@ -1406,7 +1406,7 @@ fn impersonating_message(
         ..RawMessage::default()
     };
     let sign_bytes = [&b"libp2p-pubsub:"[..], &message.to_wire()].concat();
-    message.signature = Some(signer.sign(&sign_bytes).to_vec());
+    message.signature = Some(signer.sign(&sign_bytes).expect("ed25519 signs"));
     message.key = key;
     message
 }
@@ -1508,7 +1508,8 @@ fn unsigned_message_cannot_suppress_later_signed_message_with_same_id() {
     inbound_open(&mut agent, &remote, StreamId::new(5), 0);
 
     let signer = keypair(9);
-    let signed = RawMessage::build_signed(&signer, "room", b"authentic".to_vec(), 1);
+    let signed =
+        RawMessage::build_signed(&signer, "room", b"authentic".to_vec(), 1).expect("ed25519 signs");
     let mut unsigned = signed.clone();
     unsigned.data = Some(b"forged".to_vec());
     unsigned.signature = None;
@@ -1559,7 +1560,8 @@ fn off_topic_message_is_not_cached_as_seen() {
         .is_empty()
     );
     inbound_open(&mut agent, &remote, StreamId::new(5), 0);
-    let message = RawMessage::build_signed(&keypair(9), "room", b"hello".to_vec(), 1);
+    let message =
+        RawMessage::build_signed(&keypair(9), "room", b"hello".to_vec(), 1).expect("ed25519 signs");
     inbound_rpc(
         &mut agent,
         &remote,

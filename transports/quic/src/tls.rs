@@ -25,7 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::{QuicBindError, QuicTlsStage};
 use minip2p_core::{PeerId, PqAuthPolicy, PqKexPolicy, PqPolicyError, validate_pq_policy};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use rustls::client::Resumption;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, SupportedKxGroup, WebPkiSupportedAlgorithms};
@@ -329,7 +329,7 @@ impl TlsIdentity {
     /// verifiers check certificate validity against, and `pq_kex` picks the
     /// key-exchange groups every config built from it offers.
     pub(crate) fn new(
-        keypair: &Ed25519Keypair,
+        keypair: &Keypair,
         time: Arc<HostTime>,
         pq_kex: PqKexPolicy,
     ) -> Result<Self, QuicBindError> {
@@ -364,7 +364,7 @@ impl TlsIdentity {
     /// rotate.
     pub(crate) fn webtransport_key(
         &self,
-        keypair: &Ed25519Keypair,
+        keypair: &Keypair,
         period: u64,
     ) -> Result<Arc<CertifiedKey>, QuicBindError> {
         let (cert, key) = minip2p_tls::webtransport::webtransport_certificate(keypair, period)
@@ -486,6 +486,7 @@ pub(crate) fn peer_id_from_identity(identity: Option<Box<dyn std::any::Any>>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use minip2p_identity::Ed25519Keypair;
     use rustls::{ClientConnection, ServerConnection};
 
     #[test]
@@ -512,7 +513,7 @@ mod tests {
     }
 
     fn identity(time: &Arc<HostTime>) -> (TlsIdentity, PeerId) {
-        let keypair = Ed25519Keypair::generate();
+        let keypair = Keypair::generate_ed25519();
         let identity =
             TlsIdentity::new(&keypair, Arc::clone(time), PqKexPolicy::default()).expect("identity");
         (identity, keypair.peer_id())
@@ -606,7 +607,7 @@ mod tests {
         let (dialer, _) = identity(&time);
         let (listener, _) = identity(&time);
         let (extra, _) =
-            minip2p_tls::generate_certificate(&Ed25519Keypair::generate()).expect("extra");
+            minip2p_tls::generate_certificate(&Keypair::generate_ed25519()).expect("extra");
         let mut chain = (*listener.key).clone();
         chain.cert.push(CertificateDer::from(extra));
         let mut server = listener.server_config().expect("server");
@@ -654,9 +655,9 @@ mod tests {
         let time = Arc::new(HostTime::default());
         let (dialer, _) = identity(&time);
         let (listener, _) = identity(&time);
-        let (cert, _) = minip2p_tls::generate_certificate(&Ed25519Keypair::generate()).expect("a");
+        let (cert, _) = minip2p_tls::generate_certificate(&Keypair::generate_ed25519()).expect("a");
         let (_, other_key) =
-            minip2p_tls::generate_certificate(&Ed25519Keypair::generate()).expect("b");
+            minip2p_tls::generate_certificate(&Keypair::generate_ed25519()).expect("b");
         let mut server = listener.server_config().expect("server");
         server.cert_resolver = Arc::new(SingleCertAndKey::from(certified(cert, other_key)));
 
@@ -691,7 +692,7 @@ mod tests {
 
     #[test]
     fn the_webtransport_certificate_loads_through_the_checked_rustls_path() {
-        let keypair = Ed25519Keypair::from_secret_key_bytes([7; 32]);
+        let keypair = Keypair::from(Ed25519Keypair::from_secret_key_bytes([7; 32]));
         let (cert, key) =
             minip2p_tls::webtransport::webtransport_certificate(&keypair, 2_000).expect("cert");
         let provider = rustls::crypto::ring::default_provider();
@@ -708,7 +709,7 @@ mod tests {
         let time = Arc::new(HostTime::default());
         let (dialer, _) = identity(&time);
         let (listener, _) = identity(&time);
-        let other = Ed25519Keypair::generate().peer_id();
+        let other = Keypair::generate_ed25519().peer_id();
 
         let message = rejection(handshake(
             dialer.client_config(Some(other)).expect("client"),
@@ -718,7 +719,7 @@ mod tests {
     }
 
     fn identity_with(time: &Arc<HostTime>, pq_kex: PqKexPolicy) -> (TlsIdentity, PeerId) {
-        let keypair = Ed25519Keypair::generate();
+        let keypair = Keypair::generate_ed25519();
         let identity = TlsIdentity::new(&keypair, Arc::clone(time), pq_kex).expect("identity");
         (identity, keypair.peer_id())
     }
@@ -879,7 +880,7 @@ mod tests {
         fn a_dual_alpn_listener_negotiates_the_hybrid_group_for_libp2p() {
             let time = Arc::new(HostTime::default());
             let (dialer, _) = identity_with(&time, PqKexPolicy::Prefer);
-            let keypair = Ed25519Keypair::generate();
+            let keypair = Keypair::generate_ed25519();
             let listener =
                 TlsIdentity::new(&keypair, Arc::clone(&time), PqKexPolicy::Prefer).expect("id");
             let certificate = Arc::new(RwLock::new(

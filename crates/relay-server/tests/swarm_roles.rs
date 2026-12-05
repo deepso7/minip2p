@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 use minip2p_core::platform::{EntropyError, EntropySource, Now};
 use minip2p_core::{Multiaddr, PeerAddr, PeerId};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_relay::{HOP_PROTOCOL_ID, STOP_PROTOCOL_ID};
 use minip2p_relay_server::RelayServerAgent;
 use minip2p_swarm::{DriverError, SwarmBuilder, SwarmError, SwarmEvent};
@@ -75,7 +75,7 @@ impl EntropySource for ZeroEntropy {
 
 #[test]
 fn relay_server_registers_hop_and_stop_with_directional_swarm_roles() {
-    let keypair = Ed25519Keypair::generate();
+    let keypair = Keypair::generate_ed25519();
     let mut swarm = SwarmBuilder::new(&keypair)
         .build_core(ScriptedTransport::default(), ZeroEntropy)
         .unwrap();

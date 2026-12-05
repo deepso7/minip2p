@@ -12,7 +12,7 @@ use minip2p::{
     PortableEndpointBuilder,
 };
 use minip2p_core::platform::{Now, StdEntropy};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_swarm::{SwarmBuilder, SwarmCore, SwarmEvent};
 use minip2p_webtransport::WebTransportClient;
 
@@ -142,7 +142,7 @@ fn one_socket_serves_both_shapes_and_webtransport_never_feeds_hole_punching() {
         let _ = server.next_event(Duration::from_millis(5)).expect("server");
     }
 
-    let key = Ed25519Keypair::generate();
+    let key = Keypair::generate_ed25519();
     let mut client: SwarmCore<_, StdEntropy> = SwarmBuilder::new(&key)
         .build_core(
             WebTransportClient::new(
@@ -192,7 +192,7 @@ type PortableServer =
 
 /// A portable server over `quic-v1` + WebTransport on one loopback socket,
 /// so the test sets its wall clock.
-fn portable_server(key: &Ed25519Keypair) -> PortableServer {
+fn portable_server(key: &Keypair) -> PortableServer {
     let addrs: Vec<Multiaddr> = [
         "/ip4/127.0.0.1/udp/0/quic-v1",
         "/ip4/127.0.0.1/udp/0/quic-v1/webtransport",
@@ -263,7 +263,7 @@ fn identify_listen_addrs(
 
 #[test]
 fn rotation_reports_the_new_listen_set_once_and_identify_carries_it() {
-    let key = Ed25519Keypair::generate();
+    let key = Keypair::generate_ed25519();
     let mut server = portable_server(&key);
     let epoch = Instant::now();
     let unix_now = std::time::SystemTime::now()

@@ -20,8 +20,10 @@
 //! receiver-side [`Directory`]. Like the rest of the crate it is
 //! `no_std + alloc`, does no I/O, and takes time from the caller.
 
+use alloc::vec::Vec;
+
 use minip2p_core::PeerId;
-use minip2p_identity::{Ed25519Keypair, PublicKey};
+use minip2p_identity::{Keypair, PublicKey, SignError};
 use minip2p_swarm::{EntropySource, SwarmCore, SwarmError};
 use minip2p_transport::{ConnectionId, ConnectionNamespace, Transport};
 
@@ -41,8 +43,8 @@ pub use directory::{
     DirectoryResetReason,
 };
 pub use member::{
-    MEMBER_ACCEPT, MEMBER_PROOF_LEN, MEMBER_PROOF_TIMEOUT_MS, MEMBER_PROTOCOL_ID,
-    MemberMessageError, MemberReader, member_proof_message, sign_member_proof, verify_member_proof,
+    MEMBER_ACCEPT, MEMBER_PROOF_TIMEOUT_MS, MEMBER_PROTOCOL_ID, MemberMessageError, MemberReader,
+    member_proof_message, sign_member_proof, verify_member_proof,
 };
 pub use swarm::MeshSwarm;
 
@@ -64,7 +66,7 @@ pub struct MeshConfig {
     /// This node's proof: the public identity's signature for this node's
     /// backbone peer id, from [`sign_member_proof`]. Sent on every backbone
     /// connection.
-    pub proof: [u8; MEMBER_PROOF_LEN],
+    pub proof: Vec<u8>,
     /// Most peers one member's directory may claim; a member past it has its
     /// directory stream reset and its entries dropped.
     pub max_directory_entries_per_member: usize,
@@ -72,13 +74,14 @@ pub struct MeshConfig {
 
 impl MeshConfig {
     /// A mesh node under the shared `public` identity whose backbone peer id
-    /// is `backbone`, with default limits. Signs the node's proof.
-    pub fn new(public: &Ed25519Keypair, backbone: &PeerId) -> Self {
-        Self {
+    /// is `backbone`, with default limits. Signs the node's proof, so fails
+    /// only when `public` cannot sign.
+    pub fn new(public: &Keypair, backbone: &PeerId) -> Result<Self, SignError> {
+        Ok(Self {
             public_key: public.public_key(),
-            proof: sign_member_proof(public, backbone),
+            proof: sign_member_proof(public, backbone)?,
             max_directory_entries_per_member: DEFAULT_MAX_DIRECTORY_ENTRIES_PER_MEMBER,
-        }
+        })
     }
 }
 

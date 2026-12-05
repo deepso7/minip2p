@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 use std::time::Instant;
 
 use minip2p_core::platform::{Clock, Now, StdClock};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_quic::{QuicLimits, QuicNodeConfig, QuicTransport};
 use minip2p_transport::{Bytes, ConnectionId, Transport, TransportEvent};
 
@@ -42,7 +42,7 @@ fn connect_twice() -> (QuicTransport, RawPeer, [ConnectionId; 2]) {
     for _ in 0..2 {
         client.connect(
             server.local_socket_addrs().remove(0),
-            raw::client_config(Some(Identity::libp2p(&Ed25519Keypair::generate()))),
+            raw::client_config(Some(Identity::libp2p(&Keypair::generate_ed25519()))),
         );
     }
 
