@@ -69,7 +69,7 @@ sha2 = { version = "0.11.1", default-features = false }
 socket2 = "0.6.5"
 stats_alloc = "0.1.10"
 thiserror = { version = "2.0.21", default-features = false }
-uniffi = "=0.31.2"
+uniffi = "=0.33.0"
 zeroize = { version = "1.9.1", default-features = false }
 
 [workspace.lints.rust]
