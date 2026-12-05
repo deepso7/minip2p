@@ -2,15 +2,19 @@
 
 Each script prints its usage when called without valid arguments; the environment and subcommands it does not print are below. The `justfile` and the workflows in `.github/workflows/` call most of them; run them from the repo root.
 
+The `.ts` scripts are strict TypeScript run directly by Bun (`bun scripts/<name>.ts`, pinned in `.github/actions/setup-bun`) and use Effect for subprocesses, file I/O and typed errors; `runtime.ts` holds their shared plumbing. `pnpm test:scripts` runs their `*.test.ts` files with `bun test`, and `pnpm typecheck:scripts` typechecks them against `tsconfig.json`.
+
 ## Local dev and CI
 
 | Script | Used by | What it does |
 | --- | --- | --- |
-| `affected.py` | `ci.yml` (`plan`) | Computes diff-reachable crates, matrix rows, benches, fuzz, docs, and TS binding checks. |
-| `test_affected.py` | `ci.yml` (`checks`) | Unit tests for `affected.py`, including cross-checks against `cargo tree`. |
+| `affected.ts` | `ci.yml` (`plan`) | Computes diff-reachable crates, matrix rows, benches, fuzz, docs, and TS binding checks. |
+| `affected.test.ts` | `ci.yml` (`checks`) | Unit tests for `affected.ts`, including cross-checks against `cargo tree`. |
+| `check-comments.ts` | `just dev`, `just comments`, `ci.yml` (`checks`) | The implementation-comment ratchet against `comment-baseline.json`. |
+| `check-invariants.ts` | `just dev`, `just invariants`, `ci.yml` (`checks`) | Enforces the layer DAG, sans-I/O, `unsafe` budget, and binding/matrix/fuzz/link sync; tested by `check-invariants.test.ts`. |
 | `run-feature-matrix.sh` | `just check`, `just clippy`, `just test`, `just matrix`, `ci.yml`, `publish.yml` | Runs `check`, `clippy` or `test` over named feature-matrix rows (`ci`, `full`, `<row>`, `--rows <csv>`, optional `--shard i/n`; `list` prints them). |
 | `check-targets.sh` | `just check-nostd`, `check-wasm`, `docs`, `package-check`, `ci.yml`, `publish.yml` | The no_std, wasm32, rustdoc and package lists. |
-| `publish-order.py` | `check-targets.sh package-check`, `publish-crates.sh` | Prints the publishable crates in dependency order. |
+| `publish-order.ts` | `check-targets.sh package-check`, `publish-crates.sh` | Prints the publishable crates in dependency order. |
 | `prune-caches.sh` | `ci.yml` (`prune-caches` on `main`) | Deletes superseded GitHub Actions caches per key group to stay under the 10 GiB cap. |
 | `clean.sh` | `just clean`, `pnpm clean:all` | Removes build outputs, `node_modules`, Turbo caches and docs output. |
 
@@ -27,8 +31,8 @@ Each script prints its usage when called without valid arguments; the environmen
 | --- | --- | --- |
 | `run-benches.sh` | `just bench`, `just bench-ir`, `run-container-benches.sh` | Runs one pass of `bench/targets` and collects its result documents; the `ir` pass runs `BENCH_IR_JOBS` benches at a time (default: the core count, at most 4). |
 | `build-benches.sh` | `just bench-build`, CI, `infra/bench/Dockerfile` | Builds the benches listed in `bench/targets` without running them. |
-| `check-bench-ids.py` | `just bench-build`, CI | Checks the IR bench ids against `bench_results.py`. |
-| `bench_results.py` | `run-benches.sh`, `run-container-benches.sh`, the Node package's `bench` script, `bench.yml`, `check-bench-ids.py`, `bench/test_bench_results.py` | Normalizes results and compares a head run with its base. |
+| `check-bench-ids.ts` | `just bench-build`, CI | Checks the IR bench ids against `bench-results.ts`. |
+| `bench-results.ts` | `run-benches.sh`, `run-container-benches.sh`, the Node package's `bench` script, `bench.yml`, `check-bench-ids.ts`, `bench/bench-results.test.ts` | Normalizes results and compares a head run with its base. |
 | `run-bench-container.sh` | `bench.yml` | Builds the bench image and runs the suite on this host. |
 | `run-container-benches.sh` | `run-bench-container.sh` | Runs one pass inside the bench container. |
 | `start-bench-runner.sh` | `bench.yml` | Wakes the on-demand EC2 bench instance (ADR 0025). |

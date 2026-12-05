@@ -13,7 +13,7 @@ node)
   pnpm --filter @minip2p/node bench
   ;;
 results)
-  python3 scripts/bench_results.py merge \
+  bun scripts/bench-results.ts merge \
     target/bench-results/rust-micro.json \
     target/bench-results/rust-wall.json \
     target/bench-results/custom.json \

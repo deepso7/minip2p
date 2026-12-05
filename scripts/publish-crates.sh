@@ -19,7 +19,7 @@ crate_http_code() {
     "https://crates.io/api/v1/crates/$1/$crate_version"
 }
 
-order="$(scripts/publish-order.py)"
+order="$(bun scripts/publish-order.ts)"
 mapfile -t crates <<<"$order"
 
 for crate in "${crates[@]}"; do

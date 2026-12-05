@@ -4,5 +4,10 @@
   "cargo_chef": "0.1.78",
   "gungraun": "0.19.4",
   "valgrind": "3.27.1",
-  "valgrind_sha256": "5d589152eb8071c02feab8ce6ab719e431a1fbc3e2b1700f5432632a8b9264dc"
+  "valgrind_sha256": "5d589152eb8071c02feab8ce6ab719e431a1fbc3e2b1700f5432632a8b9264dc",
+  "bun": "1.4.4",
+  "bun_sha256": {
+    "aarch64": "baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e",
+    "x64": "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c"
+  }
 }

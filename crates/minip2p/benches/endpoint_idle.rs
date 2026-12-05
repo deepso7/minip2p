@@ -36,7 +36,7 @@
 //! with other quick runs.
 //!
 //! Rows go to `target/bench-results/custom/endpoint_idle.json` for the
-//! `custom` collector in `scripts/bench_results.py`.
+//! `custom` collector in `scripts/bench-results.ts`.
 
 use std::time::{Duration, Instant};
 

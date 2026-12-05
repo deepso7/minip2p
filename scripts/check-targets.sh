@@ -63,7 +63,7 @@ package_check() {
       exit 1
     fi
   done
-  scripts/publish-order.py >/dev/null
+  bun scripts/publish-order.ts >/dev/null
 }
 
 case "$operation" in

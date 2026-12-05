@@ -116,6 +116,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
+      - uses: ./.github/actions/setup-bun
       - name: Check out benchmark source
         if: github.event_name == 'pull_request_target' || (github.event_name == 'workflow_dispatch' && inputs.ref != '')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -170,7 +171,7 @@ jobs:
             exit 0
           fi
           complete=false
-          if [ "$MEASURE_OUTCOME" = success ] && python3 scripts/bench_results.py merge target/bench-artifacts/current.json --output target/bench-artifacts/current.json --git-sha "$BENCH_GIT_SHA"; then
+          if [ "$MEASURE_OUTCOME" = success ] && bun scripts/bench-results.ts merge target/bench-artifacts/current.json --output target/bench-artifacts/current.json --git-sha "$BENCH_GIT_SHA"; then
             complete=true
           else
             jq -n --arg sha "$BENCH_GIT_SHA" '{schema_version: 1, git_sha: $sha, rows: []}' > target/bench-artifacts/current.json
@@ -185,7 +186,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           mkdir -p target/bench-comparison
-          python3 scripts/bench_results.py compare --base target/bench-artifacts/base.json --head target/bench-artifacts/head.json \
+          bun scripts/bench-results.ts compare --base target/bench-artifacts/base.json --head target/bench-artifacts/head.json \
             --base-source bench-base --head-source "$HEAD_DIR" --base-ref "$BASE_REF" --run-url "$RUN_URL" \
             --output target/bench-comparison/comparison.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -319,13 +320,14 @@ jobs:
       BASELINE_LABEL: ${{ github.event.release.tag_name || inputs.ref }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-bun
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: bench-*
           path: ${{ runner.temp }}/bench-slices
           merge-multiple: true
       - name: Merge result slices
-        run: python3 scripts/bench_results.py merge "$RUNNER_TEMP"/bench-slices/*.json --output "$RUNNER_TEMP/results.json" --git-sha "$BASELINE_SHA"
+        run: bun scripts/bench-results.ts merge "$RUNNER_TEMP"/bench-slices/*.json --output "$RUNNER_TEMP/results.json" --git-sha "$BASELINE_SHA"
       - name: Update baseline branch
         env:
           BASELINE_DIR: ${{ runner.temp }}/bench-data

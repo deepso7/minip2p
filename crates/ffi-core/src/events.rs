@@ -961,7 +961,7 @@ pub(crate) fn convert_swarm(event: EndpointEvent) -> Option<P2pEvent> {
 /// - `RelayServer`: bindings do not expose the relay service; hosts that run
 ///   one use the Rust API.
 ///
-/// `scripts/check-invariants.py` keeps this list in step with the enum, so a
+/// `scripts/check-invariants.ts` keeps this list in step with the enum, so a
 /// new `EndpointEvent` variant must be converted or listed here.
 pub const DROPPED_ENDPOINT_EVENTS: &[&str] = &[
     "DialFailed",

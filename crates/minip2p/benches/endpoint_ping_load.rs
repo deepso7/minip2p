@@ -32,7 +32,7 @@
 //!
 //! Rows (`rtt_us_p50`, `rtt_us_p99`, nearest rank, informational) go to
 //! `target/bench-results/custom/endpoint_ping_load.json` for the `custom`
-//! collector in `scripts/bench_results.py`.
+//! collector in `scripts/bench-results.ts`.
 
 mod support;
 

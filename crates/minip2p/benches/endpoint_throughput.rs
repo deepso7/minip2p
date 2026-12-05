@@ -46,7 +46,7 @@
 //!
 //! An MB here is 2^20 bytes. Rows go to
 //! `target/bench-results/custom/endpoint_throughput.json` for the `custom`
-//! collector in `scripts/bench_results.py`.
+//! collector in `scripts/bench-results.ts`.
 
 mod support;
 
