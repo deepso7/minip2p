@@ -197,9 +197,8 @@ fn limits(require_address_validation: bool) -> QuicLimits {
 #[cfg(not(feature = "pq"))]
 #[test]
 fn require_without_the_pq_feature_is_refused_before_binding() {
-    let socket = UdpSocket::bind("127.0.0.1:0").expect("reserve a port");
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("occupy a port");
     let port = socket.local_addr().expect("addr").port();
-    drop(socket);
     let mut config = QuicNodeConfig::generate();
     config.pq_kex = PqKexPolicy::Require;
     let addr = format!("/ip4/127.0.0.1/udp/{port}/quic-v1")
@@ -216,7 +215,7 @@ fn require_without_the_pq_feature_is_refused_before_binding() {
         "{:?}",
         result.err()
     );
-    UdpSocket::bind(("127.0.0.1", port)).expect("the port was never bound");
+    drop(socket);
 }
 
 #[test]

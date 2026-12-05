@@ -1,4 +1,4 @@
-//! Post-quantum policies shared by every transport and endpoint builder.
+//! Shared post-quantum policy types and validation matrix.
 //!
 //! Two independent knobs describe what a node demands of post-quantum
 //! cryptography:
@@ -9,18 +9,20 @@
 //! - [`PqAuthPolicy`] governs **peer authentication**: whether peers must
 //!   prove a post-quantum identity before they count as connected.
 //!
-//! [`validate_pq_policy`] is the single matrix every public transport
-//! constructor and endpoint builder checks before it binds a socket or emits
-//! a handshake byte, so an unprovable combination fails at construction
-//! rather than silently downgrading on the wire.
+//! [`validate_pq_policy`] is the shared policy matrix checked before binding
+//! a socket or emitting a handshake byte, so an unprovable combination fails
+//! at construction rather than silently downgrading on the wire. Today
+//! `minip2p-quic` enforces [`PqKexPolicy`] for QUIC and WebTransport TLS
+//! handshakes (fixing authentication to [`PqAuthPolicy::Prefer`]); Noise
+//! handshakes and configurable post-quantum authentication are not wired yet.
 //!
 //! See the crate docs for the pure-Rust implementation and audit policy.
 
-/// Key-exchange (confidentiality) policy across QUIC/TLS and Noise.
+/// Key-exchange (confidentiality) policy for QUIC and WebTransport TLS.
 ///
-/// The default, [`Prefer`](Self::Prefer), interoperates with every libp2p
-/// implementation: it offers hybrid `X25519MLKEM768` (RFC 10024) first and
-/// falls back to classical X25519 when the peer does not support it.
+/// The default, [`Prefer`](Self::Prefer), offers hybrid `X25519MLKEM768`
+/// (RFC 10024) first and falls back to classical X25519 when the peer does
+/// not support it. Noise handshakes do not use this policy yet.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum PqKexPolicy {
     /// Offers hybrid post-quantum key exchange first when the enforcing crate

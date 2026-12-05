@@ -8,8 +8,10 @@
 //! by protocol crates, and the shared stream payload type [`Bytes`]. The
 //! [`platform`] module holds the clock, deadline, and entropy contracts every
 //! caller-driven component uses. [`PqKexPolicy`], [`PqAuthPolicy`] and
-//! [`validate_pq_policy`] are the post-quantum policies every transport and
-//! endpoint builder enforces.
+//! [`validate_pq_policy`] define the shared post-quantum policy types and
+//! validation matrix (currently enforced for QUIC/WebTransport key exchange
+//! in `minip2p-quic`, with Noise and post-quantum peer authentication wired
+//! in follow-up phases).
 //! `no_std` + `alloc` compatible.
 //!
 //! # Post-quantum cryptography and audit policy
