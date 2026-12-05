@@ -141,7 +141,7 @@ The off-by-default `pq` feature adds the hybrid TLS 1.3 group `X25519MLKEM768` (
 `QuicNodeConfig::pq_kex` (a `minip2p_core::PqKexPolicy`, re-exported here) picks the groups every QUIC and WebTransport handshake offers and accepts; `minip2p_quic::tls_kx_groups(policy)` returns `Result<_, PqPolicyError>` with those groups (failing with `PqPolicyError::NotCompiledIn` for `Require` when `pq` is disabled), for a rustls config that should match the transport:
 
 | `pq_kex` | with `pq` | without `pq` |
-|---|---|---|
+| --- | --- | --- |
 | `Prefer` (default) | `X25519MLKEM768`, X25519, P-256, P-384 | `ring`'s defaults (X25519, P-256, P-384) |
 | `Require` | `X25519MLKEM768` only | refused by `bind` with `QuicBindError::PqPolicy`, before any socket is bound |
 | `Classical` | `ring`'s defaults | `ring`'s defaults |
