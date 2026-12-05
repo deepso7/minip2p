@@ -81,15 +81,19 @@ describe("@minip2p/node", () => {
       ...strict,
       secretKey: nodeSdk.generateHybridSecretKey(),
     });
-    const b = nodeSdk.Minip2p.create({
-      ...strict,
-      secretKey: nodeSdk.generateHybridSecretKey(),
-    });
     try {
-      await a.connect(b.listenAddrs()[0], { timeoutMs: 10_000 });
-      expect(a.connectedPeers()).toContain(b.peerId());
+      const b = nodeSdk.Minip2p.create({
+        ...strict,
+        secretKey: nodeSdk.generateHybridSecretKey(),
+      });
+      try {
+        await a.connect(b.listenAddrs()[0], { timeoutMs: 10_000 });
+        expect(a.connectedPeers()).toContain(b.peerId());
+      } finally {
+        await b.close(0);
+      }
     } finally {
-      await Promise.all([a.close(0), b.close(0)]);
+      await a.close(0);
     }
   });
 
