@@ -22,6 +22,7 @@ std = [
   "minip2p-transport/std",
   "thiserror/std",
 ]
+pq = ["minip2p-identity/pq"]
 
 [dependencies]
 minip2p-core = { path = "../../crates/core", version = "0.15.0", default-features = false }

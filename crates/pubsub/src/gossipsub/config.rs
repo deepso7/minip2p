@@ -59,6 +59,14 @@ pub struct GossipsubConfig {
     pub send_timeout_ms: u64,
     /// Whether unsigned messages are accepted.
     pub allow_unsigned: bool,
+    /// Whether every message must be signed by a post-quantum author key
+    /// (a composite `HybridEd25519MlDsa65` key). Checks the original
+    /// author bound to the message's `from`, not the peer that forwarded
+    /// it, and refuses unsigned messages, so it cannot be combined with
+    /// `allow_unsigned`. A node requiring it should publish under a
+    /// post-quantum identity itself, or peers requiring it drop its
+    /// messages.
+    pub require_pq_auth: bool,
 }
 
 impl Default for GossipsubConfig {
@@ -87,6 +95,7 @@ impl Default for GossipsubConfig {
             max_inbound_streams_per_peer: 4,
             send_timeout_ms: 10_000,
             allow_unsigned: false,
+            require_pq_auth: false,
         }
     }
 }
@@ -134,6 +143,18 @@ impl GossipsubConfig {
         if self.max_backoff_ms < self.unsubscribe_backoff_ms {
             return invalid("max_backoff_ms", "must be at least unsubscribe_backoff_ms");
         }
+        if self.require_pq_auth && !cfg!(feature = "pq") {
+            return invalid(
+                "require_pq_auth",
+                "requires minip2p-pubsub to be built with the pq feature",
+            );
+        }
+        if self.require_pq_auth && self.allow_unsigned {
+            return invalid(
+                "require_pq_auth",
+                "refuses unsigned messages, so allow_unsigned must be false",
+            );
+        }
         Ok(())
     }
 }
@@ -180,5 +201,25 @@ mod tests {
             config.validate().unwrap_err().field,
             "heartbeat_interval_ms"
         );
+    }
+
+    #[test]
+    fn require_pq_auth_rejects_invalid_combinations() {
+        let unsigned = GossipsubConfig {
+            require_pq_auth: true,
+            allow_unsigned: true,
+            ..GossipsubConfig::default()
+        };
+        assert_eq!(unsigned.validate().unwrap_err().field, "require_pq_auth");
+
+        let strict = GossipsubConfig {
+            require_pq_auth: true,
+            ..GossipsubConfig::default()
+        };
+        if cfg!(feature = "pq") {
+            strict.validate().expect("pq feature allows strict auth");
+        } else {
+            assert_eq!(strict.validate().unwrap_err().field, "require_pq_auth");
+        }
     }
 }

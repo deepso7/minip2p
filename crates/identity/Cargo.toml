@@ -17,6 +17,7 @@ workspace = true
 default = ["std", "ed25519"]
 std = ["thiserror/std", "multihash/std", "dep:getrandom", "getrandom/sys_rng"]
 ed25519 = ["dep:ed25519-dalek", "dep:rand_core", "ed25519-dalek/rand_core"]
+pq = ["ed25519", "dep:ml-dsa", "ed25519-dalek/zeroize"]
 
 [dependencies]
 multihash = { version = "0.19.5", default-features = false, features = [
@@ -27,4 +28,5 @@ thiserror = { workspace = true }
 ed25519-dalek = { version = "3.0.0", default-features = false, optional = true }
 rand_core = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
-zeroize = { workspace = true }
+zeroize = { workspace = true, features = ["alloc"] }
+ml-dsa = { workspace = true, optional = true }

@@ -148,8 +148,9 @@ pub struct RawMessage {
     pub topic_ids: Vec<String>,
     /// Field 5: StrictSign signature.
     pub signature: Option<Vec<u8>>,
-    /// Field 6: the publisher's public key (protobuf-encoded). Omitted by
-    /// minip2p — recoverable from an inline-Ed25519 `from`.
+    /// Field 6: the publisher's public key (protobuf-encoded). minip2p
+    /// emits it only when `from` does not inline the key (e.g. a hashed
+    /// composite-key peer id); an inline-Ed25519 `from` already carries it.
     pub key: Option<Vec<u8>>,
 }
 
@@ -196,6 +197,10 @@ pub enum MessageVerifyError {
     /// The signature check failed.
     #[error("invalid signature")]
     SignatureInvalid,
+    /// Post-quantum authentication is required, but the author signed with
+    /// a classical key.
+    #[error("author's key is not post-quantum")]
+    ClassicalAuthor,
 }
 
 impl SubOpts {
@@ -236,6 +241,12 @@ impl RawMessage {
     /// `seqno` must be strictly increasing per publisher; it becomes the 8
     /// big-endian `seqno` bytes and half of the message's dedup id.
     ///
+    /// When the publisher's peer id does not inline its public key (a
+    /// composite `HybridEd25519MlDsa65` key hashes to a SHA-256 peer id),
+    /// the protobuf-encoded key travels in field 6 after the signature, so
+    /// receivers can verify. Signing covers fields 1–4 only, as StrictSign
+    /// requires.
+    ///
     /// Fails only when `keypair` cannot sign.
     pub fn build_signed(
         keypair: &Keypair,
@@ -243,9 +254,11 @@ impl RawMessage {
         data: Vec<u8>,
         seqno: u64,
     ) -> Result<Self, SignError> {
+        let peer_id = keypair.peer_id();
+        let key = (!peer_id.is_inline_public_key()).then(|| keypair.public_key().encode_protobuf());
         let mut message = Self {
             raw: Vec::new(),
-            from: Some(keypair.peer_id().to_bytes()),
+            from: Some(peer_id.to_bytes()),
             data: Some(data),
             seqno: Some(seqno.to_be_bytes().to_vec()),
             topic_ids: alloc::vec![String::from(topic)],
@@ -258,9 +271,16 @@ impl RawMessage {
         sign_bytes.extend_from_slice(SIGN_PREFIX);
         sign_bytes.extend_from_slice(&raw);
         let signature = keypair.sign(&sign_bytes)?;
-        raw.reserve_exact(bytes_field_len(signature.len()));
+        raw.reserve_exact(
+            bytes_field_len(signature.len())
+                + key.as_ref().map_or(0, |key| bytes_field_len(key.len())),
+        );
         encode_bytes_field(&mut raw, 5, &signature);
+        if let Some(key) = &key {
+            encode_bytes_field(&mut raw, 6, key);
+        }
         message.signature = Some(signature);
+        message.key = key;
         message.raw = raw;
         Ok(message)
     }
@@ -412,9 +432,15 @@ impl RawMessage {
     /// - The signing key must round-trip to `from`
     ///   (`PeerId::from_public_key(key) == from`) whether it came from the
     ///   `key` field or was recovered from an inline-Ed25519 `from`.
+    /// - With `require_pq_auth`, unsigned messages are refused even when
+    ///   `allow_unsigned` is set, and the original author's key (the one
+    ///   bound to `from`, never the forwarding peer's) must be post-quantum
+    ///   ([`PublicKey::is_pq`]); a classical author fails with
+    ///   [`MessageVerifyError::ClassicalAuthor`].
     pub fn verify(
         &self,
         allow_unsigned: bool,
+        require_pq_auth: bool,
     ) -> Result<(PeerId, Vec<u8>, bool), MessageVerifyError> {
         let (from, seqno) = self.source_and_seqno()?;
 
@@ -422,7 +448,7 @@ impl RawMessage {
             if self.key.is_some() {
                 return Err(MessageVerifyError::KeyWithoutSignature);
             }
-            if allow_unsigned {
+            if allow_unsigned && !require_pq_auth {
                 return Ok((from, seqno, false));
             }
             return Err(MessageVerifyError::MissingSignature);
@@ -448,6 +474,9 @@ impl RawMessage {
         };
         if PeerId::from_public_key(&public_key) != from {
             return Err(MessageVerifyError::KeyPeerIdMismatch);
+        }
+        if require_pq_auth && !public_key.is_pq() {
+            return Err(MessageVerifyError::ClassicalAuthor);
         }
         if public_key
             .expected_signature_len()
@@ -1105,7 +1134,9 @@ mod tests {
         let mut expected_sign_bytes = SIGN_PREFIX.to_vec();
         expected_sign_bytes.extend_from_slice(&message.encode_fields(false));
         assert_eq!(message.sign_bytes(), expected_sign_bytes);
-        message.verify(false).expect("built message verifies");
+        message
+            .verify(false, false)
+            .expect("built message verifies");
     }
 
     #[test]
@@ -1114,7 +1145,7 @@ mod tests {
         let message =
             RawMessage::build_signed(&kp, "chat", b"hello".to_vec(), 42).expect("ed25519 signs");
         assert!(message.key.is_none(), "key must be omitted on the wire");
-        let (from, seqno, signed) = message.verify(false).expect("verify");
+        let (from, seqno, signed) = message.verify(false, false).expect("verify");
         assert_eq!(from, kp.peer_id());
         assert_eq!(seqno, 42u64.to_be_bytes().to_vec());
         assert!(signed);
@@ -1129,21 +1160,21 @@ mod tests {
         let mut bad_data = good.clone();
         bad_data.data = Some(b"hellp".to_vec());
         assert_eq!(
-            bad_data.verify(false),
+            bad_data.verify(false, false),
             Err(MessageVerifyError::SignatureInvalid)
         );
 
         let mut bad_topic = good.clone();
         bad_topic.topic_ids = vec![String::from("chas")];
         assert_eq!(
-            bad_topic.verify(false),
+            bad_topic.verify(false, false),
             Err(MessageVerifyError::SignatureInvalid)
         );
 
         let mut bad_seqno = good.clone();
         bad_seqno.seqno = Some(43u64.to_be_bytes().to_vec());
         assert_eq!(
-            bad_seqno.verify(false),
+            bad_seqno.verify(false, false),
             Err(MessageVerifyError::SignatureInvalid)
         );
     }
@@ -1154,7 +1185,9 @@ mod tests {
         let mut message =
             RawMessage::build_signed(&kp, "chat", b"hi".to_vec(), 7).expect("ed25519 signs");
         message.key = Some(kp.public_key().encode_protobuf());
-        message.verify(false).expect("matching key field verifies");
+        message
+            .verify(false, false)
+            .expect("matching key field verifies");
 
         let attacker = other_keypair();
         let mut forged = RawMessage {
@@ -1168,7 +1201,7 @@ mod tests {
         };
         forged.signature = Some(attacker.sign(&forged.sign_bytes()).expect("ed25519 signs"));
         assert_eq!(
-            forged.verify(false),
+            forged.verify(false, false),
             Err(MessageVerifyError::KeyPeerIdMismatch)
         );
     }
@@ -1178,7 +1211,7 @@ mod tests {
         let message =
             RawMessage::build_signed(&keypair(), "chat", b"hi".to_vec(), 7).expect("ed25519 signs");
         assert!(message.key.is_none());
-        message.verify(false).expect("inline key verifies");
+        message.verify(false, false).expect("inline key verifies");
     }
 
     #[test]
@@ -1192,31 +1225,38 @@ mod tests {
             ..RawMessage::default()
         };
         assert_eq!(
-            unsigned.verify(false),
+            unsigned.verify(false, false),
             Err(MessageVerifyError::MissingSignature)
         );
-        let (from, seqno, signed) = unsigned.verify(true).expect("allow_unsigned accepts");
+        let (from, seqno, signed) = unsigned
+            .verify(true, false)
+            .expect("allow_unsigned accepts");
         assert_eq!(from, kp.peer_id());
         assert_eq!(seqno, 9u64.to_be_bytes().to_vec());
         assert!(!signed);
 
         let mut rust_seqno = unsigned.clone();
         rust_seqno.seqno = Some(vec![7; 20]);
-        rust_seqno.verify(true).expect("20-byte seqno verifies");
+        rust_seqno
+            .verify(true, false)
+            .expect("20-byte seqno verifies");
 
         let mut no_from = unsigned.clone();
         no_from.from = None;
-        assert_eq!(no_from.verify(true), Err(MessageVerifyError::MissingFrom));
+        assert_eq!(
+            no_from.verify(true, false),
+            Err(MessageVerifyError::MissingFrom)
+        );
         let mut empty_seqno = unsigned.clone();
         empty_seqno.seqno = Some(Vec::new());
         assert_eq!(
-            empty_seqno.verify(true),
+            empty_seqno.verify(true, false),
             Err(MessageVerifyError::InvalidSeqno)
         );
         let mut huge_seqno = unsigned.clone();
         huge_seqno.seqno = Some(vec![0; MAX_SEQNO_LEN + 1]);
         assert_eq!(
-            huge_seqno.verify(true),
+            huge_seqno.verify(true, false),
             Err(MessageVerifyError::InvalidSeqno)
         );
     }
@@ -1231,7 +1271,7 @@ mod tests {
             ..RawMessage::default()
         };
         assert_eq!(
-            message.verify(true),
+            message.verify(true, false),
             Err(MessageVerifyError::KeyWithoutSignature)
         );
     }
@@ -1247,9 +1287,144 @@ mod tests {
         let decoded = RawMessage::decode(&wire).unwrap();
         assert_eq!(decoded.raw, wire, "raw keeps the original bytes");
         assert!(
-            decoded.verify(false).is_ok(),
+            decoded.verify(false, false).is_ok(),
             "unknown fields are not part of the canonical sign bytes"
         );
         assert_eq!(decoded.to_wire(), wire, "forwarding embeds raw verbatim");
+    }
+
+    #[test]
+    fn require_pq_auth_refuses_classical_and_unsigned_authors() {
+        let message =
+            RawMessage::build_signed(&keypair(), "chat", b"hi".to_vec(), 7).expect("ed25519 signs");
+        assert_eq!(
+            message.verify(false, true),
+            Err(MessageVerifyError::ClassicalAuthor)
+        );
+        let unsigned = RawMessage {
+            signature: None,
+            raw: Vec::new(),
+            ..message
+        };
+        assert_eq!(
+            unsigned.verify(true, true),
+            Err(MessageVerifyError::MissingSignature)
+        );
+    }
+
+    #[cfg(feature = "pq")]
+    mod hybrid {
+        use minip2p_identity::{HYBRID_SIGNATURE_LENGTH, HybridKeypair};
+
+        use super::*;
+
+        const ML_DSA_65_SIGNATURE_LENGTH: usize = 3_309;
+
+        fn hybrid(seed: u8) -> Keypair {
+            Keypair::from(HybridKeypair::from_seed_bytes([seed; 64]))
+        }
+
+        #[test]
+        fn hybrid_messages_carry_their_key_after_the_signature() {
+            let author = hybrid(1);
+            let message =
+                RawMessage::build_signed(&author, "chat", b"hi".to_vec(), 7).expect("signs");
+            let key = author.public_key().encode_protobuf();
+            assert_eq!(message.key.as_deref(), Some(key.as_slice()));
+            assert_eq!(
+                message.signature.as_ref().map(Vec::len),
+                Some(HYBRID_SIGNATURE_LENGTH)
+            );
+            assert_eq!(message.raw, message.encode_fields(true));
+            assert!(message.raw.ends_with(&key));
+            assert_eq!(RawMessage::decode(&message.raw), Ok(message.clone()));
+
+            let (from, _, signed) = message.verify(false, true).expect("pq author verifies");
+            assert_eq!(from, author.peer_id());
+            assert!(signed);
+            message
+                .verify(false, false)
+                .expect("verifies without the policy");
+        }
+
+        #[test]
+        fn hybrid_overhead_is_counted_against_the_rpc_size_limit() {
+            let author = hybrid(2);
+            let overhead = RawMessage::build_signed(&author, "chat", Vec::new(), 1)
+                .expect("signs")
+                .raw
+                .len();
+            assert!(overhead > 5_400, "{overhead}");
+            let fits = MAX_RPC_SIZE - overhead - 6;
+            let at_limit =
+                RawMessage::build_signed(&author, "chat", vec![0; fits], 1).expect("signs");
+            assert_eq!(
+                encode_publish_frame(&at_limit).map(|frame| frame.len()),
+                Some(MAX_RPC_SIZE + 3)
+            );
+            let over =
+                RawMessage::build_signed(&author, "chat", vec![0; fits + 1], 1).expect("signs");
+            assert_eq!(encode_publish_frame(&over), None);
+            let classical =
+                RawMessage::build_signed(&keypair(), "chat", vec![0; fits + 1], 1).expect("signs");
+            assert!(encode_publish_frame(&classical).is_some());
+        }
+
+        #[test]
+        fn single_bit_tamper_in_either_half_is_rejected() {
+            let message =
+                RawMessage::build_signed(&hybrid(3), "chat", b"hi".to_vec(), 7).expect("signs");
+            for index in [0, ML_DSA_65_SIGNATURE_LENGTH + 1] {
+                let mut tampered = message.clone();
+                if let Some(signature) = tampered.signature.as_mut() {
+                    signature[index] ^= 0x01;
+                }
+                assert_eq!(
+                    tampered.verify(false, true),
+                    Err(MessageVerifyError::SignatureInvalid)
+                );
+            }
+        }
+
+        #[test]
+        fn a_substituted_key_or_foreign_signature_is_rejected() {
+            let (author, mallory) = (hybrid(4), hybrid(5));
+            let message =
+                RawMessage::build_signed(&author, "chat", b"hi".to_vec(), 7).expect("signs");
+
+            let mut swapped_key = message.clone();
+            swapped_key.key = Some(mallory.public_key().encode_protobuf());
+            assert_eq!(
+                swapped_key.verify(false, true),
+                Err(MessageVerifyError::KeyPeerIdMismatch)
+            );
+
+            let mut forged = message.clone();
+            forged.signature = Some(mallory.sign(&message.sign_bytes()).expect("signs"));
+            assert_eq!(
+                forged.verify(false, true),
+                Err(MessageVerifyError::SignatureInvalid)
+            );
+
+            let mut keyless = message;
+            keyless.key = None;
+            assert_eq!(
+                keyless.verify(false, true),
+                Err(MessageVerifyError::KeyPeerIdMismatch)
+            );
+        }
+
+        #[test]
+        fn a_signature_for_another_purpose_is_rejected() {
+            let author = hybrid(6);
+            let mut message =
+                RawMessage::build_signed(&author, "chat", b"hi".to_vec(), 7).expect("signs");
+            let unprefixed = message.encode_fields(false);
+            message.signature = Some(author.sign(&unprefixed).expect("signs"));
+            assert_eq!(
+                message.verify(false, true),
+                Err(MessageVerifyError::SignatureInvalid)
+            );
+        }
     }
 }

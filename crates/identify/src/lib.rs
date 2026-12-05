@@ -501,6 +501,88 @@ mod tests {
         panic!("no agent version pads an identify message to {len} bytes");
     }
 
+    /// An RFC 10073 composite public key protobuf as Identify carries it:
+    /// key type `0x5051`, then 1,984 key bytes (1,991 bytes in all).
+    fn hybrid_public_key() -> Vec<u8> {
+        let mut key = vec![0x08, 0xd1, 0xa0, 0x01, 0x12, 0xc0, 0x0f];
+        key.extend((0u16..1_984).map(|index| (index % 251) as u8));
+        key
+    }
+
+    /// A hybrid-identity node's full Identify message (many protocols,
+    /// QUIC, TCP, WebTransport with two certhashes and relayed listen
+    /// addresses, and an observed address) still fits one 8 KiB frame.
+    #[test]
+    fn a_hybrid_identity_message_fits_the_frame_cap() {
+        let public_key = hybrid_public_key();
+        assert_eq!(public_key.len(), 1_991);
+        let config = IdentifyConfig {
+            protocol_version: "ipfs/0.1.0".into(),
+            agent_version: "minip2p/0.15.0".into(),
+            protocols: [
+                "/ipfs/id/1.0.0",
+                "/ipfs/ping/1.0.0",
+                "/libp2p/circuit/relay/0.2.0/hop",
+                "/libp2p/circuit/relay/0.2.0/stop",
+                "/libp2p/dcutr",
+                "/libp2p/autonat/2/dial-request",
+                "/libp2p/autonat/2/dial-back",
+                "/meshsub/1.1.0",
+                "/meshsub/1.0.0",
+                "/minip2p/relay-mesh/member/1.0.0",
+                "/minip2p/relay-mesh/directory/1.0.0",
+                "/minip2p/relay-mesh/forward/1.0.0",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            public_key: public_key.clone(),
+        };
+        let relay = "QmfXbAwNjJLXfesgztEHe8HwgVDCMMpZ9Eax1HYq6hn9uE";
+        let certhashes = "certhash/uEiAkH5a4DPGKUuOBjYw0CgwjvcJCJMD2K_1aluKR_tpevQ\
+                          /certhash/uEiBOrRYxw1pAbs4-7wn2PJJNo0aNd0sPOPDtyBNE0dIjTw";
+        let listen: Vec<Multiaddr> = [
+            String::from("/ip4/203.0.113.7/udp/4001/quic-v1"),
+            String::from("/ip6/2001:db8::7/udp/4001/quic-v1"),
+            String::from("/ip4/203.0.113.7/tcp/4001"),
+            String::from("/ip6/2001:db8::7/tcp/4001"),
+            alloc::format!("/ip4/203.0.113.7/udp/4001/quic-v1/webtransport/{certhashes}"),
+            alloc::format!("/ip6/2001:db8::7/udp/4001/quic-v1/webtransport/{certhashes}"),
+            alloc::format!("/ip4/198.51.100.1/udp/4001/quic-v1/p2p/{relay}/p2p-circuit"),
+            alloc::format!("/ip4/198.51.100.1/tcp/4001/p2p/{relay}/p2p-circuit"),
+        ]
+        .iter()
+        .map(|addr| addr.parse().expect("valid listen address"))
+        .collect();
+        let observed: Multiaddr = "/ip4/192.0.2.44/udp/53211/quic-v1"
+            .parse()
+            .expect("valid observed address");
+
+        let mut responder = IdentifyProtocol::new(config);
+        let peer = sample_peer();
+        responder
+            .register_outbound_stream(peer, StreamId::new(1), Some(observed.clone()), &listen)
+            .expect("fits the frame cap");
+        let data = match responder.poll_actions().first() {
+            Some(IdentifyAction::Send { data, .. }) => data.clone(),
+            other => panic!("expected a send, got {other:?}"),
+        };
+        assert!(data.len() <= MAX_MESSAGE_SIZE + 2, "{} bytes", data.len());
+        assert!(
+            data.len() < 4_096,
+            "{} bytes leaves ample headroom",
+            data.len()
+        );
+
+        let events = receive(&data);
+        let [IdentifyEvent::Received { info, .. }] = events.as_slice() else {
+            panic!("expected the message, got {events:?}");
+        };
+        assert_eq!(info.public_key.as_deref(), Some(public_key.as_slice()));
+        assert_eq!(info.listen_addrs.len(), listen.len());
+        assert_eq!(info.observed_addr, Some(observed.to_bytes()));
+    }
+
     /// Regression: the buffer check counted the length prefix, so a legal
     /// maximal message was refused.
     #[test]

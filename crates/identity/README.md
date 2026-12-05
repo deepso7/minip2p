@@ -1,11 +1,11 @@
 # minip2p-identity
 
-Small, `no_std`-friendly libp2p identity crate focused on public key protobuf encoding, peer ID derivation, the crypto-agile host `Keypair`, and feature-gated Ed25519 key generation.
+Small, `no_std`-friendly libp2p identity crate focused on public and private key protobuf encoding, peer ID derivation, the crypto-agile host `Keypair`, feature-gated Ed25519 key generation, and (`pq` feature) RFC 10073 `ML-DSA-65 + Ed25519` composite keys.
 
 ## Features
 
 - Deterministic protobuf encoding/decoding for `PublicKey` (`Type`, then `Data`).
-- Key type enum values matching libp2p: `RSA`, `Ed25519`, `Secp256k1`, `ECDSA`.
+- Key type enum values matching libp2p: `RSA`, `Ed25519`, `Secp256k1`, `ECDSA`, plus the private-use `HybridEd25519MlDsa65 = 0x5051`, which decodes in every build.
 - Peer ID derivation from protobuf-encoded public keys:
   - `identity` multihash for encoded key length `<= 42` bytes.
   - `sha2-256` multihash for encoded key length `> 42` bytes.
@@ -22,6 +22,25 @@ Small, `no_std`-friendly libp2p identity crate focused on public key protobuf en
   - `PublicKey::verify(message, signature: &[u8])` for signature verification with typed errors; `PublicKey::expected_signature_len()` gives the length a key type's verifier accepts (`Some(64)` for Ed25519).
 - `Keypair`, the host identity every transport and protocol takes: a `#[non_exhaustive]` enum over key types (today `Keypair::Ed25519`), built with `Keypair::from(ed25519_keypair)` or `Keypair::generate_ed25519()`. It exposes `public_key()`, `peer_id()`, `key_type()`, `is_pq()` and a deterministic `sign(...) -> Result<Vec<u8>, SignError>` that never draws randomness. Equality compares public keys only, and `Debug` prints the peer ID, never secret bytes. Dispatch through these methods rather than matching on variants.
 - `PeerId::is_inline_public_key()` reports whether a peer ID embeds its public key (an `identity` multihash) or hashes it.
+- Canonical libp2p `PrivateKey` protobuf for every key type: `Keypair::to_protobuf_bytes()` (wiped on drop) and the strict `Keypair::from_protobuf_bytes()` (tag order `Type` then `Data`, minimal varints, no duplicate, unknown or trailing fields; typed `SecretKeyError`). Ed25519 is the standard 64-byte `seed || public_key` (68 bytes in all, the public half checked against the seed on import; a bare 32-byte seed is also accepted); a composite key is its 64-byte seed (70 bytes in all).
+
+## Post-quantum composite keys (`pq` feature)
+
+`HybridKeypair` (and `Keypair::HybridEd25519MlDsa65`, `Keypair::generate_hybrid()`) implements RFC 10073 `id-MLDSA65-Ed25519-SHA512` (OID `1.3.6.1.5.5.7.6.48`) on the pure-Rust `ml-dsa` crate. Every encoding puts ML-DSA-65 first:
+
+| Value | Layout | Size |
+| --- | --- | --- |
+| Public key | `ml_dsa_65_pk \|\| ed25519_pk` | 1,984 B (1,991 B as a `PublicKey` protobuf) |
+| Signature | `ml_dsa_65_sig \|\| ed25519_sig` | 3,373 B |
+| Private seed | `ml_dsa_65_seed \|\| ed25519_seed` | 64 B |
+
+Both components sign `M' = "CompositeAlgorithmSignatures2025" || "COMPSIG-MLDSA65-Ed25519-SHA512" || 0x00 || SHA-512(message)`, ML-DSA-65 with the label as its context string. `PublicKey::verify` checks exact lengths, then Ed25519 (the cheap filter), then ML-DSA-65, and fails unless both verify. `Keypair::sign` is deterministic (FIPS 204's deterministic variant, no randomness, safe in sans-I/O code); `Keypair::sign_with_rng` hedges ML-DSA with caller randomness. Clones share one `Arc` holding the seed and the expanded keys, all wiped on drop, and `Debug` prints only the peer ID. Composite peer IDs are SHA-256 multihashes. Without `pq`, a composite public key still decodes, but verification fails with `VerifyError::UnsupportedKeyType` and `from_protobuf_bytes` with `SecretKeyError::UnsupportedKeyType`.
+
+Key separation: there is no accessor for either component key, and fresh keys draw 64 independent random bytes. A composite seed imported with `from_protobuf_bytes` or `HybridKeypair::from_seed_bytes` must come from a previous composite key generation; neither half may ever be used as a standalone key or in another composite, and that provenance is the caller's obligation. RustCrypto `ml-dsa` has not had an independent audit; the composite keeps Ed25519's classical security if ML-DSA is broken, but not against implementation bugs or side channels.
+
+The official RFC 10073 Appendix E test vector for this algorithm is checked in `testdata/` and verified by the unit tests.
+
+On bare-metal `thumbv7em-none-eabi` release builds, upstream `ml-dsa 0.1.2` allocates ~90 KiB of stack for composite signing (~49 KiB for verification) inside its internal routines, so stack-constrained MCUs should leave the `pq` feature off.
 
 ## Usage
 
@@ -183,4 +202,4 @@ cargo add rand_core --no-default-features
 
 ## Scope
 
-This crate covers key container encoding and peer ID computation/parsing. It includes feature-gated Ed25519 key generation and signature primitives (`ed25519`, enabled by default).
+This crate covers key container encoding and peer ID computation/parsing. It includes feature-gated Ed25519 key generation and signature primitives (`ed25519`, enabled by default) and RFC 10073 composite keys (`pq`, off by default; it implies `ed25519`).

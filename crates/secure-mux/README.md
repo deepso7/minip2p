@@ -77,7 +77,7 @@ Peer _verification_ is not policy and is not optional: set `expected_peer` and N
 
 ## Noise
 
-`minip2p_secure_mux::noise` is a small, caller-driven implementation of libp2p's Noise security protocol. It implements `Noise_XX_25519_ChaChaPoly_SHA256`, including libp2p identity binding, cryptographic peer-ID verification, and the two-byte libp2p framing used for both handshake and transport messages.
+`minip2p_secure_mux::noise` is a small, caller-driven implementation of libp2p's Noise security protocol. It implements `Noise_XX_25519_ChaChaPoly_SHA256`, including libp2p identity binding (Ed25519 identities, and RFC 10073 `ML-DSA-65 + Ed25519` composite identities with the `pq` feature), cryptographic peer-ID verification, and the two-byte libp2p framing used for both handshake and transport messages.
 
 The module is Sans-I/O and supports `no_std + alloc`. Callers provide fresh X25519 static and ephemeral secrets for every session, feed received bytes into the state machine, and write the emitted outbound bytes using their own I/O adapter. It does not own randomness, sockets, clocks, or timers.
 

@@ -45,7 +45,7 @@ pubsub = ["minip2p/pubsub", "dep:minip2p-pubsub"]
 # Relay reservations and circuits for the thread-free core (the browser
 # host): NAT event and reachability conversion over `minip2p/relay`.
 relay = ["minip2p/relay"]
-pq = ["minip2p/pq"]
+pq = ["minip2p/pq", "minip2p-pubsub?/pq"]
 # Derives the UniFFI record, enum and error metadata for the UniFFI binding
 # shell (`crates/ffi`). Other shells leave it off.
 uniffi = ["dep:uniffi"]

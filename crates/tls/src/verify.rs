@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use core::time::Duration;
 
 use der::{Decode, Encode, Reader, SliceReader};
-use minip2p_identity::{KeyType, PeerId, PublicKey};
+use minip2p_identity::{KeyType, PeerId, PublicKey, VerifyError};
 use x509_cert::Certificate;
 use x509_cert::ext::Extension;
 use x509_cert::time::Validity;
@@ -35,7 +35,9 @@ use crate::{LIBP2P_EXTENSION_OID, SIGNATURE_PREFIX, TlsError};
 /// 6. Verifies the host-key signature over `"libp2p-tls-handshake:" || SPKI_DER`.
 /// 7. Derives and returns the `PeerId` from the verified host public key.
 ///
-/// Ed25519 and ECDSA P-256 host keys are supported. secp256k1 and RSA (which
+/// Ed25519 and ECDSA P-256 host keys are supported, as are RFC 10073
+/// `id-MLDSA65-Ed25519-SHA512` composite host keys with the `pq` feature (the
+/// certificate key itself stays ECDSA P-256). secp256k1 and RSA (which
 /// the spec makes optional) are deliberately deferred and fail with
 /// [`TlsError::UnsupportedKeyType`], as does ECDSA on any other curve.
 ///
@@ -267,18 +269,25 @@ fn decode_signed_key(der_bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>), der::Error>
 
 /// Verifies the host-key signature from the libp2p extension.
 ///
-/// Supports Ed25519 and ECDSA P-256 host keys. secp256k1 and RSA (optional in
-/// the spec) are deliberately unsupported for now, as is ECDSA on any other
-/// curve; they fail with [`TlsError::UnsupportedKeyType`].
+/// Supports Ed25519 and ECDSA P-256 host keys, and composite
+/// `id-MLDSA65-Ed25519-SHA512` host keys in builds with the `pq` feature.
+/// secp256k1 and RSA (optional in the spec) are deliberately unsupported for
+/// now, as is ECDSA on any other curve; they fail with
+/// [`TlsError::UnsupportedKeyType`].
 fn verify_host_signature(
     public_key: &PublicKey,
     message: &[u8],
     signature: &[u8],
 ) -> Result<(), TlsError> {
     match public_key.key_type() {
-        KeyType::Ed25519 => public_key
+        KeyType::Ed25519 | KeyType::HybridEd25519MlDsa65 => public_key
             .verify(message, signature)
-            .map_err(|e| TlsError::SignatureVerification(format!("{e}"))),
+            .map_err(|error| match error {
+                VerifyError::UnsupportedKeyType(key_type) => {
+                    TlsError::UnsupportedKeyType(format!("{key_type:?}"))
+                }
+                other => TlsError::SignatureVerification(format!("{other}")),
+            }),
         KeyType::Ecdsa => verify_ecdsa_p256(public_key.data(), message, signature),
         other => Err(TlsError::UnsupportedKeyType(format!("{other:?}"))),
     }
@@ -620,5 +629,149 @@ mod tests {
     fn rejects_cert_without_extension() {
         verify_libp2p_certificate(&[0x30, 0x00], VECTOR_NOW)
             .expect_err("certificate without the libp2p extension must fail");
+    }
+
+    #[cfg(not(feature = "pq"))]
+    #[test]
+    fn hybrid_host_keys_need_the_pq_feature() {
+        let public_key = PublicKey::new(KeyType::HybridEd25519MlDsa65, alloc::vec![0; 1_984]);
+        assert_eq!(
+            verify_host_signature(&public_key, b"message", &[0; 3_373]),
+            Err(TlsError::UnsupportedKeyType("HybridEd25519MlDsa65".into()))
+        );
+    }
+
+    #[cfg(feature = "pq")]
+    mod hybrid {
+        use minip2p_identity::{HYBRID_SIGNATURE_LENGTH, HybridKeypair};
+
+        use super::*;
+
+        const ML_DSA_65_SIGNATURE_LENGTH: usize = 3_309;
+        const ML_DSA_65_PUBLIC_KEY_LENGTH: usize = 1_952;
+
+        fn hybrid(seed: u8) -> Keypair {
+            HybridKeypair::from_seed_bytes([seed; 64]).into()
+        }
+
+        fn certificate(keypair: &Keypair) -> (Vec<u8>, Vec<u8>) {
+            build_certificate(keypair, test_certificate_validity(), &mut TestRng(5), &[])
+                .expect("must generate")
+        }
+
+        fn handshake_message(cert_der: &[u8]) -> Vec<u8> {
+            [SIGNATURE_PREFIX, &certificate_spki(cert_der).expect("spki")].concat()
+        }
+
+        /// `cert_der`'s TBS with `original` replaced by `edit(original)`,
+        /// re-signed with the certificate key so only the libp2p extension
+        /// is wrong.
+        fn edited(
+            cert_der: &[u8],
+            key_der: &[u8],
+            original: &[u8],
+            edit: impl FnOnce(&mut [u8]),
+        ) -> Vec<u8> {
+            let mut tbs_der = extract_tbs_der(cert_der).expect("tbs").to_vec();
+            let start = tbs_der
+                .windows(original.len())
+                .position(|window| window == original)
+                .expect("TBS carries the bytes");
+            edit(&mut tbs_der[start..start + original.len()]);
+            resign_certificate(&tbs_der, key_der)
+        }
+
+        #[test]
+        fn verifies_a_hybrid_host_key_on_a_p256_certificate() {
+            let keypair = hybrid(1);
+            let (cert_der, _) = certificate(&keypair);
+            let now = Duration::from_secs(NOT_BEFORE);
+            assert_eq!(
+                verify_libp2p_certificate(&cert_der, now),
+                Ok(keypair.peer_id())
+            );
+            assert_eq!(certificate_peer_id(&cert_der), Ok(keypair.peer_id()));
+            let cert = Certificate::from_der(&cert_der).expect("certificate");
+            assert_eq!(
+                cert.tbs_certificate()
+                    .subject_public_key_info()
+                    .algorithm
+                    .oid
+                    .to_string(),
+                "1.2.840.10045.2.1"
+            );
+        }
+
+        #[test]
+        fn single_bit_tamper_in_either_signature_half_is_rejected() {
+            let keypair = hybrid(2);
+            let (cert_der, key_der) = certificate(&keypair);
+            let signature = keypair.sign(&handshake_message(&cert_der)).expect("signs");
+            assert_eq!(signature.len(), HYBRID_SIGNATURE_LENGTH);
+            for index in [0, ML_DSA_65_SIGNATURE_LENGTH + 1] {
+                let tampered = edited(&cert_der, &key_der, &signature, |bytes| {
+                    bytes[index] ^= 0x01;
+                });
+                assert!(matches!(
+                    verify_libp2p_certificate(&tampered, Duration::from_secs(NOT_BEFORE)),
+                    Err(TlsError::SignatureVerification(_))
+                ));
+            }
+        }
+
+        #[test]
+        fn a_substituted_host_key_is_rejected() {
+            let keypair = hybrid(3);
+            let (cert_der, key_der) = certificate(&keypair);
+            let original = keypair.public_key().data().to_vec();
+            for substitute in [hybrid(4).public_key().data().to_vec(), {
+                let mut mixed = original.clone();
+                mixed[..ML_DSA_65_PUBLIC_KEY_LENGTH]
+                    .copy_from_slice(&hybrid(4).public_key().data()[..ML_DSA_65_PUBLIC_KEY_LENGTH]);
+                mixed
+            }] {
+                let swapped = edited(&cert_der, &key_der, &original, |bytes| {
+                    bytes.copy_from_slice(&substitute);
+                });
+                assert!(matches!(
+                    verify_libp2p_certificate(&swapped, Duration::from_secs(NOT_BEFORE)),
+                    Err(TlsError::SignatureVerification(_))
+                ));
+            }
+        }
+
+        #[test]
+        fn the_ed25519_component_does_not_verify_as_an_ed25519_host_key() {
+            let keypair = hybrid(5);
+            let (cert_der, _) = certificate(&keypair);
+            let message = handshake_message(&cert_der);
+            let signature = keypair.sign(&message).expect("signs");
+            let component = PublicKey::new(
+                KeyType::Ed25519,
+                keypair.public_key().data()[ML_DSA_65_PUBLIC_KEY_LENGTH..].to_vec(),
+            );
+            assert!(matches!(
+                verify_host_signature(
+                    &component,
+                    &message,
+                    &signature[ML_DSA_65_SIGNATURE_LENGTH..]
+                ),
+                Err(TlsError::SignatureVerification(_))
+            ));
+        }
+
+        #[test]
+        fn a_signature_for_another_purpose_is_rejected() {
+            let keypair = hybrid(6);
+            let (cert_der, _) = certificate(&keypair);
+            let spki = certificate_spki(&cert_der).expect("spki");
+            let noise = keypair
+                .sign(&[&b"noise-libp2p-static-key:"[..], &spki].concat())
+                .expect("signs");
+            assert!(matches!(
+                verify_host_signature(&keypair.public_key(), &handshake_message(&cert_der), &noise),
+                Err(TlsError::SignatureVerification(_))
+            ));
+        }
     }
 }

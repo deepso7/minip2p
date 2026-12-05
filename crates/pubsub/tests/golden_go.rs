@@ -37,7 +37,7 @@ fn go_libp2p_signed_message_decodes_and_verifies() {
     assert_eq!(message.data.as_deref(), Some(&b"golden"[..]));
 
     let (from, _seqno, signed) = message
-        .verify(false)
+        .verify(false, false)
         .expect("go-signed message must pass strict verification");
     assert!(signed);
     let expected = include_str!("testdata/go_peer_id.txt");

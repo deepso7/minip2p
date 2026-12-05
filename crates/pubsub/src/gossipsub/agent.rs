@@ -1459,16 +1459,17 @@ impl GossipsubAgent {
         if self.seen.contains(&seen_id) {
             return;
         }
-        let (from, seqno, signed) = match message.verify(self.config.allow_unsigned) {
-            Ok(value) => value,
-            Err(error) => {
-                self.events.push_back(GossipsubEvent::ProtocolViolation {
-                    peer: *arrival,
-                    reason: format!("message rejected: {error}"),
-                });
-                return;
-            }
-        };
+        let (from, seqno, signed) =
+            match message.verify(self.config.allow_unsigned, self.config.require_pq_auth) {
+                Ok(value) => value,
+                Err(error) => {
+                    self.events.push_back(GossipsubEvent::ProtocolViolation {
+                        peer: *arrival,
+                        reason: format!("message rejected: {error}"),
+                    });
+                    return;
+                }
+            };
         debug_assert_eq!(from, dedup_from);
         debug_assert_eq!(seqno, dedup_seqno);
         debug_assert_eq!(signed, signed_claim);

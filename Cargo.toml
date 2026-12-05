@@ -53,6 +53,11 @@ criterion = "0.8.2"
 getrandom = { version = "0.4.3", default-features = false }
 gungraun = "=0.19.4"
 mio = { version = "1.2", features = ["net", "os-poll"] }
+ml-dsa = { version = "0.1.2", default-features = false, features = [
+  "alloc",
+  "zeroize",
+  "rand_core",
+] }
 ml-kem = { version = "=0.3.4", default-features = false, features = [
   "alloc",
   "zeroize",

@@ -22,6 +22,7 @@ std = [
   "minip2p-transport/std",
   "thiserror/std",
 ]
+pq = ["minip2p-identity/pq"]
 
 [dependencies]
 bytes = { workspace = true }

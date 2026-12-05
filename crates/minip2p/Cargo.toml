@@ -34,7 +34,12 @@ std = [
   "minip2p-tcp?/std",
 ]
 quic = ["std", "dep:minip2p-quic"]
-pq = ["minip2p-quic?/pq"]
+pq = [
+  "minip2p-identity/pq",
+  "minip2p-pubsub?/pq",
+  "minip2p-quic?/pq",
+  "minip2p-relay-server?/pq",
+]
 tcp = ["dep:minip2p-tcp", "dep:minip2p-secure-mux"]
 # Adapter: TCP over a host-owned smoltcp stack, with mDNS on the same stack.
 smoltcp = ["tcp", "mdns", "minip2p-tcp/smoltcp", "minip2p-mdns/smoltcp"]
