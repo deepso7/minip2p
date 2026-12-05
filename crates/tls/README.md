@@ -37,13 +37,14 @@ let rotate_at = next_boundary(now_unix_secs);
 
 - Periods are 13 days long; period `k` starts at `k · 13 days` Unix seconds.
 - Certificate `k` is valid from 1 h before its period starts for exactly 14 days (the browser maximum).
-- The key is HKDF-SHA256 over the host secret (salt = the big-endian period, info = `"minip2p webtransport certificate"`, with a counter appended on the rare out-of-range scalar), and the signature is RFC 6979 deterministic.
+- The key is HKDF-SHA256 over the host secret (salt = the big-endian period, info = `"minip2p webtransport certificate"`, with a counter appended on the rare out-of-range scalar), and the signature is RFC 6979 deterministic. For an Ed25519 host the secret is its 32-byte seed (certhashes are pinned by a test); for an RFC 10073 composite host it is `SHA-256("minip2p-webtransport-ikm" || ml_dsa_65_seed || ed25519_seed)`, so the certificate never matches one derived from the Ed25519 half alone.
 
 ### Host key types
 
 | Key type | Verified |
 | --- | --- |
 | Ed25519 | yes |
+| RFC 10073 `ML-DSA-65 + Ed25519` composite (`KeyType` `0x5051`) | with the `pq` feature (both halves must verify); otherwise `TlsError::UnsupportedKeyType`. The certificate key itself stays ECDSA P-256 |
 | ECDSA P-256 | yes |
 | ECDSA on other curves | no, `TlsError::UnsupportedKeyType` |
 | secp256k1 | no, deferred (would need a `k256` dependency); `TlsError::UnsupportedKeyType` |
@@ -77,3 +78,4 @@ cargo check -p minip2p-tls --no-default-features
 | Feature | Default | Description |
 | --- | --- | --- |
 | `std` | yes | OS randomness convenience wrapper (`generate_certificate`) |
+| `pq` | no | Verify and sign with RFC 10073 `ML-DSA-65 + Ed25519` composite host keys (`minip2p-identity/pq`) |

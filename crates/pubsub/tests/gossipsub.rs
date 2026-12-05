@@ -1436,7 +1436,7 @@ fn signature_by_a_key_other_than_from_is_never_delivered() {
         Some(attacker.public_key().encode_protobuf()),
         1,
     )
-    .verify(false)
+    .verify(false, false)
     .expect("the attacker's signature is valid for its own peer id");
 
     let forgeries = [
@@ -1457,7 +1457,7 @@ fn signature_by_a_key_other_than_from_is_never_delivered() {
     let count = forgeries.len();
     for (index, forged) in forgeries.into_iter().enumerate() {
         forged
-            .verify(false)
+            .verify(false, false)
             .expect_err("a signature by a key other than from's is rejected");
         inbound_rpc(
             &mut agent,
@@ -2137,4 +2137,147 @@ fn replacement_of_a_peer_without_topics_emits_no_subscription_events() {
     connect(&mut agent, &remote, &[MESHSUB_PROTOCOL_ID_V11], 0);
     replace(&mut agent, &remote, 1);
     assert!(subscription_events(&drain_events(&mut agent), &remote).is_empty());
+}
+
+#[test]
+fn require_pq_auth_cannot_be_combined_with_allow_unsigned() {
+    let config = GossipsubConfig {
+        allow_unsigned: true,
+        require_pq_auth: true,
+        ..GossipsubConfig::default()
+    };
+    assert_eq!(
+        config.validate().map_err(|error| error.field),
+        Err("require_pq_auth")
+    );
+}
+
+#[cfg(feature = "pq")]
+mod require_pq_auth {
+    use minip2p_identity::HybridKeypair;
+
+    use super::*;
+
+    fn hybrid(seed: u8) -> Keypair {
+        Keypair::from(HybridKeypair::from_seed_bytes([seed; 64]))
+    }
+
+    /// An agent requiring post-quantum authors, subscribed to `room`, with
+    /// a hybrid-identity `forwarder` ready to deliver on stream 5.
+    fn agent_and_forwarder() -> (GossipsubAgent, PeerId) {
+        let mut agent = GossipsubAgent::new(
+            hybrid(1),
+            GossipsubConfig {
+                require_pq_auth: true,
+                ..GossipsubConfig::default()
+            },
+            100,
+            7,
+        )
+        .expect("valid gossipsub config");
+        agent.subscribe("room", 0).expect("valid topic");
+        let forwarder = hybrid(2).peer_id();
+        connect(&mut agent, &forwarder, &[MESHSUB_PROTOCOL_ID_V11], 0);
+        let subscription = make_ready(
+            &mut agent,
+            &forwarder,
+            StreamId::new(4),
+            MESHSUB_PROTOCOL_ID_V11,
+            0,
+        );
+        ack(&mut agent, &forwarder, &subscription, 0);
+        drain_actions(&mut agent);
+        inbound_open(&mut agent, &forwarder, StreamId::new(5), 0);
+        drain_events(&mut agent);
+        (agent, forwarder)
+    }
+
+    fn deliver(agent: &mut GossipsubAgent, forwarder: &PeerId, message: RawMessage) {
+        inbound_rpc(
+            agent,
+            forwarder,
+            StreamId::new(5),
+            Rpc {
+                publish: vec![message],
+                ..Rpc::default()
+            },
+            1,
+        );
+    }
+
+    #[test]
+    fn a_classical_author_is_rejected_even_when_a_hybrid_peer_forwards_it() {
+        let (mut agent, forwarder) = agent_and_forwarder();
+        let classical = RawMessage::build_signed(&keypair(9), "room", b"classical".to_vec(), 1)
+            .expect("ed25519 signs");
+        classical
+            .verify(false, false)
+            .expect("valid without the policy");
+        deliver(&mut agent, &forwarder, classical);
+
+        let events = drain_events(&mut agent);
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                GossipsubEvent::ProtocolViolation { peer, reason }
+                    if *peer == forwarder && reason.contains("not post-quantum")
+            )),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, GossipsubEvent::Message { .. })),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_hybrid_author_is_delivered_signed() {
+        let (mut agent, forwarder) = agent_and_forwarder();
+        let author = hybrid(3);
+        let message = RawMessage::build_signed(&author, "room", b"pq".to_vec(), 1).expect("signs");
+        deliver(&mut agent, &forwarder, message);
+
+        let events = drain_events(&mut agent);
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                GossipsubEvent::Message { from, data, signed: true, .. }
+                    if *from == author.peer_id() && data == b"pq"
+            )),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_hybrid_publisher_emits_its_key() {
+        let author = hybrid(4);
+        let mut agent = GossipsubAgent::new(author.clone(), GossipsubConfig::default(), 100, 7)
+            .expect("valid gossipsub config");
+        let remote = peer(2);
+        connect(&mut agent, &remote, &[MESHSUB_PROTOCOL_ID_V11], 0);
+        make_ready(
+            &mut agent,
+            &remote,
+            StreamId::new(4),
+            MESHSUB_PROTOCOL_ID_V11,
+            0,
+        );
+        inbound_open(&mut agent, &remote, StreamId::new(5), 0);
+        remote_subscribe(&mut agent, &remote, StreamId::new(5), "room", 0);
+        drain_events(&mut agent);
+        agent
+            .publish("room", b"hello".to_vec(), 1)
+            .expect("publishes");
+        let actions = drain_actions(&mut agent);
+        let (frame, _, _) = sent(&actions).expect("publish frame");
+        let rpc = decode_rpc(&frame);
+        let message = rpc.publish.first().expect("published message");
+        assert_eq!(
+            message.key.as_deref(),
+            Some(author.public_key().encode_protobuf().as_slice())
+        );
+        message.verify(false, true).expect("verifies as pq");
+    }
 }

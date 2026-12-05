@@ -12,7 +12,7 @@ use minip2p_discovery::{
     PeerDiscoveryAgent, PeerDiscoveryConfig,
 };
 use minip2p_identify::{IdentifyConfig, IdentifyMessage, IdentifyProtocol};
-use minip2p_identity::{KeyType, PublicKey};
+use minip2p_identity::{HYBRID_SIGNATURE_LENGTH, HybridKeypair, KeyType, Keypair, PublicKey};
 use minip2p_mdns::{
     DnsMessage, InterfaceId, InterfaceSnapshot, IpFamily, IpNet, MdnsAgent, MdnsConfig,
 };
@@ -48,6 +48,7 @@ use minip2p_webtransport::{
 fuzz_target!(|data: &[u8]| {
     fuzz_multiaddr(data);
     fuzz_public_key(data);
+    fuzz_private_key(data);
 
     fuzz_multistream(data);
     fuzz_identify(data);
@@ -87,6 +88,7 @@ fn fuzz_relay_mesh(data: &[u8]) {
     let _ = mesh::decode_mesh_frame(data, mesh::DirectoryMessage::decode);
     let _ = mesh::decode_mesh_frame(data, mesh::ForwardMessage::decode);
     fuzz_member_reader(|| mesh::MemberReader::proof(64), data);
+    fuzz_member_reader(|| mesh::MemberReader::proof(HYBRID_SIGNATURE_LENGTH), data);
     fuzz_member_reader(mesh::MemberReader::accept, data);
 
     let member = fuzz_peer_id();
@@ -128,6 +130,7 @@ fn fuzz_member_reader(reader: fn() -> mesh::MemberReader, data: &[u8]) {
             &fuzz_peer_id(),
             proof,
         );
+        let _ = mesh::verify_member_proof(&HYBRID_PUBLIC_KEY, &fuzz_peer_id(), proof);
     }
 }
 
@@ -209,8 +212,9 @@ fn fuzz_pubsub(data: &[u8]) {
     }
     if let Ok(message) = RawMessage::decode(data) {
         let _ = message.to_wire();
-        let _ = message.verify(false);
-        let _ = message.verify(true);
+        let _ = message.verify(false, false);
+        let _ = message.verify(true, false);
+        let _ = message.verify(false, true);
     }
 
     let identity = minip2p_identity::Ed25519Keypair::from_secret_key_bytes([11; 32]);
@@ -392,6 +396,44 @@ fn fuzz_public_key(data: &[u8]) {
             PublicKey::decode_protobuf(&key.encode_protobuf()).expect("re-decode own encoding");
         assert_eq!(decoded, key);
         let _ = PeerId::from_public_key(&key);
+        let _ = key.verify(b"minip2p fuzz", data);
+    }
+    let _ = HYBRID_PUBLIC_KEY.verify(b"minip2p fuzz", data);
+    if !data.is_empty() {
+        let mut combined = HYBRID_VALID_SIGNATURE.clone();
+        let ml_dsa_len = minip2p_identity::HYBRID_SIGNATURE_LENGTH - 64;
+        if let Some(ml_dsa_half) = combined.get_mut(..ml_dsa_len) {
+            for (dst, &src) in ml_dsa_half.iter_mut().zip(data.iter().cycle()) {
+                *dst ^= src;
+            }
+        }
+        let _ = HYBRID_PUBLIC_KEY.verify(b"minip2p fuzz", &combined);
+    }
+}
+
+/// A fixed RFC 10073 composite public key, derived once: the verifier
+/// sees attacker-chosen 3,373-byte signatures without paying for key
+/// generation on every input.
+static HYBRID_PUBLIC_KEY: LazyLock<PublicKey> =
+    LazyLock::new(|| HybridKeypair::from_seed_bytes([3; 64]).public_key());
+
+/// A valid composite signature over `b"minip2p fuzz"` from the fixed key, so
+/// fuzz inputs can supply a valid Ed25519 half and exercise ML-DSA decoding.
+static HYBRID_VALID_SIGNATURE: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    Keypair::from(HybridKeypair::from_seed_bytes([3; 64]))
+        .sign(b"minip2p fuzz")
+        .expect("fixed hybrid key signs")
+});
+
+/// Decodes a canonical libp2p `PrivateKey` protobuf, as persisted keys and
+/// bindings carry it, and checks that a decoded key re-encodes to a
+/// protobuf that decodes to the same key.
+fn fuzz_private_key(data: &[u8]) {
+    if let Ok(keypair) = Keypair::from_protobuf_bytes(data) {
+        let encoded = keypair.to_protobuf_bytes();
+        let decoded = Keypair::from_protobuf_bytes(&encoded).expect("re-decode own encoding");
+        assert_eq!(decoded, keypair);
+        assert_eq!(&decoded.to_protobuf_bytes()[..], &encoded[..]);
     }
 }
 

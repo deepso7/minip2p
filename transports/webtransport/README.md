@@ -2,7 +2,7 @@
 
 `minip2p-webtransport` is the sans-I/O HTTP/3 and QPACK codec behind libp2p WebTransport, and the client side of libp2p WebTransport. The QUIC listener (`minip2p-quic`) and the native test client use the codec to speak to browsers; browsers bring their own HTTP/3 stack, and run `WebTransportClient` over it.
 
-It owns no streams, sockets or clocks. A caller feeds the bytes of one QUIC stream, in order, into a decoder and gets back frames, a stream header, capsules, or `None` for "need more". Every decoder is bounded by explicit caps, so an unauthenticated peer cannot make it allocate more than a few KiB. `no_std + alloc`; disable default features for embedded targets.
+It owns no streams, sockets or clocks. A caller feeds the bytes of one QUIC stream, in order, into a decoder and gets back frames, a stream header, capsules, or `None` for "need more". Every decoder is bounded by explicit caps, so an unauthenticated peer cannot make it allocate more than a few KiB. `no_std + alloc`; disable default features for embedded targets. The `pq` feature (off by default) forwards `minip2p-identity/pq`, so `WebTransportClient` accepts listeners with RFC 10073 `ML-DSA-65 + Ed25519` composite identities in its Noise handshake.
 
 ## `h3`
 

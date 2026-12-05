@@ -23,7 +23,12 @@ default = ["pubsub", "pq"]
 # the same) and the module is smaller; stream- and relay-only apps can build
 # with `--no-default-features`.
 pubsub = ["minip2p/pubsub", "minip2p-ffi-core/pubsub", "dep:minip2p-pubsub"]
-pq = ["minip2p/pq", "minip2p-ffi-core/pq"]
+pq = [
+  "minip2p/pq",
+  "minip2p-ffi-core/pq",
+  "minip2p-pubsub?/pq",
+  "minip2p-webtransport/pq",
+]
 
 [dependencies]
 # The thread-free host core: no std driver, threads, clock or sockets.

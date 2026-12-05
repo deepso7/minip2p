@@ -22,6 +22,12 @@ pub enum KeyType {
     Secp256k1 = 2,
     /// ECDSA key (protobuf field value 3).
     Ecdsa = 3,
+    /// RFC 10073 `id-MLDSA65-Ed25519-SHA512` composite key (protobuf field
+    /// value `0x5051`, a private-use value outside libp2p's assigned range).
+    ///
+    /// Decodes in every build; verifying and signing need the `pq` feature,
+    /// and without it fail as an unsupported key type.
+    HybridEd25519MlDsa65 = 0x5051,
 }
 
 /// Converts a protobuf key type integer to the corresponding `KeyType` variant.
@@ -34,6 +40,7 @@ impl TryFrom<u64> for KeyType {
             1 => Ok(Self::Ed25519),
             2 => Ok(Self::Secp256k1),
             3 => Ok(Self::Ecdsa),
+            0x5051 => Ok(Self::HybridEd25519MlDsa65),
             _ => Err(PublicKeyError::UnknownKeyType(value)),
         }
     }
@@ -148,18 +155,25 @@ impl PublicKey {
         match self.key_type {
             #[cfg(feature = "ed25519")]
             KeyType::Ed25519 => Some(64),
+            #[cfg(feature = "pq")]
+            KeyType::HybridEd25519MlDsa65 => Some(crate::HYBRID_SIGNATURE_LENGTH),
             _ => None,
         }
     }
 
     /// Returns whether signatures under this key resist a quantum attacker.
+    ///
+    /// A property of the key type: [`KeyType::HybridEd25519MlDsa65`] is
+    /// post-quantum even in builds that cannot verify it.
     pub fn is_pq(&self) -> bool {
-        false
+        self.key_type == KeyType::HybridEd25519MlDsa65
     }
 
     /// Verifies `signature` over `message` against this public key.
     ///
-    /// Currently only Ed25519 verification is supported; a signature of the
+    /// Supports Ed25519 and, with the `pq` feature, the RFC 10073
+    /// `id-MLDSA65-Ed25519-SHA512` composite, which accepts a signature only
+    /// when both its Ed25519 and ML-DSA-65 halves verify. A signature of the
     /// wrong length fails with [`VerifyError::InvalidSignatureLength`].
     #[cfg(feature = "ed25519")]
     pub fn verify(&self, message: &[u8], signature: &[u8]) -> Result<(), VerifyError> {
@@ -192,6 +206,8 @@ impl PublicKey {
                     Ok(())
                 }
             }
+            #[cfg(feature = "pq")]
+            KeyType::HybridEd25519MlDsa65 => crate::hybrid::verify(&self.data, message, signature),
             other => Err(VerifyError::UnsupportedKeyType(other)),
         }
     }
@@ -239,11 +255,14 @@ pub enum PublicKeyError {
 /// Errors from signature verification.
 #[cfg(feature = "ed25519")]
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
+#[non_exhaustive]
 pub enum VerifyError {
     #[error("signature verification is unsupported for key type {0:?}")]
     UnsupportedKeyType(KeyType),
     #[error("invalid ed25519 public key length: expected 32, got {actual}")]
     InvalidEd25519PublicKeyLength { actual: usize },
+    #[error("invalid public key length: expected {expected}, got {actual}")]
+    InvalidPublicKeyLength { expected: usize, actual: usize },
     #[error("invalid ed25519 public key bytes")]
     InvalidEd25519PublicKey,
     #[error("invalid signature length: expected {expected}, got {actual}")]
@@ -349,6 +368,29 @@ mod tests {
         assert_eq!(
             PublicKey::new(KeyType::Ed25519, vec![0; 32]).expected_signature_len(),
             Some(64)
+        );
+    }
+
+    #[test]
+    fn decodes_hybrid_public_key_in_every_build() {
+        let key = PublicKey::new(KeyType::HybridEd25519MlDsa65, vec![7; 1_984]);
+        let encoded = key.encode_protobuf();
+        assert_eq!(encoded.len(), 1_991);
+        assert_eq!(&encoded[..6], &[0x08, 0xd1, 0xa0, 0x01, 0x12, 0xc0]);
+        assert_eq!(PublicKey::decode_protobuf(&encoded), Ok(key.clone()));
+        assert!(key.is_pq());
+    }
+
+    #[cfg(all(feature = "ed25519", not(feature = "pq")))]
+    #[test]
+    fn hybrid_keys_verify_only_with_the_pq_feature() {
+        let key = PublicKey::new(KeyType::HybridEd25519MlDsa65, vec![7; 1_984]);
+        assert_eq!(key.expected_signature_len(), None);
+        assert_eq!(
+            key.verify(b"msg", &[0; 3_373]),
+            Err(VerifyError::UnsupportedKeyType(
+                KeyType::HybridEd25519MlDsa65
+            ))
         );
     }
 }

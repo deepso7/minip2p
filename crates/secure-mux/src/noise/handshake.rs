@@ -398,6 +398,85 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "pq")]
+    mod hybrid {
+        use minip2p_identity::{HybridKeypair, KeyType};
+
+        use super::*;
+
+        const ML_DSA_65_SIGNATURE_LENGTH: usize = 3_309;
+        const ML_DSA_65_PUBLIC_KEY_LENGTH: usize = 1_952;
+
+        fn state() -> HandshakeState {
+            HandshakeState::new(
+                NoiseRole::Initiator,
+                Ed25519Keypair::from_secret_key_bytes([1; 32]).into(),
+                [2; 32],
+                [3; 32],
+                None,
+                None,
+            )
+        }
+
+        fn hybrid(seed: u8) -> Keypair {
+            Keypair::from(HybridKeypair::from_seed_bytes([seed; 64]))
+        }
+
+        fn signed(remote_static: &[u8; 32]) -> Vec<u8> {
+            [SIGNATURE_PREFIX, remote_static].concat()
+        }
+
+        fn payload(identity_key: PublicKey, signature: Vec<u8>) -> Vec<u8> {
+            NoiseHandshakePayload::new(identity_key, signature, None).encode()
+        }
+
+        #[test]
+        fn accepts_a_hybrid_identity_signature() {
+            let identity = hybrid(8);
+            let remote_static = public_key([9; 32]);
+            let signature = identity.sign(&signed(&remote_static)).expect("signs");
+            let verified = state()
+                .verify_payload(&payload(identity.public_key(), signature), remote_static)
+                .expect("valid hybrid payload");
+            assert_eq!(verified.peer, identity.peer_id());
+        }
+
+        #[test]
+        fn rejects_tampered_substituted_extracted_and_replayed_signatures() {
+            let identity = hybrid(8);
+            let remote_static = public_key([9; 32]);
+            let signature = identity.sign(&signed(&remote_static)).expect("signs");
+            let reject = |identity_key: PublicKey, signature: Vec<u8>| {
+                assert_eq!(
+                    state().verify_payload(&payload(identity_key, signature), remote_static),
+                    Err(NoiseError::InvalidIdentitySignature)
+                );
+            };
+
+            for index in [0, ML_DSA_65_SIGNATURE_LENGTH + 1] {
+                let mut tampered = signature.clone();
+                tampered[index] ^= 0x01;
+                reject(identity.public_key(), tampered);
+            }
+            reject(hybrid(10).public_key(), signature.clone());
+            reject(
+                PublicKey::new(
+                    KeyType::Ed25519,
+                    identity.public_key().data()[ML_DSA_65_PUBLIC_KEY_LENGTH..].to_vec(),
+                ),
+                signature[ML_DSA_65_SIGNATURE_LENGTH..].to_vec(),
+            );
+            let tls = identity
+                .sign(&[&b"libp2p-tls-handshake:"[..], &remote_static].concat())
+                .expect("signs");
+            reject(identity.public_key(), tls);
+            let other_static = identity
+                .sign(&signed(&public_key([11; 32])))
+                .expect("signs");
+            reject(identity.public_key(), other_static);
+        }
+    }
+
     #[test]
     fn matches_noise_c_xx_known_answer_vector() {
         let prologue = hex(value("prologue"));

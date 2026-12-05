@@ -58,17 +58,23 @@ minip2p-circuit = { path = "../crates/circuit" }
 minip2p-core = { path = "../crates/core" }
 minip2p-nat = { path = "../crates/nat" }
 minip2p-discovery = { path = "../crates/discovery", default-features = false }
-minip2p-identity = { path = "../crates/identity", default-features = false }
+minip2p-identity = { path = "../crates/identity", default-features = false, features = [
+  "pq",
+] }
 minip2p-identify = { path = "../crates/identify" }
 minip2p-mdns = { path = "../crates/mdns", default-features = false }
 minip2p-multistream-select = { path = "../crates/multistream-select" }
 minip2p-ping = { path = "../crates/ping" }
-minip2p-pubsub = { path = "../crates/pubsub", default-features = false }
+minip2p-pubsub = { path = "../crates/pubsub", default-features = false, features = [
+  "pq",
+] }
 minip2p-relay = { path = "../crates/relay" }
-minip2p-relay-server = { path = "../crates/relay-server" }
+minip2p-relay-server = { path = "../crates/relay-server", features = ["pq"] }
 minip2p-secure-mux = { path = "../crates/secure-mux" }
 minip2p-swarm = { path = "../crates/swarm", default-features = false }
-minip2p-tls = { path = "../crates/tls", default-features = false }
+minip2p-tls = { path = "../crates/tls", default-features = false, features = [
+  "pq",
+] }
 minip2p-transport = { path = "../crates/transport" }
 minip2p-webtransport = { path = "../transports/webtransport" }
 

@@ -46,6 +46,8 @@ smoltcp-embedded|minip2p-rs|no-default|smoltcp,relay,discovery,relay-server|ci
 tcp-smoltcp|minip2p-tcp|default|smoltcp|ci
 mdns-smoltcp|minip2p-mdns|default|smoltcp|ci
 secure-mux-bare|minip2p-secure-mux|no-default||ci
+secure-mux-pq|minip2p-secure-mux|default|pq|ci
+identity-classical|minip2p-identity|default||ci
 transport-bench|minip2p-transport|default|bench|release
 quic-diagnostics|minip2p-quic|default|diagnostics|ci
 quic-bare|minip2p-quic|default||ci

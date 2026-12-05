@@ -320,6 +320,84 @@ mod tests {
     }
 
     #[test]
+    fn ed25519_certificates_survive_private_key_persistence() {
+        let restored = Keypair::from_protobuf_bytes(&host(1).to_protobuf_bytes()).unwrap();
+        assert_eq!(
+            webtransport_certificate(&restored, 2_000).unwrap(),
+            webtransport_certificate(&host(1), 2_000).unwrap()
+        );
+    }
+
+    #[cfg(feature = "pq")]
+    mod hybrid {
+        use minip2p_identity::HybridKeypair;
+
+        use super::*;
+
+        fn hybrid_host(byte: u8) -> Keypair {
+            Keypair::from(HybridKeypair::from_seed_bytes([byte; 64]))
+        }
+
+        #[test]
+        fn hybrid_certificates_are_deterministic_and_round_trip() {
+            let host = hybrid_host(1);
+            let (cert_der, key_der) = webtransport_certificate(&host, 2_000).unwrap();
+            assert_eq!(
+                webtransport_certificate(&host, 2_000).unwrap(),
+                (cert_der.clone(), key_der.clone())
+            );
+            let restored = Keypair::from_protobuf_bytes(&host.to_protobuf_bytes()).unwrap();
+            assert_eq!(
+                webtransport_certificate(&restored, 2_000).unwrap().0,
+                cert_der
+            );
+
+            use p256::pkcs8::DecodePrivateKey;
+            use spki::EncodePublicKey;
+            let key = p256::ecdsa::SigningKey::from_pkcs8_der(&key_der).unwrap();
+            assert_eq!(
+                key.verifying_key().to_public_key_der().unwrap().as_bytes(),
+                der::Encode::to_der(parse(&cert_der).tbs_certificate().subject_public_key_info())
+                    .unwrap()
+            );
+            assert_ne!(
+                certhash(&cert_der),
+                certhash(&webtransport_certificate(&host, 2_001).unwrap().0)
+            );
+            assert_ne!(
+                certhash(&cert_der),
+                certhash(&webtransport_certificate(&hybrid_host(2), 2_000).unwrap().0)
+            );
+        }
+
+        /// A composite key's certificates never match those of an Ed25519
+        /// host holding its Ed25519 seed half.
+        #[test]
+        fn hybrid_certificates_differ_from_the_ed25519_component() {
+            assert_ne!(
+                webtransport_certificate(&hybrid_host(1), 2_000).unwrap().0,
+                webtransport_certificate(&host(1), 2_000).unwrap().0
+            );
+        }
+
+        #[test]
+        fn certificate_for_a_fixed_hybrid_host_is_pinned() {
+            let (cert_der, _) = webtransport_certificate(&hybrid_host(1), 2_000).unwrap();
+            assert_eq!(
+                hex(&Sha256::digest(&cert_der)),
+                "041e2f55aa773caea0af2664ed01fb58e1b63ca3194e10db03a2d4b10462ff1c"
+            );
+        }
+
+        fn hex(bytes: &[u8]) -> alloc::string::String {
+            bytes
+                .iter()
+                .map(|byte| alloc::format!("{byte:02x}"))
+                .collect()
+        }
+    }
+
+    #[test]
     fn certhash_is_the_sha256_multihash_of_the_der() {
         let (cert_der, _) = webtransport_certificate(&host(1), 2_000).unwrap();
         let hash = certhash(&cert_der);

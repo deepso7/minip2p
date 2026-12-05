@@ -399,8 +399,13 @@ mod tests {
 
     impl Pair {
         fn new() -> Self {
-            let initiator_identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([1; 32]));
-            let responder_identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([2; 32]));
+            Self::with_identities(
+                Keypair::from(Ed25519Keypair::from_secret_key_bytes([1; 32])),
+                Keypair::from(Ed25519Keypair::from_secret_key_bytes([2; 32])),
+            )
+        }
+
+        fn with_identities(initiator_identity: Keypair, responder_identity: Keypair) -> Self {
             let initiator_peer = initiator_identity.peer_id();
             let responder_peer = responder_identity.peer_id();
             Self {
@@ -438,6 +443,23 @@ mod tests {
             self.responder.on_data(message3).unwrap();
             assert_eq!(handshake_peer(&mut self.responder), self.initiator_peer);
         }
+    }
+
+    #[cfg(feature = "pq")]
+    #[test]
+    fn hybrid_identities_complete_the_handshake() {
+        use minip2p_identity::HybridKeypair;
+
+        let initiator = Keypair::from(HybridKeypair::from_seed_bytes([1; 64]));
+        let responder = Keypair::from(Ed25519Keypair::from_secret_key_bytes([2; 32]));
+        let mut pair = Pair::with_identities(initiator, responder.clone());
+        pair.handshake();
+
+        let mut pair = Pair::with_identities(
+            responder,
+            Keypair::from(HybridKeypair::from_seed_bytes([2; 64])),
+        );
+        pair.handshake();
     }
 
     fn outbound(session: &mut NoiseSession) -> Vec<u8> {
