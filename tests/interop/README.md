@@ -12,7 +12,7 @@ The gate proves one real connection in the supported TCP stack:
 TCP -> multistream-select -> Noise XX -> Yamux
 ```
 
-It then asserts the go-libp2p Identify snapshot and advertised echo protocol, an explicit Ping round trip, and `/minip2p/interop/echo/1.0.0`. Minip2p dials first and exchanges bytes on a locally initiated stream. That connection is closed; the test requires a new inbound connection id before accepting a remotely initiated echo stream from go-libp2p. This pins both handshake roles and both stream directions against go-libp2p v0.48.0 rather than pairing minip2p with itself.
+It then asserts the go-libp2p Identify snapshot and advertised echo protocol, an explicit Ping round trip, and `/minip2p/interop/echo/1.0.0`. Minip2p dials first and exchanges bytes on a locally initiated stream. That connection is closed; the test requires a new inbound connection id before accepting a remotely initiated echo stream from go-libp2p. This pins both handshake roles and both stream directions against go-libp2p v0.52.0 rather than pairing minip2p with itself.
 
 The shape follows the process-oriented model of `@libp2p/interop`, but the upstream package's current matrices cannot directly express this participant: its node types are JS and Go, its stream suite requires key/security/muxer combinations minip2p intentionally does not implement, and its transport list does not include QUIC. Keeping this gate focused avoids treating unsupported combinations as interoperability coverage.
 
@@ -30,9 +30,9 @@ Recorded environment/result: macOS arm64, Rust stable 1.91-compatible toolchain,
 
 ## Relay mesh against go-libp2p
 
-Run `just interop-relay-go` (needs Go) to run the same two-node mesh case with go-libp2p v0.48.0's circuit relay v2 client: the harness in `go-libp2p/`, started as `go-libp2p relay <relay-addr> <duration-secs> <byte-limit> [source-relay-addr]`, connects a destination host to the first node, checks its Identify advertises HOP, and reserves; a second host dials the destination's `/p2p-circuit` address through the other node; each pings the other, and both check the duration and byte limits on their circuit leg. The relays then assert the reservation, one circuit per node with the other node's backbone peer ID in `via`, and bytes in both directions. The byte limit is 64 KiB rather than the rust-libp2p gate's 2 KiB: go-libp2p's Noise handshake and Identify use about 2 KiB per direction on the circuit before ping runs.
+Run `just interop-relay-go` (needs Go) to run the same two-node mesh case with go-libp2p v0.52.0's circuit relay v2 client: the harness in `go-libp2p/`, started as `go-libp2p relay <relay-addr> <duration-secs> <byte-limit> [source-relay-addr]`, connects a destination host to the first node, checks its Identify advertises HOP, and reserves; a second host dials the destination's `/p2p-circuit` address through the other node; each pings the other, and both check the duration and byte limits on their circuit leg. The relays then assert the reservation, one circuit per node with the other node's backbone peer ID in `via`, and bytes in both directions. The byte limit is 64 KiB rather than the rust-libp2p gate's 2 KiB: go-libp2p's Noise handshake and Identify use about 2 KiB per direction on the circuit before ping runs.
 
-Recorded environment/result: Linux x86_64 (Ubuntu 26.04), Go 1.26.11, Rust 1.99, `just interop-relay-go`: success (2026-11-18).
+Recorded environment/result: Linux x86_64 (Ubuntu 26.04), Go 1.27.4 (`go 1.26.0`, `go-libp2p v0.52.0`), Rust 1.99, `just interop-go` and `just interop-relay-go`: success (2026-12-05).
 
 ## Transport matrix (libp2p/unified-testing)
 

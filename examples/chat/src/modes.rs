@@ -44,7 +44,7 @@ fn build_endpoint(
     if options.relay_only && relays.is_empty() {
         return Err("--relay-only needs at least one --relay".into());
     }
-    let keypair = load_keypair(options.key_path.as_deref(), role)?;
+    let keypair = load_keypair(options.key_path.as_deref(), role, false)?;
     let mut builder = Endpoint::builder()
         .identity(keypair)
         .agent_version(AGENT)

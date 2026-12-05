@@ -37,6 +37,12 @@ pub struct File {
     pub limits: Limits,
     /// `--mesh-key`, `--mesh-listen` and `--mesh-member`.
     pub mesh: Option<Mesh>,
+    /// `--pq-kex-policy`: `"prefer"`, `"require"` or `"classical"`.
+    pub pq_kex_policy: Option<String>,
+    /// `--pq-auth-policy`: `"prefer"` or `"require"`.
+    pub pq_auth_policy: Option<String>,
+    /// `--hybrid-identity`
+    pub hybrid_identity: Option<bool>,
 }
 
 /// `[webtransport]`: present serves WebTransport; `cert` and `key` select a
@@ -106,8 +112,15 @@ impl File {
         let mut options = Options {
             key_path: self.key.clone(),
             accepting: !self.paused,
+            hybrid_identity: self.hybrid_identity.unwrap_or(false),
             ..Options::default()
         };
+        if let Some(policy) = &self.pq_kex_policy {
+            options.pq_kex_policy = cli::pq_kex_policy(policy)?;
+        }
+        if let Some(policy) = &self.pq_auth_policy {
+            options.pq_auth_policy = cli::pq_auth_policy(policy)?;
+        }
         for bind in &self.quic {
             options.quic_binds.push(cli::socket("quic", bind.clone())?);
         }
@@ -321,6 +334,21 @@ mod tests {
                 r#"announce = ["/ip4/203.0.113.4/tcp/4001"]"#.to_owned(),
             ),
             (vec!["--paused"], "paused = true".to_owned()),
+            (
+                vec!["--pq-kex-policy", "classical"],
+                "pq_kex_policy = \"classical\"".to_owned(),
+            ),
+            (
+                vec![
+                    "--pq-kex-policy",
+                    "require",
+                    "--pq-auth-policy",
+                    "require",
+                    "--hybrid-identity",
+                ],
+                "pq_kex_policy = \"require\"\npq_auth_policy = \"require\"\nhybrid_identity = true"
+                    .to_owned(),
+            ),
             (vec!["--webtransport"], "[webtransport]".to_owned()),
             (
                 vec![
@@ -387,8 +415,12 @@ mod tests {
     fn every_flag_has_a_matching_field() {
         let rows = table();
         for (args, text) in &rows {
-            let flags = cli::parse(args.iter().map(|arg| (*arg).to_owned())).unwrap();
-            assert_eq!(flags, options(text).unwrap(), "{args:?} vs {text}");
+            let flags = cli::parse(args.iter().map(|arg| (*arg).to_owned()));
+            let parsed = options(text);
+            #[cfg(feature = "pq")]
+            assert_eq!(flags.unwrap(), parsed.unwrap(), "{args:?} vs {text}");
+            #[cfg(not(feature = "pq"))]
+            assert_eq!(flags, parsed, "{args:?} vs {text}");
         }
         let covered: Vec<&str> = rows.iter().flat_map(|(args, _)| args.clone()).collect();
         let usage = cli::usage();
@@ -403,6 +435,46 @@ mod tests {
             if !["--config", "-h,", "-V,"].contains(&flag) {
                 assert!(covered.contains(&flag), "{flag} has no config field");
             }
+        }
+    }
+
+    #[test]
+    fn unenforceable_post_quantum_settings_are_refused() {
+        let pq_or = |words: &'static str| {
+            if cfg!(feature = "pq") {
+                words
+            } else {
+                "`pq` feature"
+            }
+        };
+        for (text, words) in [
+            (
+                "pq_auth_policy = \"require\"\nhybrid_identity = true",
+                "needs --pq-kex-policy require",
+            ),
+            (
+                "pq_kex_policy = \"require\"\npq_auth_policy = \"require\"",
+                pq_or("needs --hybrid-identity"),
+            ),
+            (
+                "pq_kex_policy = \"require\"\npq_auth_policy = \"require\"\nhybrid_identity = true\n[webtransport]",
+                pq_or("refuses --webtransport"),
+            ),
+            (
+                "pq_kex_policy = \"strict\"",
+                "must be prefer, require or classical",
+            ),
+        ] {
+            let error = options(text).unwrap_err();
+            assert!(error.contains(words), "{text}: {error}");
+        }
+        #[cfg(feature = "pq")]
+        options("pq_kex_policy = \"require\"\n[webtransport]")
+            .expect("strict key exchange alone still serves browsers that support it");
+        #[cfg(not(feature = "pq"))]
+        {
+            let error = options("pq_kex_policy = \"require\"\n[webtransport]").unwrap_err();
+            assert!(error.contains("`pq` feature"), "{error}");
         }
     }
 

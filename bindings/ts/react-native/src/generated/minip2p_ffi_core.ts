@@ -1280,6 +1280,92 @@ const FfiConverterTypeTimeoutsOptions = (() => {
 })();
 
 /**
+ * Post-quantum key-exchange policy; mirrors `minip2p::PqKexPolicy`.
+ */
+export enum PqKexPolicy {
+    /**
+     * Offers hybrid `X25519MLKEM768` (QUIC) and `XXhfs` (TCP, circuits)
+     * first and falls back to classical peers; the default, interoperable
+     * with every libp2p implementation.
+     */
+    Prefer,
+    /**
+     * Refuses every classical key exchange.
+     */
+    Require,
+    /**
+     * Classical key exchange only, for interop testing and diagnostics.
+     */
+    Classical
+}
+
+const FfiConverterTypePqKexPolicy = (() => {
+    type TypeName = PqKexPolicy;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: Cursor): TypeName {
+            switch (c.readI32()) {
+                case 1: return PqKexPolicy.Prefer;
+                case 2: return PqKexPolicy.Require;
+                case 3: return PqKexPolicy.Classical;
+                default: throw new UniffiInternalError.UnexpectedEnumCase();
+            }
+        }
+        writeIntoCursor(value: TypeName, c: Cursor): void {
+            switch (value) {
+                case PqKexPolicy.Prefer: return c.writeI32(1);
+                case PqKexPolicy.Require: return c.writeI32(2);
+                case PqKexPolicy.Classical: return c.writeI32(3);
+            }
+        }
+        allocationSize(value: TypeName): number {
+            return 4;
+        }
+    }
+    return new FFIConverter();
+})();
+
+/**
+ * Post-quantum peer-authentication policy; mirrors
+ * `minip2p::PqAuthPolicy`.
+ */
+export enum PqAuthPolicy {
+    /**
+     * Accepts classical and post-quantum peers alike; the default.
+     */
+    Prefer,
+    /**
+     * Every peer must prove a post-quantum identity before it connects,
+     * and Gossipsub accepts only post-quantum authors. Needs
+     * [`PqKexPolicy::Require`] and a hybrid secret key
+     * (`generate_hybrid_secret_key`).
+     */
+    Require
+}
+
+const FfiConverterTypePqAuthPolicy = (() => {
+    type TypeName = PqAuthPolicy;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        readFromCursor(c: Cursor): TypeName {
+            switch (c.readI32()) {
+                case 1: return PqAuthPolicy.Prefer;
+                case 2: return PqAuthPolicy.Require;
+                default: throw new UniffiInternalError.UnexpectedEnumCase();
+            }
+        }
+        writeIntoCursor(value: TypeName, c: Cursor): void {
+            switch (value) {
+                case PqAuthPolicy.Prefer: return c.writeI32(1);
+                case PqAuthPolicy.Require: return c.writeI32(2);
+            }
+        }
+        allocationSize(value: TypeName): number {
+            return 4;
+        }
+    }
+    return new FFIConverter();
+})();
+
+/**
  * Configuration used to construct an FFI endpoint.
  */
 export type EndpointConfig = {
@@ -1335,7 +1421,18 @@ export type EndpointConfig = {
     /**
      * Protocol deadline overrides, or every native default when absent.
      */
-    timeouts?: TimeoutsOptions
+    timeouts?: TimeoutsOptions,
+    /**
+     * Post-quantum key-exchange policy for every transport, or
+     * [`PqKexPolicy::Prefer`] when absent.
+     */
+    pqKexPolicy?: PqKexPolicy,
+    /**
+     * Post-quantum peer-authentication policy, or [`PqAuthPolicy::Prefer`]
+     * when absent. [`PqAuthPolicy::Require`] needs a hybrid secret key and
+     * [`PqKexPolicy::Require`], and refuses `allow_unsigned`.
+     */
+    pqAuthPolicy?: PqAuthPolicy
 }
 
 /**
@@ -1343,6 +1440,8 @@ export type EndpointConfig = {
  */
 export const EndpointConfig = (() => {
     const defaults = () => ({
+        pqKexPolicy: undefined,
+        pqAuthPolicy: undefined
     });
     const create = (() => {
         return uniffiCreateRecord<EndpointConfig, ReturnType<typeof defaults>>(defaults);
@@ -1370,7 +1469,9 @@ const FfiConverterTypeEndpointConfig = (() => {
                 discovery: FfiConverterOptionalTypeDiscoveryOptions.readFromCursor(c),
                 mdns: FfiConverterOptionalTypeMdnsOptions.readFromCursor(c),
                 limits: FfiConverterOptionalTypeLimitsOptions.readFromCursor(c),
-                timeouts: FfiConverterOptionalTypeTimeoutsOptions.readFromCursor(c)
+                timeouts: FfiConverterOptionalTypeTimeoutsOptions.readFromCursor(c),
+                pqKexPolicy: FfiConverterOptionalTypePqKexPolicy.readFromCursor(c),
+                pqAuthPolicy: FfiConverterOptionalTypePqAuthPolicy.readFromCursor(c)
             };
         }
         writeIntoCursor(value: TypeName, c: Cursor): void {
@@ -1386,6 +1487,8 @@ const FfiConverterTypeEndpointConfig = (() => {
             FfiConverterOptionalTypeMdnsOptions.writeIntoCursor(value.mdns, c);
             FfiConverterOptionalTypeLimitsOptions.writeIntoCursor(value.limits, c);
             FfiConverterOptionalTypeTimeoutsOptions.writeIntoCursor(value.timeouts, c);
+            FfiConverterOptionalTypePqKexPolicy.writeIntoCursor(value.pqKexPolicy, c);
+            FfiConverterOptionalTypePqAuthPolicy.writeIntoCursor(value.pqAuthPolicy, c);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterOptionalString.allocationSize(value.agentVersion) +
@@ -1399,7 +1502,9 @@ const FfiConverterTypeEndpointConfig = (() => {
              FfiConverterOptionalTypeDiscoveryOptions.allocationSize(value.discovery) +
              FfiConverterOptionalTypeMdnsOptions.allocationSize(value.mdns) +
              FfiConverterOptionalTypeLimitsOptions.allocationSize(value.limits) +
-             FfiConverterOptionalTypeTimeoutsOptions.allocationSize(value.timeouts);
+             FfiConverterOptionalTypeTimeoutsOptions.allocationSize(value.timeouts) +
+             FfiConverterOptionalTypePqKexPolicy.allocationSize(value.pqKexPolicy) +
+             FfiConverterOptionalTypePqAuthPolicy.allocationSize(value.pqAuthPolicy);
 
         }
     };
@@ -5900,6 +6005,12 @@ const FfiConverterOptionalTypeLimitsOptions = new FfiConverterOptional(FfiConver
 // FfiConverter for TimeoutsOptions | undefined
 const FfiConverterOptionalTypeTimeoutsOptions = new FfiConverterOptional(FfiConverterTypeTimeoutsOptions);
 
+// FfiConverter for PqKexPolicy | undefined
+const FfiConverterOptionalTypePqKexPolicy = new FfiConverterOptional(FfiConverterTypePqKexPolicy);
+
+// FfiConverter for PqAuthPolicy | undefined
+const FfiConverterOptionalTypePqAuthPolicy = new FfiConverterOptional(FfiConverterTypePqAuthPolicy);
+
 // FfiConverter for ArrayBuffer | undefined
 const FfiConverterOptionalBytes = new FfiConverterOptional(FfiConverterArrayBuffer);
 
@@ -5957,6 +6068,8 @@ export default Object.freeze({
     FfiConverterTypeP2pEvent,
     FfiConverterTypePathKind,
     FfiConverterTypePingFailure,
+    FfiConverterTypePqAuthPolicy,
+    FfiConverterTypePqKexPolicy,
     FfiConverterTypeQuicLimitsOptions,
     FfiConverterTypeReachability,
     FfiConverterTypeRelayReservationInfo,

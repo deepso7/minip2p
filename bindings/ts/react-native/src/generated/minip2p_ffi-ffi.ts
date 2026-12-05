@@ -73,6 +73,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_minip2p_ffi_fn_free_p2peventdoorbell(ptr: bigint, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_uniffi_minip2p_ffi_fn_init_callback_vtable_p2peventdoorbell(vtable: UniffiVTableCallbackInterfaceMinip2pFfiP2pEventDoorbell): void;
     ubrn_uniffi_minip2p_ffi_fn_func_circuit_address(relayAddr: Uint8Array, peerId: Uint8Array, uniffi_out_err: UniffiRustCallStatus): Uint8Array;
+    ubrn_uniffi_minip2p_ffi_fn_func_generate_hybrid_secret_key(uniffi_out_err: UniffiRustCallStatus): Uint8Array;
     ubrn_uniffi_minip2p_ffi_fn_func_generate_secret_key(uniffi_out_err: UniffiRustCallStatus): Uint8Array;
     ubrn_uniffi_minip2p_ffi_fn_func_peer_id_from_secret_key(secretKey: Uint8Array, uniffi_out_err: UniffiRustCallStatus): Uint8Array;
     ubrn_uniffi_minip2p_ffi_fn_constructor_p2pendpoint_new(secretKey: Uint8Array, config: Uint8Array, uniffi_out_err: UniffiRustCallStatus): bigint;
@@ -110,6 +111,7 @@ interface NativeModuleInterface {
     ubrn_uniffi_minip2p_ffi_fn_method_p2peventdoorbell_on_events_ready(uniffiSelf: bigint, uniffi_out_err: UniffiRustCallStatus): void;
     ubrn_ffi_minip2p_ffi_uniffi_contract_version(): number;
     ubrn_uniffi_minip2p_ffi_checksum_func_circuit_address(): number;
+    ubrn_uniffi_minip2p_ffi_checksum_func_generate_hybrid_secret_key(): number;
     ubrn_uniffi_minip2p_ffi_checksum_func_generate_secret_key(): number;
     ubrn_uniffi_minip2p_ffi_checksum_func_peer_id_from_secret_key(): number;
     ubrn_uniffi_minip2p_ffi_checksum_constructor_p2pendpoint_new(): number;

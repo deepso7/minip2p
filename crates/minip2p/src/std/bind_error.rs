@@ -111,6 +111,27 @@ pub enum EndpointOptionsError {
     /// [`CircuitLimits::validate`](crate::CircuitLimits).
     #[error(transparent)]
     InvalidLimit(InvalidLimit),
+    /// The endpoint's post-quantum policy
+    /// ([`pq_kex_policy`](super::EndpointBuilder::pq_kex_policy),
+    /// [`pq_auth_policy`](super::EndpointBuilder::pq_auth_policy)) cannot be
+    /// enforced: `PqAuthPolicy::Require` without `PqKexPolicy::Require`, a
+    /// `Require` without this crate's `pq` feature, or
+    /// `PqAuthPolicy::Require` with an explicit classical identity.
+    #[error(
+        "endpoint post-quantum policy: {0}; see EndpointBuilder::pq_kex_policy and pq_auth_policy"
+    )]
+    PqPolicy(minip2p_core::PqPolicyError),
+    /// `PqAuthPolicy::Require` with a `/webtransport` listen address:
+    /// browsers cannot present a post-quantum certificate.
+    #[cfg(feature = "quic")]
+    #[error(
+        "`{addr}` is a WebTransport listen address, which PqAuthPolicy::Require refuses: \
+         browsers cannot prove a post-quantum identity"
+    )]
+    PqAuthWebTransport {
+        /// The rejected address.
+        addr: Multiaddr,
+    },
     /// Queued inbound streams could exhaust finite shared QUIC receive credit.
     #[cfg(feature = "quic")]
     #[error(
@@ -160,6 +181,15 @@ pub enum EndpointOptionsError {
          every mesh node shares; give each node a backbone key of its own"
     )]
     RelayMeshPublicIdentity,
+    /// `PqAuthPolicy::Require` with a classical relay-mesh backbone
+    /// identity, which backbone peers requiring post-quantum
+    /// authentication would refuse.
+    #[cfg(all(feature = "relay-server", feature = "quic"))]
+    #[error(
+        "PqAuthPolicy::Require needs a post-quantum (hybrid) relay-mesh backbone identity; \
+         generate it with Keypair::generate_hybrid"
+    )]
+    RelayMeshClassicalIdentity,
     /// A relay-mesh member's address is not one the backbone can dial.
     #[cfg(all(feature = "relay-server", feature = "quic"))]
     #[error(

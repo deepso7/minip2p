@@ -583,3 +583,144 @@ fn close_waits_for_a_pending_member_dial() {
     assert_eq!(report.outcome, CloseOutcome::DeadlineExpired, "{report:?}");
     assert_eq!(report.unfinished.len(), 1, "{report:?}");
 }
+
+/// A strict mesh (`Require` + `Require`, hybrid public and backbone keys)
+/// links its nodes, carries a circuit between strict clients, and never
+/// links a node whose backbone key is classical.
+#[cfg(feature = "pq")]
+#[test]
+fn a_strict_mesh_links_hybrid_backbones_only() {
+    use minip2p::{PqAuthPolicy, PqKexPolicy};
+
+    let public = Keypair::generate_hybrid();
+    let strict = |builder: EndpointBuilder| {
+        builder
+            .pq_kex_policy(PqKexPolicy::Require)
+            .pq_auth_policy(PqAuthPolicy::Require)
+    };
+    let (key_a, key_b) = (Keypair::generate_hybrid(), Keypair::generate_hybrid());
+    let a = Relay::spawn(
+        strict(relay_builder(&public, &key_a, 0, Vec::new()))
+            .bind()
+            .unwrap(),
+    );
+    let b = Relay::spawn(
+        strict(relay_builder(&public, &key_b, 0, vec![a.backbone.clone()]))
+            .bind()
+            .unwrap(),
+    );
+    a.expect_member_up(b.backbone.peer_id());
+    b.expect_member_up(a.backbone.peer_id());
+
+    let strict_client = |relay: &PeerAddr, reservation_policy| {
+        let mut endpoint = strict(Endpoint::builder())
+            .protocol(ECHO_PROTOCOL)
+            .relay(relay.clone())
+            .nat_config(NatConfig {
+                force_relay: true,
+                dcutr: false,
+                reservation_policy,
+                ..NatConfig::default()
+            })
+            .listen_on("/ip4/127.0.0.1/udp/0/quic-v1")
+            .unwrap()
+            .bind()
+            .unwrap();
+        endpoint.listen().unwrap();
+        endpoint
+    };
+    let mut alice = strict_client(&a.public, ReservationPolicy::Always);
+    await_reservation(&mut alice, &a.public);
+    let mut bob = strict_client(&b.public, ReservationPolicy::Never);
+    relayed(&mut bob, &mut alice, &[&a, &b]);
+
+    let mut classical_kex_dialer = Endpoint::builder()
+        .identity(Keypair::generate_hybrid())
+        .pq_kex_policy(PqKexPolicy::Classical)
+        .listen_on("/ip4/127.0.0.1/udp/0/quic-v1")
+        .unwrap()
+        .bind()
+        .unwrap();
+    classical_kex_dialer.listen().unwrap();
+    let id = classical_kex_dialer.connect(&a.backbone).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut kex_failed = false;
+    while Instant::now() < deadline && !kex_failed {
+        if let EndpointWaitOutcome::Event(EndpointEvent::ConnectSettled {
+            connect_id: got,
+            outcome,
+            ..
+        }) = classical_kex_dialer
+            .wait(Duration::from_millis(50))
+            .unwrap()
+            && got == id
+        {
+            assert!(
+                matches!(outcome, ConnectOutcome::Failed { .. }),
+                "strict backbone accepted classical KEX: {outcome:?}"
+            );
+            kex_failed = true;
+        }
+    }
+    assert!(
+        kex_failed,
+        "classical-KEX dial to strict backbone did not fail"
+    );
+
+    let mut classical_auth_dialer = Endpoint::builder()
+        .pq_kex_policy(PqKexPolicy::Require)
+        .listen_on("/ip4/127.0.0.1/udp/0/quic-v1")
+        .unwrap()
+        .bind()
+        .unwrap();
+    classical_auth_dialer.listen().unwrap();
+    let id = classical_auth_dialer.connect(&a.backbone).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut auth_rejected = false;
+    while Instant::now() < deadline && !auth_rejected {
+        match classical_auth_dialer
+            .wait(Duration::from_millis(50))
+            .unwrap()
+        {
+            EndpointWaitOutcome::Event(EndpointEvent::ConnectSettled {
+                connect_id: got,
+                outcome: ConnectOutcome::Failed { .. },
+                ..
+            }) if got == id => {
+                auth_rejected = true;
+            }
+            EndpointWaitOutcome::Event(EndpointEvent::ConnectionClosed { peer_id, .. })
+                if peer_id == *a.backbone.peer_id() =>
+            {
+                auth_rejected = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        auth_rejected,
+        "classical-identity dial to strict backbone did not reach terminal rejection"
+    );
+
+    let classical = Keypair::generate_ed25519();
+    let c = Relay::spawn(bind_relay(&public, &classical, 0, vec![a.backbone.clone()]));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        for relay in [&a, &c] {
+            if let Ok(event) = relay.events.recv_timeout(Duration::from_millis(25)) {
+                assert!(
+                    !matches!(
+                        event,
+                        EndpointEvent::RelayServer(RelayServerEvent::MeshMemberUp { member })
+                            if member == classical.peer_id() || member == *a.backbone.peer_id()
+                    ),
+                    "a classical backbone joined a strict mesh: {event:?}"
+                );
+            }
+        }
+    }
+    drop(classical_kex_dialer);
+    drop(classical_auth_dialer);
+    drop(c);
+    drop((a, b));
+}

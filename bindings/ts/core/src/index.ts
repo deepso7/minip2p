@@ -51,6 +51,8 @@ export {
   type Minip2pLimits,
   type Minip2pMdnsOptions,
   type Minip2pNamedEventMap,
+  type Minip2pPqAuthPolicy,
+  type Minip2pPqKexPolicy,
   type Minip2pQuicLimits,
   type Minip2pTcpLimits,
   type Minip2pTimeouts,

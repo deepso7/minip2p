@@ -292,6 +292,7 @@ export const typedFfiError = ({
 export interface Minip2pBackendFactory {
   create: (config: Minip2pConfig) => Minip2pBackend;
   generateSecretKey: () => Uint8Array;
+  generateHybridSecretKey: () => Uint8Array;
   peerIdFromSecretKey: (secretKey: Bytes) => string;
   circuitAddress: (relayAddress: string, peerId: string) => string;
 }

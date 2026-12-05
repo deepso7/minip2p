@@ -87,7 +87,8 @@ vi.mock("../src/wasm.js", () => ({
   wasm: () => ({
     WebEndpoint: FakeWebEndpoint,
     circuitAddress: vi.fn(),
-    generateSecretKey: vi.fn(() => new Uint8Array(32)),
+    generateHybridSecretKey: vi.fn(() => new Uint8Array(70)),
+    generateSecretKey: vi.fn(() => new Uint8Array(68)),
     peerIdFromSecretKey: vi.fn(),
   }),
 }));

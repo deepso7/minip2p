@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 pub use minip2p_core::platform::{Deadline, EntropySource, IoErrorKind, Now, SharedEntropy};
 pub use minip2p_core::{
     Bytes, Multiaddr, MultiaddrError, Path, PeerAddr, PeerAddrError, PeerId, PqAuthPolicy,
-    PqKexPolicy, Protocol, TransportKind,
+    PqKexPolicy, PqPolicyError, Protocol, TransportKind,
 };
 #[cfg(feature = "pq")]
 pub use minip2p_identity::HybridKeypair;
@@ -299,9 +299,29 @@ pub enum PortableBuildError {
     #[error("relay-server announce address: {0}")]
     RelayServerAnnounce(alloc::boxed::Box<RelayServerAddressError>),
     /// A transport limit cannot work (`TcpConfig::validate`, or
-    /// `CircuitLimits::validate` with the `relay` feature).
+    /// `CircuitLimits::validate` with the `relay` feature), or a transport
+    /// config's post-quantum field conflicts with the endpoint's policy.
     #[error(transparent)]
     InvalidLimit(#[from] InvalidLimit),
+    /// The endpoint's post-quantum policy cannot be enforced:
+    /// `PqAuthPolicy::Require` without `PqKexPolicy::Require`, a `Require`
+    /// without this crate's `pq` feature, or `PqAuthPolicy::Require` with a
+    /// classical identity.
+    #[error(
+        "endpoint post-quantum policy: {0}; see EndpointBuilder::pq_kex_policy and pq_auth_policy"
+    )]
+    PqPolicy(minip2p_core::PqPolicyError),
+    /// A `Require` post-quantum policy over a caller-supplied transport,
+    /// which the endpoint cannot prove enforces it (a `CircuitTransport`
+    /// passes its inner transport's direct connections through unchanged).
+    /// Use the smoltcp builder, or `Prefer` and enforce the policy in the
+    /// transport itself.
+    #[error(
+        "a non-Prefer post-quantum policy cannot be enforced over a caller-supplied transport; \
+         use PortableEndpointBuilder::smoltcp, or configure the policy on the transport itself \
+         and leave the endpoint policy at Prefer"
+    )]
+    PqPolicyUnenforceable,
 }
 
 impl From<SetupError> for PortableBuildError {
@@ -388,12 +408,16 @@ impl<E: EntropySource, C: Clock> EndpointBuilder<PortableBuilderState<E, C>> {
     }
 
     /// Builds the endpoint over any transport. Relay configuration is
-    /// refused here (see [Relay needs circuit operations](PortableEndpointBuilder#relay-needs-circuit-operations)).
+    /// refused here (see [Relay needs circuit operations](PortableEndpointBuilder#relay-needs-circuit-operations)),
+    /// and so is any post-quantum policy other than `Prefer`
+    /// ([`PortableBuildError::PqPolicyUnenforceable`]): the endpoint cannot
+    /// prove an opaque transport enforces `Require` or `Classical`.
     pub fn build<T: Transport>(
         self,
         transport: T,
     ) -> Result<PortableEndpoint<T, E, C>, PortableBuildError> {
-        self.assemble(
+        self.check_untrusted_pq()?;
+        self.assemble_trusted(
             transport,
             #[cfg(feature = "relay")]
             None,
@@ -401,13 +425,42 @@ impl<E: EntropySource, C: Clock> EndpointBuilder<PortableBuilderState<E, C>> {
     }
 
     /// Builds the endpoint over a [`CircuitTransport`], whose circuit
-    /// operations let relay legs and reservations run.
+    /// operations let relay legs and reservations run. Any post-quantum policy
+    /// other than `Prefer` is refused, as in [`build`](EndpointBuilder::build):
+    /// the circuit transport passes its inner transport's direct connections
+    /// through unchanged.
     #[cfg(feature = "relay")]
     pub fn build_with_circuits<T: Transport, R: EntropySource>(
         self,
         transport: CircuitTransport<T, R>,
     ) -> Result<PortableEndpoint<CircuitTransport<T, R>, E, C>, PortableBuildError> {
-        self.assemble(transport, Some(CircuitOps::circuit_transport()))
+        self.check_untrusted_pq()?;
+        self.assemble_trusted(transport, Some(CircuitOps::circuit_transport()))
+    }
+
+    /// Refuses any non-`Prefer` policy over a caller-supplied transport, then
+    /// checks the shared policy rules.
+    fn check_untrusted_pq(&self) -> Result<(), PortableBuildError> {
+        if !self.common.pq.is_prefer() {
+            return Err(PortableBuildError::PqPolicyUnenforceable);
+        }
+        check_pq_policy(&self.common, &self.state.identity)
+    }
+
+    /// Hands the endpoint's post-quantum authentication policy to Gossipsub,
+    /// then [`assemble`](Self::assemble)s. The caller has checked the policy
+    /// ([`check_pq_policy`]) and built `transport` to enforce it.
+    fn assemble_trusted<T: Transport>(
+        mut self,
+        transport: T,
+        #[cfg(feature = "relay")] circuits: Option<CircuitOps<T>>,
+    ) -> Result<PortableEndpoint<T, E, C>, PortableBuildError> {
+        self.common.apply_gossipsub_pq();
+        self.assemble(
+            transport,
+            #[cfg(feature = "relay")]
+            circuits,
+        )
     }
 
     /// Validates the capabilities, builds the swarm over `transport`, and
@@ -487,6 +540,21 @@ impl<E: EntropySource, C: Clock> EndpointBuilder<PortableBuilderState<E, C>> {
     }
 }
 
+/// The endpoint-wide policy checks every portable build runs before it
+/// touches a transport or stack: the policy pair against `identity` and
+/// this crate's `pq` feature, then Gossipsub's fields against it.
+fn check_pq_policy(common: &CommonBuilder, identity: &Keypair) -> Result<(), PortableBuildError> {
+    common
+        .pq
+        .validate(identity.is_pq())
+        .map_err(PortableBuildError::PqPolicy)?;
+    #[cfg(feature = "pubsub")]
+    common
+        .check_gossipsub_pq()
+        .map_err(PortableBuildError::Gossipsub)?;
+    Ok(())
+}
+
 /// The transport a [`SmoltcpEndpointBuilder`] builds: TCP over smoltcp,
 /// wrapped in a `CircuitTransport` with the `relay` feature.
 #[cfg(all(feature = "smoltcp", not(feature = "relay")))]
@@ -537,17 +605,23 @@ pub struct SmoltcpBuilderState<D: smoltcp::phy::Device, E: EntropySource, C: Clo
 impl<D: smoltcp::phy::Device, E: EntropySource, C: Clock>
     EndpointBuilder<SmoltcpBuilderState<D, E, C>>
 {
-    /// Overrides secure-session and connection limits and the post-quantum
-    /// policy. Checked when the endpoint is built, before mDNS opens a socket
-    /// on the stack.
+    /// Overrides secure-session and connection limits. Checked when the
+    /// endpoint is built, before mDNS opens a socket on the stack.
+    ///
+    /// The post-quantum fields (`TcpConfig::pq_kex`, `TcpConfig::pq_auth`)
+    /// follow the endpoint's
+    /// [`pq_kex_policy`](EndpointBuilder::pq_kex_policy) and
+    /// [`pq_auth_policy`](EndpointBuilder::pq_auth_policy): left at `Prefer`
+    /// they inherit it, and any other value must equal it.
     pub fn tcp_config(mut self, config: TcpConfig) -> Self {
         self.state.tcp_config = config;
         self
     }
 
-    /// Overrides the relay circuits' Yamux limits and post-quantum policy.
-    /// Checked when the endpoint is built, before mDNS opens a socket on the
-    /// stack.
+    /// Overrides the relay circuits' Yamux limits. Checked when the endpoint
+    /// is built, before mDNS opens a socket on the stack. The post-quantum
+    /// fields follow the endpoint's policy as
+    /// [`tcp_config`](Self::tcp_config)'s do.
     #[cfg(feature = "relay")]
     pub fn circuit_limits(mut self, limits: CircuitLimits) -> Self {
         self.state.circuit_limits = limits;
@@ -595,6 +669,12 @@ impl<D: smoltcp::phy::Device, E: EntropySource, C: Clock>
 
     /// Builds the endpoint: TCP (and mDNS) installed on the shared stack,
     /// every configured capability driven by one `poll`.
+    ///
+    /// Unlike the builds over a caller-supplied transport, this one accepts
+    /// a `Require` post-quantum policy: it builds the TCP and circuit
+    /// transports itself and hands them the endpoint's policy. Every policy
+    /// check runs first, before mDNS opens a socket or joins a multicast
+    /// group on the stack.
     pub fn build(self) -> Result<SmoltcpEndpoint<D, E, C>, PortableBuildError>
     where
         D: 'static,
@@ -611,25 +691,33 @@ impl<D: smoltcp::phy::Device, E: EntropySource, C: Clock>
             mdns,
         } = self.state;
         let identity = portable.identity.clone();
+        let policy = self.common.pq;
         tcp_config.validate()?;
-        crate::builder::preflight_pq_policy(
+        crate::builder::check_pq_override(
             ["TcpConfig::pq_kex", "TcpConfig::pq_auth"],
+            policy,
             tcp_config.pq_kex,
             tcp_config.pq_auth,
-            identity.is_pq(),
         )?;
         #[cfg(feature = "relay")]
         {
             circuit_limits.validate()?;
-            crate::builder::preflight_pq_policy(
+            crate::builder::check_pq_override(
                 ["CircuitLimits::pq_kex", "CircuitLimits::pq_auth"],
+                policy,
                 circuit_limits.pq_kex,
                 circuit_limits.pq_auth,
-                identity.is_pq(),
             )?;
         }
+        check_pq_policy(&self.common, &identity)?;
+        let mut common = self.common;
+        common.apply_gossipsub_pq();
+        #[cfg(feature = "pubsub")]
+        if let Some(config) = &common.capabilities.gossipsub {
+            config.validate().map_err(PortableBuildError::Gossipsub)?;
+        }
         let mut portable = EndpointBuilder {
-            common: self.common,
+            common,
             state: portable,
         };
         if let Some(config) = mdns {
@@ -640,20 +728,31 @@ impl<D: smoltcp::phy::Device, E: EntropySource, C: Clock>
             SmoltcpTcpProvider::on_stack(stack, provider_config),
             identity.clone(),
             entropy.clone(),
-            tcp_config,
+            TcpConfig {
+                pq_kex: policy.kex,
+                pq_auth: policy.auth,
+                ..tcp_config
+            },
         )?;
         #[cfg(feature = "relay")]
-        let mut endpoint = portable.build_with_circuits(CircuitTransport::with_limits(
-            transport,
-            identity,
-            entropy,
-            circuit_limits,
-        )?)?;
+        let mut endpoint = {
+            let transport = CircuitTransport::with_limits(
+                transport,
+                identity,
+                entropy,
+                CircuitLimits {
+                    pq_kex: policy.kex,
+                    pq_auth: policy.auth,
+                    ..circuit_limits
+                },
+            )?;
+            portable.assemble_trusted(transport, Some(CircuitOps::circuit_transport()))?
+        };
         #[cfg(not(feature = "relay"))]
         let mut endpoint = {
             let _ = identity;
             drop(entropy);
-            portable.build(transport)?
+            portable.assemble_trusted(transport)?
         };
         for address in listens {
             let parsed = match address.parse::<Multiaddr>() {

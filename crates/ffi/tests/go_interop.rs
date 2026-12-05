@@ -188,6 +188,8 @@ fn config() -> EndpointConfig {
         mdns: None,
         limits: None,
         timeouts: None,
+        pq_kex_policy: None,
+        pq_auth_policy: None,
     }
 }
 
@@ -206,7 +208,7 @@ fn tcp_noise_yamux_identify_ping_and_streams_interoperate_with_go() -> Result<()
     let go_peer = required_string(&ready, "peer_id").to_owned();
     let go_addr = required_string(&ready, "addr").to_owned();
 
-    let endpoint = P2pEndpoint::new(vec![77; 32], config())?;
+    let endpoint = P2pEndpoint::new(minip2p_ffi_core::secret_key_from_seed([77; 32]), config())?;
     let log = Arc::new(EventLog::new(Arc::clone(&endpoint)));
     endpoint.start(Arc::clone(&log) as Arc<dyn P2pEventDoorbell>)?;
 

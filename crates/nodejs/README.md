@@ -6,6 +6,8 @@ The shell translates napi values and forwards synchronous commands to `minip2p-f
 
 Every `FfiError` is thrown as a JS `Error` with the formatted message, a `code` set to the variant name (for example `Backpressure`), and a `detail` property for variants that carry one; `InvalidConfig` also carries a `capability` property naming the part of the configuration to fix. The TypeScript adapter maps `code` to the typed SDK errors.
 
+Secret keys are canonical libp2p `PrivateKey` protobufs: `generateSecretKey` returns a 68-byte Ed25519 one and `generateHybridSecretKey` a 70-byte hybrid (ML-DSA-65 + Ed25519) one. The endpoint config takes `pqKexPolicy` (`"prefer"`, `"require"` or `"classical"`) and `pqAuthPolicy` (`"prefer"` or `"require"`), absent meaning `"prefer"`; another name is `InvalidConfig { capability: Options }`.
+
 Build the linux addon from `bindings/ts/node` with:
 
 ```bash

@@ -45,7 +45,7 @@ The packages expose the same application types and operations.
 
 ## The shared connection flow
 
-Every endpoint needs a 32-byte Ed25519 secret key. Reuse the same key when the peer needs a stable identity.
+Every endpoint needs a secret key, a libp2p `PrivateKey` protobuf from `generateSecretKey()`. Reuse the same key when the peer needs a stable identity.
 
 To connect:
 

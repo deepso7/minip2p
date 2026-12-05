@@ -171,5 +171,6 @@ mod builder;
 mod capabilities;
 mod close;
 mod connect;
+mod pq;
 mod streams;
 mod wait;

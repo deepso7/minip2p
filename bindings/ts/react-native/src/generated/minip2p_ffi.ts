@@ -45,7 +45,30 @@ export function circuitAddress(relayAddr: string, peerId: string): string /*thro
     }
 
 /**
- * Generates raw Ed25519 secret key material.
+ * Generates a hybrid (ML-DSA-65 + Ed25519) secret key, encoded as a
+ * canonical libp2p `PrivateKey` protobuf (70 bytes). Needed for
+ * `PqAuthPolicy::Require`; its peer id is understood only by minip2p
+ * peers.
+ */
+export function generateHybridSecretKey(): ArrayBuffer /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+            /*liftError:*/ FfiConverterTypeFfiError.lift.bind(FfiConverterTypeFfiError),
+            /*caller:*/ (callStatus) => {
+                return nativeModule().ubrn_uniffi_minip2p_ffi_fn_func_generate_hybrid_secret_key(
+                callStatus);
+            },
+            /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    );
+    try {
+        return FfiConverterArrayBuffer.lift(__rb);
+    } finally {
+        nativeModule().rustbuffer_free(__rb);
+    }
+    }
+
+/**
+ * Generates an Ed25519 secret key, encoded as a canonical libp2p
+ * `PrivateKey` protobuf (68 bytes).
  */
 export function generateSecretKey(): ArrayBuffer {
     const __rb: Uint8Array = uniffiCaller.rustCall(
@@ -63,7 +86,8 @@ export function generateSecretKey(): ArrayBuffer {
     }
 
 /**
- * Derives a base58 peer ID from raw Ed25519 secret key material.
+ * Derives a base58 peer ID from a secret key: a canonical libp2p
+ * `PrivateKey` protobuf.
  */
 export function peerIdFromSecretKey(secretKey: ArrayBuffer): string /*throws*/ {
     const __rb: Uint8Array = uniffiCaller.rustCallWithError(
@@ -1120,10 +1144,13 @@ function uniffiEnsureInitialized() {
     if (nativeModule().ubrn_uniffi_minip2p_ffi_checksum_func_circuit_address() !== 6026) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_minip2p_ffi_checksum_func_circuit_address");
     }
-    if (nativeModule().ubrn_uniffi_minip2p_ffi_checksum_func_generate_secret_key() !== 44400) {
+    if (nativeModule().ubrn_uniffi_minip2p_ffi_checksum_func_generate_hybrid_secret_key() !== 32748) {
+        throw new UniffiInternalError.ApiChecksumMismatch("uniffi_minip2p_ffi_checksum_func_generate_hybrid_secret_key");
+    }
+    if (nativeModule().ubrn_uniffi_minip2p_ffi_checksum_func_generate_secret_key() !== 42693) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_minip2p_ffi_checksum_func_generate_secret_key");
     }
-    if (nativeModule().ubrn_uniffi_minip2p_ffi_checksum_func_peer_id_from_secret_key() !== 13265) {
+    if (nativeModule().ubrn_uniffi_minip2p_ffi_checksum_func_peer_id_from_secret_key() !== 57564) {
         throw new UniffiInternalError.ApiChecksumMismatch("uniffi_minip2p_ffi_checksum_func_peer_id_from_secret_key");
     }
     if (nativeModule().ubrn_uniffi_minip2p_ffi_checksum_constructor_p2pendpoint_new() !== 40346) {

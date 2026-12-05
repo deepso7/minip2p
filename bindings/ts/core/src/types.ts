@@ -95,6 +95,22 @@ export interface Minip2pQuicLimits {
 /** A QUIC congestion controller, mirroring the native `CongestionController`. */
 export type Minip2pCongestionController = "cubic" | "newReno" | "bbr";
 
+/**
+ * Post-quantum key-exchange policy, mirroring the native `PqKexPolicy`:
+ * `"prefer"` (the default) offers hybrid ML-KEM key exchange first and falls
+ * back to classical peers; `"require"` refuses classical key exchange;
+ * `"classical"` turns hybrid key exchange off.
+ */
+export type Minip2pPqKexPolicy = "prefer" | "require" | "classical";
+
+/**
+ * Post-quantum authentication policy, mirroring the native `PqAuthPolicy`:
+ * `"prefer"` (the default) accepts classical and post-quantum peers alike;
+ * `"require"` accepts only peers that prove a post-quantum identity, and
+ * needs `pqKexPolicy: "require"` and a hybrid secret key.
+ */
+export type Minip2pPqAuthPolicy = "prefer" | "require";
+
 /** TCP limit overrides, mirroring the native `TcpConfig`. */
 export interface Minip2pTcpLimits {
   /** Connections held at once, dialed and accepted alike. */
@@ -272,7 +288,11 @@ export type NatErrorKind = (typeof NatErrorKind)[keyof typeof NatErrorKind];
 
 /** Configuration accepted by a platform minip2p endpoint. */
 export interface Minip2pConfig {
-  /** Raw 32-byte Ed25519 secret key. */
+  /**
+   * Secret key as a canonical libp2p `PrivateKey` protobuf: from
+   * `generateSecretKey` (Ed25519, 68 bytes) or `generateHybridSecretKey`
+   * (hybrid ML-DSA-65 + Ed25519, 70 bytes).
+   */
   readonly secretKey: Bytes;
   /** Agent version advertised through Identify. */
   readonly agentVersion?: string;
@@ -310,6 +330,15 @@ export interface Minip2pConfig {
   readonly limits?: Minip2pLimits;
   /** Protocol deadline overrides; omit for the native defaults. */
   readonly timeouts?: Minip2pTimeouts;
+  /** Post-quantum key-exchange policy; `"prefer"` when omitted. */
+  readonly pqKexPolicy?: Minip2pPqKexPolicy;
+  /**
+   * Post-quantum authentication policy; `"prefer"` when omitted.
+   * `"require"` needs `pqKexPolicy: "require"` and a hybrid secret key, and
+   * refuses `allowUnsigned`. `@minip2p/web` refuses `"require"` for either
+   * policy.
+   */
+  readonly pqAuthPolicy?: Minip2pPqAuthPolicy;
 }
 
 /** Latest Identify information advertised by a remote peer. */

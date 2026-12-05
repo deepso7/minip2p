@@ -2,7 +2,10 @@ use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use minip2p::{Endpoint, Multiaddr, PeerAddr, Protocol, RateLimit, RelayServerConfig};
+use minip2p::{
+    Endpoint, Multiaddr, PeerAddr, PqAuthPolicy, PqKexPolicy, Protocol, RateLimit,
+    RelayServerConfig,
+};
 
 /// What the relay runs with, from flags or from a `--config` file.
 #[derive(Debug, PartialEq)]
@@ -23,6 +26,13 @@ pub struct Options {
     pub config: RelayServerConfig,
     /// Relay-mesh backbone settings; `None` runs a standalone relay.
     pub mesh: Option<MeshOptions>,
+    /// `--pq-kex-policy`: the endpoint's post-quantum key-exchange policy.
+    pub pq_kex_policy: PqKexPolicy,
+    /// `--pq-auth-policy`: the endpoint's post-quantum authentication policy.
+    pub pq_auth_policy: PqAuthPolicy,
+    /// `--hybrid-identity`: the public and backbone keys are hybrid
+    /// (ML-DSA-65 + Ed25519); created so when missing, refused when not.
+    pub hybrid_identity: bool,
 }
 
 /// `--mesh-key`, `--mesh-listen` and `--mesh-member`.
@@ -57,6 +67,9 @@ impl Default for Options {
             webtransport_reload_interval: Duration::from_secs(30),
             config: RelayServerConfig::default(),
             mesh: None,
+            pq_kex_policy: PqKexPolicy::Prefer,
+            pq_auth_policy: PqAuthPolicy::Prefer,
+            hybrid_identity: false,
         }
     }
 }
@@ -99,6 +112,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> 
                     .map_err(|error| format!("invalid --mesh-member peer address: {error}"))?,
             ),
             "--webtransport" => options.webtransport = true,
+            "--pq-kex-policy" => options.pq_kex_policy = pq_kex_policy(&value(&mut args)?)?,
+            "--pq-auth-policy" => options.pq_auth_policy = pq_auth_policy(&value(&mut args)?)?,
+            "--hybrid-identity" => options.hybrid_identity = true,
             "--webtransport-cert" => certificate = Some(value(&mut args)?.into()),
             "--webtransport-key" => key = Some(value(&mut args)?.into()),
             "--webtransport-reload-secs" => {
@@ -223,7 +239,64 @@ pub(crate) fn validate(options: &Options) -> Result<(), String> {
             );
         }
     }
+    validate_pq(options)?;
     options.config.validate().map_err(|error| error.to_string())
+}
+
+/// The post-quantum checks the endpoint would make at bind, made before
+/// anything binds or (for `service install`) touches the host.
+fn validate_pq(options: &Options) -> Result<(), String> {
+    let strict_kex = options.pq_kex_policy == PqKexPolicy::Require;
+    let strict_auth = options.pq_auth_policy == PqAuthPolicy::Require;
+    if strict_auth && !strict_kex {
+        return Err(
+            "--pq-auth-policy require (pq_auth_policy) needs --pq-kex-policy require".into(),
+        );
+    }
+    if (strict_kex || options.hybrid_identity) && !cfg!(feature = "pq") {
+        return Err(
+            "--pq-kex-policy require and --hybrid-identity need a build with the `pq` feature"
+                .into(),
+        );
+    }
+    if strict_auth && !options.hybrid_identity {
+        return Err(
+            "--pq-auth-policy require (pq_auth_policy) needs --hybrid-identity (hybrid_identity = true): \
+             peers must prove a post-quantum identity, and so must this relay"
+                .into(),
+        );
+    }
+    if strict_auth && options.webtransport {
+        return Err(
+            "--pq-auth-policy require (pq_auth_policy) refuses --webtransport ([webtransport]): \
+             browsers cannot prove a post-quantum identity"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// A `--pq-kex-policy` value.
+pub(crate) fn pq_kex_policy(value: &str) -> Result<PqKexPolicy, String> {
+    match value {
+        "prefer" => Ok(PqKexPolicy::Prefer),
+        "require" => Ok(PqKexPolicy::Require),
+        "classical" => Ok(PqKexPolicy::Classical),
+        _ => Err(format!(
+            "--pq-kex-policy (pq_kex_policy) must be prefer, require or classical, got {value:?}"
+        )),
+    }
+}
+
+/// A `--pq-auth-policy` value.
+pub(crate) fn pq_auth_policy(value: &str) -> Result<PqAuthPolicy, String> {
+    match value {
+        "prefer" => Ok(PqAuthPolicy::Prefer),
+        "require" => Ok(PqAuthPolicy::Require),
+        _ => Err(format!(
+            "--pq-auth-policy (pq_auth_policy) must be prefer or require, got {value:?}"
+        )),
+    }
 }
 
 fn next_value(flag: &str, args: &mut std::vec::IntoIter<String>) -> Result<String, String> {
@@ -298,7 +371,7 @@ pub(crate) fn rate(flag: &str, value: String) -> Result<Option<RateLimit>, Strin
 }
 
 pub fn usage() -> &'static str {
-    "usage: minip2p-relay [options]\n       minip2p-relay --config PATH\n       minip2p-relay service <COMMAND>\n\nDefaults try QUIC and TCP on IPv4 and IPv6 port 19876, falling back to the available family.\n\n--config PATH                  read every option below from a TOML file instead (no other flags)\n--quic HOST:PORT               exact QUIC socket bind (repeatable; replaces automatic binds)\n--tcp HOST:PORT                exact TCP socket bind (repeatable; replaces automatic binds)\n--key PATH                     load/create persistent Ed25519 identity\n--announce MULTIADDR           explicit public address (repeatable; WebTransport ones need their /certhash without --webtransport-cert, and none with it)\n--webtransport                 also serve WebTransport (browsers) on the QUIC port\n--webtransport-cert PATH       CA-signed WebTransport certificate chain (PEM); implies --webtransport\n--webtransport-key PATH        the --webtransport-cert private key (PEM); required with it\n--webtransport-reload-secs N   how often to check both files and serve a renewed certificate (default 30)\n--paused                       start with new admissions paused\n--mesh-key PATH                load/create this node's relay-mesh backbone identity; enables the mesh\n--mesh-listen HOST:PORT        exact backbone UDP bind (repeatable; default 0.0.0.0:19877 and [::]:19877)\n--mesh-member PEER_ADDR        a member's /ip4|ip6/.../udp/PORT/quic-v1/p2p/BACKBONE_ID (repeatable; own entry skipped)\n--max-reservations N           reservation capacity\n--max-reservations-per-ip N    reservations per IPv4 address or IPv6 /64\n--reservation-duration SECS    reservation lifetime\n--max-circuits N               circuit capacity\n--max-circuits-per-peer N      per-endpoint circuit capacity\n--max-circuits-per-ip N        circuits per IPv4 address or IPv6 /64\n--max-circuit-duration SECS    circuit lifetime (0 = unlimited)\n--max-circuit-bytes BYTES      per-direction bytes (0 = unlimited)\n--max-pending-hop N            pending HOP controls per connection\n--max-pending-stop N           pending STOP controls per connection\n--control-timeout-ms MS        end-to-end control timeout\n--reservation-peer-rate R      CAPACITY/REFILL_MS or off\n--reservation-ip-rate R        CAPACITY/REFILL_MS or off\n--circuit-peer-rate R          CAPACITY/REFILL_MS or off\n--circuit-ip-rate R            CAPACITY/REFILL_MS or off\n--max-rate-limit-entries N     keys each rate limiter tracks\n-h, --help                     show this help\n-V, --version                  show the release version\n\nService management:\n  minip2p-relay service install (--hostname HOSTNAME | --config PATH) [--import-key PATH]\n  minip2p-relay service status | logs | restart | uninstall"
+    "usage: minip2p-relay [options]\n       minip2p-relay --config PATH\n       minip2p-relay service <COMMAND>\n\nDefaults try QUIC and TCP on IPv4 and IPv6 port 19876, falling back to the available family.\n\n--config PATH                  read every option below from a TOML file instead (no other flags)\n--quic HOST:PORT               exact QUIC socket bind (repeatable; replaces automatic binds)\n--tcp HOST:PORT                exact TCP socket bind (repeatable; replaces automatic binds)\n--key PATH                     load/create persistent identity (hex libp2p PrivateKey protobuf)\n--hybrid-identity              create the --key and --mesh-key identities hybrid (ML-DSA-65 + Ed25519); refuses an existing Ed25519 one\n--pq-kex-policy POLICY         prefer (default), require or classical post-quantum key exchange\n--pq-auth-policy POLICY        prefer (default) or require: peers must prove a post-quantum identity (needs --pq-kex-policy require and --hybrid-identity; refuses --webtransport)\n--announce MULTIADDR           explicit public address (repeatable; WebTransport ones need their /certhash without --webtransport-cert, and none with it)\n--webtransport                 also serve WebTransport (browsers) on the QUIC port\n--webtransport-cert PATH       CA-signed WebTransport certificate chain (PEM); implies --webtransport\n--webtransport-key PATH        the --webtransport-cert private key (PEM); required with it\n--webtransport-reload-secs N   how often to check both files and serve a renewed certificate (default 30)\n--paused                       start with new admissions paused\n--mesh-key PATH                load/create this node's relay-mesh backbone identity; enables the mesh\n--mesh-listen HOST:PORT        exact backbone UDP bind (repeatable; default 0.0.0.0:19877 and [::]:19877)\n--mesh-member PEER_ADDR        a member's /ip4|ip6/.../udp/PORT/quic-v1/p2p/BACKBONE_ID (repeatable; own entry skipped)\n--max-reservations N           reservation capacity\n--max-reservations-per-ip N    reservations per IPv4 address or IPv6 /64\n--reservation-duration SECS    reservation lifetime\n--max-circuits N               circuit capacity\n--max-circuits-per-peer N      per-endpoint circuit capacity\n--max-circuits-per-ip N        circuits per IPv4 address or IPv6 /64\n--max-circuit-duration SECS    circuit lifetime (0 = unlimited)\n--max-circuit-bytes BYTES      per-direction bytes (0 = unlimited)\n--max-pending-hop N            pending HOP controls per connection\n--max-pending-stop N           pending STOP controls per connection\n--control-timeout-ms MS        end-to-end control timeout\n--reservation-peer-rate R      CAPACITY/REFILL_MS or off\n--reservation-ip-rate R        CAPACITY/REFILL_MS or off\n--circuit-peer-rate R          CAPACITY/REFILL_MS or off\n--circuit-ip-rate R            CAPACITY/REFILL_MS or off\n--max-rate-limit-entries N     keys each rate limiter tracks\n-h, --help                     show this help\n-V, --version                  show the release version\n\nService management:\n  minip2p-relay service install (--hostname HOSTNAME | --config PATH) [--import-key PATH] [--hybrid-identity] [--pq-kex-policy POLICY] [--pq-auth-policy POLICY]\n  minip2p-relay service status | logs | restart | uninstall"
 }
 
 #[cfg(test)]

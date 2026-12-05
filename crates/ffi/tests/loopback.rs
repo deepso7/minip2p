@@ -242,11 +242,14 @@ fn config_on(listen_addr: &str) -> EndpointConfig {
         mdns: None,
         limits: None,
         timeouts: None,
+        pq_kex_policy: None,
+        pq_auth_policy: None,
     }
 }
 
 fn endpoint(seed: u8) -> Arc<P2pEndpoint> {
-    P2pEndpoint::new(vec![seed; 32], config()).expect("construct endpoint")
+    P2pEndpoint::new(minip2p_ffi_core::secret_key_from_seed([seed; 32]), config())
+        .expect("construct endpoint")
 }
 
 fn stop(endpoint: &P2pEndpoint) {
@@ -263,8 +266,14 @@ fn a_tcp_listen_address_binds_tcp_and_is_dialed_over_it() -> Result<(), FfiError
     let _serial = LOOPBACK_TEST_LOCK
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    let a = P2pEndpoint::new(vec![31; 32], config_on("/ip4/127.0.0.1/tcp/0"))?;
-    let b = P2pEndpoint::new(vec![32; 32], config_on("/ip4/127.0.0.1/tcp/0"))?;
+    let a = P2pEndpoint::new(
+        minip2p_ffi_core::secret_key_from_seed([31; 32]),
+        config_on("/ip4/127.0.0.1/tcp/0"),
+    )?;
+    let b = P2pEndpoint::new(
+        minip2p_ffi_core::secret_key_from_seed([32; 32]),
+        config_on("/ip4/127.0.0.1/tcp/0"),
+    )?;
     for endpoint in [&a, &b] {
         let addrs = endpoint.listen_addrs();
         assert!(
@@ -529,8 +538,14 @@ fn a_write_past_the_send_caps_is_held_settled_once_and_closed_after_every_byte()
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     let protocol = "/minip2p/ffi-backpressure/1";
-    let a = P2pEndpoint::new(vec![41; 32], config_on("/ip4/127.0.0.1/tcp/0"))?;
-    let b = P2pEndpoint::new(vec![42; 32], config_on("/ip4/127.0.0.1/tcp/0"))?;
+    let a = P2pEndpoint::new(
+        minip2p_ffi_core::secret_key_from_seed([41; 32]),
+        config_on("/ip4/127.0.0.1/tcp/0"),
+    )?;
+    let b = P2pEndpoint::new(
+        minip2p_ffi_core::secret_key_from_seed([42; 32]),
+        config_on("/ip4/127.0.0.1/tcp/0"),
+    )?;
     let a_log = Arc::new(EventLog::new(Arc::clone(&a)));
     let b_log = Arc::new(EventLog::new(Arc::clone(&b)));
     let b_peer = b.peer_id();
@@ -632,8 +647,14 @@ fn a_reader_that_does_not_consume_stalls_its_sender_until_it_does() -> Result<()
     let protocol = "/minip2p/ffi-read-backpressure/1";
     let mut reader_config = config_on("/ip4/127.0.0.1/tcp/0");
     reader_config.protocols = vec![protocol.into()];
-    let a = P2pEndpoint::new(vec![43; 32], config_on("/ip4/127.0.0.1/tcp/0"))?;
-    let b = P2pEndpoint::new(vec![44; 32], reader_config)?;
+    let a = P2pEndpoint::new(
+        minip2p_ffi_core::secret_key_from_seed([43; 32]),
+        config_on("/ip4/127.0.0.1/tcp/0"),
+    )?;
+    let b = P2pEndpoint::new(
+        minip2p_ffi_core::secret_key_from_seed([44; 32]),
+        reader_config,
+    )?;
     let a_log = Arc::new(EventLog::new(Arc::clone(&a)));
     let b_log = Arc::new(EventLog::new(Arc::clone(&b)));
     b_log.consuming.store(false, Ordering::SeqCst);

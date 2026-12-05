@@ -15,6 +15,7 @@ use core::num::NonZeroUsize;
 use core::time::Duration;
 
 use minip2p_core::platform::EntropySource;
+use minip2p_core::{PqAuthPolicy, PqKexPolicy};
 use minip2p_identity::Keypair;
 use minip2p_swarm::{SwarmBuilder, SwarmCore, SwarmTimeouts};
 use minip2p_transport::Transport;
@@ -37,32 +38,81 @@ use crate::writes::WriteQueue;
 #[cfg(feature = "autonat")]
 use minip2p_core::PeerAddr;
 
-/// Checks a user-supplied transport's post-quantum policy
-/// ([`minip2p_core::validate_pq_policy`]) against the endpoint's identity and
-/// this crate's `pq` feature, before any socket is bound. `fields` names the
-/// key-exchange and authentication fields an error reports, such as
-/// `["TcpConfig::pq_kex", "TcpConfig::pq_auth"]`.
+/// Checks one user-supplied transport config's post-quantum fields against
+/// the endpoint's policy, field by field: a field left at its `Prefer`
+/// default inherits the endpoint's value, while an explicit other value must
+/// equal it. `fields` names the key-exchange and authentication fields an
+/// error reports, such as `["TcpConfig::pq_kex", "TcpConfig::pq_auth"]`.
 #[cfg(any(
     all(feature = "std", any(feature = "tcp", feature = "relay")),
     feature = "smoltcp"
 ))]
-pub(crate) fn preflight_pq_policy(
+pub(crate) fn check_pq_override(
     [kex_field, auth_field]: [&'static str; 2],
-    pq_kex: minip2p_core::PqKexPolicy,
-    pq_auth: minip2p_core::PqAuthPolicy,
-    local_is_pq: bool,
+    endpoint: PqPolicy,
+    pq_kex: PqKexPolicy,
+    pq_auth: PqAuthPolicy,
 ) -> Result<(), minip2p_transport::InvalidLimit> {
-    minip2p_core::validate_pq_policy(pq_kex, pq_auth, local_is_pq, cfg!(feature = "pq")).map_err(
-        |error| {
-            let mut limit = minip2p_transport::InvalidLimit::from(error);
-            limit.field = if limit.field == "pq_auth" {
-                auth_field
-            } else {
-                kex_field
-            };
-            limit
-        },
-    )
+    if pq_kex != PqKexPolicy::Prefer && pq_kex != endpoint.kex {
+        return Err(minip2p_transport::InvalidLimit {
+            field: kex_field,
+            requirement: "must be left at Prefer to inherit the endpoint's key-exchange policy, \
+                          or equal it; set the policy with EndpointBuilder::pq_kex_policy",
+        });
+    }
+    if pq_auth != PqAuthPolicy::Prefer && pq_auth != endpoint.auth {
+        return Err(minip2p_transport::InvalidLimit {
+            field: auth_field,
+            requirement: "must be left at Prefer to inherit the endpoint's authentication \
+                          policy, or equal it; set the policy with EndpointBuilder::pq_auth_policy",
+        });
+    }
+    Ok(())
+}
+
+/// Checks a Gossipsub configuration against the endpoint's authentication
+/// policy: `require_pq_auth` follows [`PqAuthPolicy::Require`], so an
+/// explicit `true` under any other policy conflicts, and
+/// [`PqAuthPolicy::Require`] refuses `allow_unsigned`.
+#[cfg(feature = "pubsub")]
+pub(crate) fn check_gossipsub_pq(
+    config: &GossipsubConfig,
+    auth: PqAuthPolicy,
+) -> Result<(), crate::GossipsubConfigError> {
+    if config.require_pq_auth && auth != PqAuthPolicy::Require {
+        return Err(crate::GossipsubConfigError {
+            field: "require_pq_auth",
+            reason: "follows the endpoint's authentication policy; set \
+                     EndpointBuilder::pq_auth_policy(PqAuthPolicy::Require) instead",
+        });
+    }
+    if config.allow_unsigned && auth == PqAuthPolicy::Require {
+        return Err(crate::GossipsubConfigError {
+            field: "allow_unsigned",
+            reason: "PqAuthPolicy::Require refuses unsigned messages",
+        });
+    }
+    Ok(())
+}
+
+/// The endpoint-wide post-quantum policy pair.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct PqPolicy {
+    pub(crate) kex: PqKexPolicy,
+    pub(crate) auth: PqAuthPolicy,
+}
+
+impl PqPolicy {
+    /// Whether both halves are the default `Prefer`.
+    pub(crate) fn is_prefer(self) -> bool {
+        self.kex == PqKexPolicy::Prefer && self.auth == PqAuthPolicy::Prefer
+    }
+
+    /// [`minip2p_core::validate_pq_policy`] for this endpoint, against this
+    /// crate's `pq` feature.
+    pub(crate) fn validate(self, local_is_pq: bool) -> Result<(), minip2p_core::PqPolicyError> {
+        minip2p_core::validate_pq_policy(self.kex, self.auth, local_is_pq, cfg!(feature = "pq"))
+    }
 }
 
 /// The Identify `agentVersion` an endpoint advertises unless told otherwise.
@@ -85,6 +135,8 @@ pub(crate) struct CommonBuilder {
     manual_ack_protocols: Vec<String>,
     /// Capability intent for Endpoint setup, which applies the defaults.
     pub(crate) capabilities: Capabilities,
+    /// The endpoint-wide post-quantum policy.
+    pub(crate) pq: PqPolicy,
 }
 
 impl Default for CommonBuilder {
@@ -99,6 +151,7 @@ impl Default for CommonBuilder {
             inbound_limits: BTreeMap::new(),
             manual_ack_protocols: Vec::new(),
             capabilities: Capabilities::default(),
+            pq: PqPolicy::default(),
         }
     }
 }
@@ -158,6 +211,25 @@ impl CommonBuilder {
     pub(crate) fn discovery(&mut self, config: BeaconConfig) {
         self.gossipsub(None);
         self.capabilities.beacon = Some(config);
+    }
+
+    /// Checks the Gossipsub configuration, if any, against the endpoint's
+    /// authentication policy ([`check_gossipsub_pq`]).
+    #[cfg(feature = "pubsub")]
+    pub(crate) fn check_gossipsub_pq(&self) -> Result<(), crate::GossipsubConfigError> {
+        self.capabilities
+            .gossipsub
+            .as_ref()
+            .map_or(Ok(()), |config| check_gossipsub_pq(config, self.pq.auth))
+    }
+
+    /// Hands the endpoint's authentication policy to the Gossipsub
+    /// configuration, if any, after [`Self::check_gossipsub_pq`].
+    pub(crate) fn apply_gossipsub_pq(&mut self) {
+        #[cfg(feature = "pubsub")]
+        if let Some(config) = self.capabilities.gossipsub.as_mut() {
+            config.require_pq_auth = self.pq.auth == PqAuthPolicy::Require;
+        }
     }
 
     /// The application protocols, in registration order.
@@ -226,6 +298,48 @@ pub struct EndpointBuilder<K> {
 }
 
 impl<K> EndpointBuilder<K> {
+    /// Sets the endpoint-wide post-quantum key-exchange policy, for every
+    /// transport the endpoint runs. Default [`PqKexPolicy::Prefer`]: offers
+    /// hybrid `X25519MLKEM768` on QUIC and the hybrid Noise `XXhfs`
+    /// handshake on TCP and relayed circuits first, falling back to
+    /// classical peers, so the default endpoint interoperates with every
+    /// libp2p implementation.
+    ///
+    /// [`PqKexPolicy::Require`] refuses every classical key exchange. It
+    /// needs this crate's `pq` feature; WebTransport listeners still serve
+    /// browsers, which then fail the handshake unless they negotiate
+    /// `X25519MLKEM768`. The per-transport fields (`TcpConfig::pq_kex`,
+    /// `CircuitLimits::pq_kex`) inherit this value when left at `Prefer`;
+    /// any other value must equal it, or the build fails naming the field.
+    ///
+    /// A portable endpoint over a caller-supplied transport refuses
+    /// `Require` (it cannot prove the transport enforces it); the smoltcp
+    /// builder, whose transports it builds itself, accepts it.
+    pub fn pq_kex_policy(mut self, policy: PqKexPolicy) -> Self {
+        self.common.pq.kex = policy;
+        self
+    }
+
+    /// Sets the endpoint-wide post-quantum authentication policy. Default
+    /// [`PqAuthPolicy::Prefer`], accepting classical and post-quantum
+    /// peers alike.
+    ///
+    /// [`PqAuthPolicy::Require`] makes every peer prove a live post-quantum
+    /// identity before it is connected, on QUIC, TCP and relayed circuits,
+    /// and makes Gossipsub accept only messages signed by a post-quantum
+    /// author. It needs [`PqKexPolicy::Require`], this crate's `pq` feature,
+    /// and a post-quantum identity: on std, an endpoint without an explicit
+    /// identity then generates a hybrid one, while an explicit Ed25519
+    /// identity fails the build. It also refuses `/webtransport` listen
+    /// addresses (browsers cannot present post-quantum certificates),
+    /// Gossipsub's `allow_unsigned`, and a classical relay-mesh backbone
+    /// identity. A hybrid identity changes the peer id and is understood
+    /// only by minip2p peers.
+    pub fn pq_auth_policy(mut self, policy: PqAuthPolicy) -> Self {
+        self.common.pq.auth = policy;
+        self
+    }
+
     /// Overrides the Identify `agentVersion` string. Default
     /// `minip2p/<crate version>`.
     pub fn agent_version(mut self, value: impl Into<String>) -> Self {

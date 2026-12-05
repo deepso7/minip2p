@@ -19,6 +19,8 @@ import type {
   KnownPeerInfo,
   Minip2pCongestionController,
   Minip2pConfig,
+  Minip2pPqAuthPolicy,
+  Minip2pPqKexPolicy,
   RelayReservationInfo,
 } from "@minip2p/core";
 import {
@@ -52,6 +54,8 @@ import {
   ConfigCapability as NativeConfigCapability,
   CongestionController,
   ConnectTarget,
+  PqAuthPolicy,
+  PqKexPolicy,
   DiscoverySource as NativeDiscoverySource,
   DriverFailureKind as NativeDriverFailureKind,
   EndpointErrorKind as NativeEndpointErrorKind,
@@ -64,6 +68,7 @@ import {
   TimeoutLimit,
   WindowLimit,
   circuitAddress as nativeCircuitAddress,
+  generateHybridSecretKey as nativeGenerateHybridSecretKey,
   generateSecretKey as nativeGenerateSecretKey,
   peerIdFromSecretKey as nativePeerIdFromSecretKey,
 } from "./native";
@@ -390,6 +395,8 @@ const backendFactory: Minip2pBackendFactory = {
   circuitAddress: (relayAddress, peerId) =>
     translateErrors(() => nativeCircuitAddress(relayAddress, peerId)),
   create: (config) => new ReactNativeBackend(config),
+  generateHybridSecretKey: () =>
+    new Uint8Array(translateErrors(() => nativeGenerateHybridSecretKey())),
   generateSecretKey: () => new Uint8Array(nativeGenerateSecretKey()),
   peerIdFromSecretKey: (secretKey) =>
     translateErrors(() => nativePeerIdFromSecretKey(toArrayBuffer(secretKey))),
@@ -407,12 +414,24 @@ export class Minip2p extends Minip2pBase {
   }
 }
 
-/** Generates a new 32-byte Ed25519 secret key. */
+/**
+ * Generates an Ed25519 secret key, encoded as a canonical libp2p
+ * `PrivateKey` protobuf (68 bytes).
+ */
 export function generateSecretKey(): Uint8Array {
   return backendFactory.generateSecretKey();
 }
 
-/** Derives a peer ID from raw Ed25519 secret key material. */
+/**
+ * Generates a hybrid (ML-DSA-65 + Ed25519) secret key, encoded as a
+ * canonical libp2p `PrivateKey` protobuf (70 bytes). Needed for
+ * `pqAuthPolicy: "require"`; its peer ID is understood only by minip2p peers.
+ */
+export function generateHybridSecretKey(): Uint8Array {
+  return backendFactory.generateHybridSecretKey();
+}
+
+/** Derives a peer ID from a secret key (a libp2p `PrivateKey` protobuf). */
 export function peerIdFromSecretKey(secretKey: Bytes): string {
   return backendFactory.peerIdFromSecretKey(secretKey);
 }
@@ -742,8 +761,23 @@ function nativeEndpointConfig(
     ...config,
     inboundStreamLimits: new Map(Object.entries(config.inboundStreamLimits)),
     limits: config.limits && nativeLimits(config.limits),
+    pqAuthPolicy:
+      config.pqAuthPolicy && NATIVE_PQ_AUTH_POLICIES[config.pqAuthPolicy],
+    pqKexPolicy:
+      config.pqKexPolicy && NATIVE_PQ_KEX_POLICIES[config.pqKexPolicy],
   };
 }
+
+const NATIVE_PQ_KEX_POLICIES = {
+  classical: PqKexPolicy.Classical,
+  prefer: PqKexPolicy.Prefer,
+  require: PqKexPolicy.Require,
+} as const satisfies Record<Minip2pPqKexPolicy, PqKexPolicy>;
+
+const NATIVE_PQ_AUTH_POLICIES = {
+  prefer: PqAuthPolicy.Prefer,
+  require: PqAuthPolicy.Require,
+} as const satisfies Record<Minip2pPqAuthPolicy, PqAuthPolicy>;
 
 function nativeLimits({
   quic,

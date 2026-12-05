@@ -54,7 +54,8 @@ pub(super) fn default_listen_quic_addrs() -> [Multiaddr; 2] {
 
 /// What the std [`EndpointBuilder`] adds to the shared options: identity,
 /// transport limits and certificates, listen addresses, and the relay
-/// server's announce addresses and mesh.
+/// server's announce addresses and mesh. The post-quantum policy every
+/// platform shares is on [`EndpointBuilder`].
 pub struct StdBuilderState {
     keypair: Option<Keypair>,
     #[cfg(feature = "quic")]
@@ -116,6 +117,10 @@ impl Default for EndpointBuilder {
 impl EndpointBuilder<StdBuilderState> {
     /// Uses an explicit host keypair: a [`Keypair`], or an
     /// [`Ed25519Keypair`](crate::Ed25519Keypair), which converts into one.
+    ///
+    /// Without one the endpoint generates an Ed25519 keypair, or a hybrid
+    /// one under [`PqAuthPolicy::Require`](crate::PqAuthPolicy::Require),
+    /// which refuses an explicit Ed25519 keypair rather than replacing it.
     pub fn identity(mut self, keypair: impl Into<Keypair>) -> Self {
         self.state.keypair = Some(keypair.into());
         self
@@ -161,10 +166,15 @@ impl EndpointBuilder<StdBuilderState> {
     }
 
     /// Overrides TCP connection, buffer, timeout and Yamux limits, the
-    /// connection-id namespace the TCP transport allocates in, and its
-    /// post-quantum policy ([`TcpConfig::pq_kex`], [`TcpConfig::pq_auth`]).
-    /// Checked at bind, before any socket is bound
+    /// and connection-id namespace the TCP transport allocates in. Checked
+    /// at bind, before any socket is bound
     /// ([`EndpointOptionsError::InvalidLimit`]).
+    ///
+    /// The post-quantum fields ([`TcpConfig::pq_kex`],
+    /// [`TcpConfig::pq_auth`]) follow the endpoint's
+    /// [`pq_kex_policy`](EndpointBuilder::pq_kex_policy) and
+    /// [`pq_auth_policy`](EndpointBuilder::pq_auth_policy): left at `Prefer`
+    /// they inherit it, and any other value must equal it.
     ///
     /// Without this the endpoint binds with [`TcpConfig::std_default`], whose
     /// 1,664 KiB Yamux receive window keeps a 100 Mbit/s, 100 ms path busy
@@ -206,10 +216,12 @@ impl EndpointBuilder<StdBuilderState> {
         self
     }
 
-    /// Overrides the relay circuits' Yamux limits and post-quantum policy
-    /// ([`CircuitLimits::pq_kex`], [`CircuitLimits::pq_auth`]). Checked at
-    /// bind, before any socket is bound
-    /// ([`EndpointOptionsError::InvalidLimit`]).
+    /// Overrides the relay circuits' Yamux limits. Checked at bind, before
+    /// any socket is bound ([`EndpointOptionsError::InvalidLimit`]).
+    ///
+    /// The post-quantum fields ([`CircuitLimits::pq_kex`],
+    /// [`CircuitLimits::pq_auth`]) follow the endpoint's policy as
+    /// `tcp_config`'s do.
     #[cfg(feature = "relay")]
     pub fn circuit_limits(mut self, limits: CircuitLimits) -> Self {
         self.state.circuit_limits = limits;
@@ -354,8 +366,12 @@ impl EndpointBuilder<StdBuilderState> {
     /// node's backbone identity, keeping its directory limit.
     /// Checked at bind ([`BindError::Options`]): the backbone identity must
     /// differ from the endpoint's, and every listen and member address must
-    /// be `/ip4|ip6/<ip>/udp/<port>/quic-v1`. A backbone socket that cannot
-    /// be bound is [`BindError::RelayMesh`].
+    /// be `/ip4|ip6/<ip>/udp/<port>/quic-v1`, and under
+    /// [`PqAuthPolicy::Require`](crate::PqAuthPolicy::Require) the backbone
+    /// identity must be hybrid
+    /// ([`EndpointOptionsError::RelayMeshClassicalIdentity`]). The backbone
+    /// runs under the endpoint's post-quantum policy. A backbone socket that
+    /// cannot be bound is [`BindError::RelayMesh`].
     ///
     /// ```no_run
     /// use minip2p::{Ed25519Keypair, Endpoint, PeerAddr, RelayMeshConfig};
@@ -438,7 +454,7 @@ impl EndpointBuilder<StdBuilderState> {
     /// Endpoint setup, also before binding.
     fn validate(&self) -> Result<(), BindError> {
         self.common.timeouts.validate()?;
-        self.preflight_pq_policies()?;
+        self.validate_pq_policy()?;
         #[cfg(feature = "quic")]
         if !self.common.inbound_limits.is_empty()
             && (self.state.listen_addrs.is_empty()
@@ -490,39 +506,55 @@ impl EndpointBuilder<StdBuilderState> {
         Ok(())
     }
 
-    /// Checks the post-quantum policy of a user-supplied
-    /// [`tcp_config`](Self::tcp_config) and
-    /// [`circuit_limits`](Self::circuit_limits) against the identity the
-    /// endpoint will use (an explicit [`identity`](Self::identity), else a
-    /// freshly generated Ed25519 key) and this crate's `pq` feature, so a
-    /// policy the transports would refuse fails before QUIC binds a socket.
-    #[cfg_attr(
-        not(any(feature = "tcp", feature = "relay")),
-        expect(
-            clippy::unnecessary_wraps,
-            clippy::unused_self,
-            reason = "Only TCP and relay circuits carry a post-quantum policy here."
-        )
-    )]
-    fn preflight_pq_policies(&self) -> Result<(), EndpointOptionsError> {
-        #[cfg(any(feature = "tcp", feature = "relay"))]
-        let local_is_pq = self.state.keypair.as_ref().is_some_and(Keypair::is_pq);
+    /// Checks the endpoint's post-quantum policy
+    /// ([`pq_kex_policy`](EndpointBuilder::pq_kex_policy),
+    /// [`pq_auth_policy`](EndpointBuilder::pq_auth_policy)) before any socket
+    /// is bound: the policy pair against the identity the endpoint will use
+    /// (an explicit [`identity`](Self::identity), else one generated to fit
+    /// the policy) and this crate's `pq` feature; the post-quantum fields of
+    /// a user-supplied [`tcp_config`](Self::tcp_config),
+    /// [`circuit_limits`](Self::circuit_limits) and Gossipsub configuration;
+    /// and, under [`PqAuthPolicy::Require`], no `/webtransport` listener.
+    fn validate_pq_policy(&self) -> Result<(), BindError> {
+        let policy = self.common.pq;
+        let local_is_pq = self
+            .state
+            .keypair
+            .as_ref()
+            .map_or(policy.auth == crate::PqAuthPolicy::Require, Keypair::is_pq);
+        policy
+            .validate(local_is_pq)
+            .map_err(EndpointOptionsError::PqPolicy)?;
         #[cfg(feature = "tcp")]
-        crate::builder::preflight_pq_policy(
+        crate::builder::check_pq_override(
             ["TcpConfig::pq_kex", "TcpConfig::pq_auth"],
+            policy,
             self.state.tcp_config.pq_kex,
             self.state.tcp_config.pq_auth,
-            local_is_pq,
         )
         .map_err(EndpointOptionsError::InvalidLimit)?;
         #[cfg(feature = "relay")]
-        crate::builder::preflight_pq_policy(
+        crate::builder::check_pq_override(
             ["CircuitLimits::pq_kex", "CircuitLimits::pq_auth"],
+            policy,
             self.state.circuit_limits.pq_kex,
             self.state.circuit_limits.pq_auth,
-            local_is_pq,
         )
         .map_err(EndpointOptionsError::InvalidLimit)?;
+        #[cfg(feature = "quic")]
+        if policy.auth == crate::PqAuthPolicy::Require
+            && let Some(addr) = self
+                .state
+                .listen_addrs
+                .iter()
+                .find(|address| address.is_webtransport())
+        {
+            return Err(EndpointOptionsError::PqAuthWebTransport { addr: addr.clone() }.into());
+        }
+        #[cfg(feature = "pubsub")]
+        self.common
+            .check_gossipsub_pq()
+            .map_err(BindError::Gossipsub)?;
         Ok(())
     }
 
@@ -534,6 +566,9 @@ impl EndpointBuilder<StdBuilderState> {
         }
         if self.state.keypair.as_ref() == Some(&mesh.identity) {
             return Err(EndpointOptionsError::RelayMeshPublicIdentity);
+        }
+        if self.common.pq.auth == crate::PqAuthPolicy::Require && !mesh.identity.is_pq() {
+            return Err(EndpointOptionsError::RelayMeshClassicalIdentity);
         }
         let backbone_shape = |address: &Multiaddr| {
             address.is_quic_transport()
@@ -610,7 +645,8 @@ impl EndpointBuilder<StdBuilderState> {
             .state
             .keypair
             .take()
-            .unwrap_or_else(Keypair::generate_ed25519);
+            .unwrap_or_else(|| generate_identity(self.common.pq));
+        self.common.apply_gossipsub_pq();
         let capabilities = setup::validate(
             self.take_capabilities(&keypair)?,
             STD_PLATFORM,
@@ -625,6 +661,19 @@ impl EndpointBuilder<StdBuilderState> {
         let (keypair, capabilities) = self.prepare()?;
         build_endpoint(self, keypair, transport, capabilities)
     }
+}
+
+/// The identity an endpoint without an explicit one runs under: hybrid
+/// under [`PqAuthPolicy::Require`](crate::PqAuthPolicy::Require), else
+/// Ed25519.
+fn generate_identity(policy: crate::builder::PqPolicy) -> Keypair {
+    #[cfg(feature = "pq")]
+    if policy.auth == crate::PqAuthPolicy::Require {
+        return Keypair::generate_hybrid();
+    }
+    #[cfg(not(feature = "pq"))]
+    let _ = policy;
+    Keypair::generate_ed25519()
 }
 
 #[cfg(any(feature = "quic", feature = "tcp"))]
@@ -811,11 +860,13 @@ pub(super) fn bind_transports(
         for want_quic in order {
             #[cfg(feature = "quic")]
             if want_quic && !quic_addrs.is_empty() {
-                let config = QuicNodeConfig::new(keypair.clone())
+                let mut config = QuicNodeConfig::new(keypair.clone())
                     .with_limits(options.state.quic_limits.clone())
                     .with_webtransport_certificates(
                         options.state.webtransport_certificates.clone(),
                     );
+                config.pq_kex = options.common.pq.kex;
+                config.pq_auth = options.common.pq.auth;
                 let addresses: Vec<Multiaddr> =
                     quic_addrs.iter().map(|&address| address.clone()).collect();
                 let transport = QuicTransport::bind(config, &addresses).map_err(BindError::Quic)?;
@@ -896,11 +947,14 @@ pub(super) fn bind_tcp_member(
         return Err(EndpointOptionsError::TcpNamespace { namespace }.into());
     }
 
+    let mut config = options.state.tcp_config.clone();
+    config.pq_kex = options.common.pq.kex;
+    config.pq_auth = options.common.pq.auth;
     let mut transport = TcpTransport::with_config(
         StdTcpProvider::new(),
         keypair.clone(),
         StdEntropy::new(),
-        options.state.tcp_config.clone(),
+        config,
     )
     .map_err(EndpointOptionsError::InvalidLimit)?;
     for addr in tcp_addrs {
@@ -934,6 +988,8 @@ pub(super) fn build_endpoint(
 ) -> Result<Endpoint, BindError> {
     #[cfg(feature = "relay-server")]
     let ca_webtransport_certificate = options.ca_webtransport_certificate();
+    #[cfg(any(feature = "relay", all(feature = "relay-server", feature = "quic")))]
+    let pq = options.common.pq;
     #[cfg(all(feature = "relay-server", feature = "quic"))]
     let relay_mesh = options.state.relay_mesh.clone().map(|mesh| {
         (
@@ -957,7 +1013,11 @@ pub(super) fn build_endpoint(
         transport,
         keypair.clone(),
         StdEntropy::new(),
-        options.state.circuit_limits.clone(),
+        CircuitLimits {
+            pq_kex: pq.kex,
+            pq_auth: pq.auth,
+            ..options.state.circuit_limits.clone()
+        },
     )
     .map_err(EndpointOptionsError::InvalidLimit)?;
     #[cfg(not(feature = "relay"))]
@@ -993,7 +1053,7 @@ pub(super) fn build_endpoint(
         let relay_server = engine.relay_server.as_mut().ok_or(BindError::Invariant {
             reason: "a validated relay mesh has no relay server",
         })?;
-        relay_server.backbone = Some(bind_backbone(mesh, agent_version, timeouts, &mut poll)?);
+        relay_server.backbone = Some(bind_backbone(mesh, agent_version, timeouts, pq, &mut poll)?);
     }
     Ok(Endpoint {
         engine,
@@ -1021,10 +1081,13 @@ pub(super) fn bind_backbone(
     mesh: RelayMeshConfig,
     agent_version: String,
     timeouts: SwarmTimeouts,
+    pq: crate::builder::PqPolicy,
     poll: &mut SharedPoll,
 ) -> Result<crate::relay_mesh::Backbone, BindError> {
-    let config = QuicNodeConfig::new(mesh.identity.clone())
+    let mut config = QuicNodeConfig::new(mesh.identity.clone())
         .with_namespaces(minip2p_quic::QuicNamespaces::MESH);
+    config.pq_kex = pq.kex;
+    config.pq_auth = pq.auth;
     let mut transport = QuicTransport::bind(config, &mesh.listen).map_err(BindError::RelayMesh)?;
     poll.attach_host_source(&mut transport)
         .map_err(|error| BindError::readiness_poll("attaching the relay-mesh backbone", &error))?;

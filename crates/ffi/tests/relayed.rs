@@ -77,7 +77,7 @@ impl P2pEventDoorbell for EventLog {
 
 fn endpoint(seed: u8, relay: String) -> Arc<P2pEndpoint> {
     P2pEndpoint::new(
-        vec![seed; 32],
+        minip2p_ffi_core::secret_key_from_seed([seed; 32]),
         EndpointConfig {
             agent_version: Some("minip2p-ffi-relay-test".into()),
             relays: vec![relay],
@@ -91,6 +91,8 @@ fn endpoint(seed: u8, relay: String) -> Arc<P2pEndpoint> {
             mdns: None,
             limits: None,
             timeouts: None,
+            pq_kex_policy: None,
+            pq_auth_policy: None,
         },
     )
     .expect("construct relay endpoint")

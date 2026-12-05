@@ -447,7 +447,24 @@ export function circuitAddress(relay_address, peer_id) {
 }
 
 /**
- * Generates a 32-byte Ed25519 secret key from `crypto.getRandomValues`.
+ * Generates a hybrid (ML-DSA-65 + Ed25519) secret key from
+ * `crypto.getRandomValues`, encoded as a canonical libp2p `PrivateKey`
+ * protobuf (70 bytes). Its peer id is understood only by minip2p peers.
+ * @returns {Uint8Array}
+ */
+export function generateHybridSecretKey() {
+    const ret = wasm.generateHybridSecretKey();
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v1;
+}
+
+/**
+ * Generates an Ed25519 secret key from `crypto.getRandomValues`, encoded
+ * as a canonical libp2p `PrivateKey` protobuf (68 bytes).
  * @returns {Uint8Array}
  */
 export function generateSecretKey() {
@@ -461,7 +478,8 @@ export function generateSecretKey() {
 }
 
 /**
- * Derives a peer ID from raw Ed25519 secret key material.
+ * Derives a peer ID from a secret key: a canonical libp2p `PrivateKey`
+ * protobuf.
  * @param {Uint8Array} secret_key
  * @returns {string}
  */
@@ -540,6 +558,10 @@ function __wbg_get_imports() {
         __wbg___wbindgen_is_object_edb6b15aa3afe12e: function(arg0) {
             const val = arg0;
             const ret = typeof(val) === 'object' && val !== null;
+            return ret;
+        },
+        __wbg___wbindgen_is_string_c4f7cb494a2a21f1: function(arg0) {
+            const ret = typeof(arg0) === 'string';
             return ret;
         },
         __wbg___wbindgen_is_undefined_8c687d0b90d5b524: function(arg0) {

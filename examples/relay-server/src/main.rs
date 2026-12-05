@@ -14,7 +14,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use minip2p::{
-    Ed25519Keypair, Endpoint, EndpointEvent, EndpointWaitOutcome, Multiaddr, PeerAddr, PeerId,
+    Endpoint, EndpointEvent, EndpointWaitOutcome, Keypair, Multiaddr, PeerAddr, PeerId,
     RelayMeshConfig, RelayServerEvent,
 };
 use minip2p_example_common::load_keypair;
@@ -60,11 +60,15 @@ fn main() {
 
 fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     let options = cli::parse(args)?;
-    let identity = load_keypair(options.key_path.as_deref(), "relay")?;
+    let identity = load_keypair(
+        options.key_path.as_deref(),
+        "relay",
+        options.hybrid_identity,
+    )?;
     let backbone = options
         .mesh
         .as_ref()
-        .map(|mesh| load_keypair(Some(&mesh.key_path), "mesh"))
+        .map(|mesh| load_keypair(Some(&mesh.key_path), "mesh", options.hybrid_identity))
         .transpose()?;
     let mut watched = options
         .webtransport_certificate
@@ -203,8 +207,8 @@ fn reload_certificate(
 
 fn bind_endpoint(
     options: &cli::Options,
-    identity: Ed25519Keypair,
-    backbone: Option<Ed25519Keypair>,
+    identity: Keypair,
+    backbone: Option<Keypair>,
     certificate: Option<&certificate::Certificate>,
 ) -> Result<Endpoint, Box<dyn Error>> {
     let automatic = [
@@ -247,13 +251,15 @@ fn bind_endpoint(
 
 fn try_bind(
     options: &cli::Options,
-    identity: Ed25519Keypair,
-    backbone: Option<Ed25519Keypair>,
+    identity: Keypair,
+    backbone: Option<Keypair>,
     certificate: Option<&certificate::Certificate>,
     mode: AutomaticBind,
 ) -> Result<Endpoint, Box<dyn Error>> {
     let mut builder = Endpoint::builder()
         .identity(identity)
+        .pq_kex_policy(options.pq_kex_policy)
+        .pq_auth_policy(options.pq_auth_policy)
         .relay_server_config(options.config.clone());
     if let (Some(certificate), Some(paths)) = (certificate, &options.webtransport_certificate) {
         builder = builder
@@ -312,7 +318,7 @@ fn try_bind(
                 .collect()
         };
         builder = builder.relay_mesh(RelayMeshConfig {
-            identity: identity.into(),
+            identity,
             listen: listen
                 .iter()
                 .map(|address| address.parse())
@@ -462,7 +468,7 @@ mod tests {
     #[test]
     fn webtransport_announces_are_recognised_with_or_without_a_peer_id() {
         let address = "/dns/relay.example/udp/19876/quic-v1/webtransport";
-        let peer = Ed25519Keypair::generate().peer_id();
+        let peer = Keypair::generate_ed25519().peer_id();
         for announce in [address.to_owned(), format!("{address}/p2p/{peer}")] {
             assert!(
                 is_webtransport_announce(&announce.parse().unwrap()),

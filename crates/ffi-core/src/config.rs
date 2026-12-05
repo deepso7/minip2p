@@ -213,6 +213,65 @@ pub enum CongestionController {
     Bbr,
 }
 
+/// Post-quantum key-exchange policy; mirrors `minip2p::PqKexPolicy`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
+pub enum PqKexPolicy {
+    /// Offers hybrid `X25519MLKEM768` (QUIC) and `XXhfs` (TCP, circuits)
+    /// first and falls back to classical peers; the default, interoperable
+    /// with every libp2p implementation.
+    #[default]
+    Prefer,
+    /// Refuses every classical key exchange.
+    Require,
+    /// Classical key exchange only, for interop testing and diagnostics.
+    Classical,
+}
+
+impl From<PqKexPolicy> for minip2p::PqKexPolicy {
+    fn from(policy: PqKexPolicy) -> Self {
+        match policy {
+            PqKexPolicy::Prefer => Self::Prefer,
+            PqKexPolicy::Require => Self::Require,
+            PqKexPolicy::Classical => Self::Classical,
+        }
+    }
+}
+
+/// Post-quantum peer-authentication policy; mirrors
+/// `minip2p::PqAuthPolicy`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
+pub enum PqAuthPolicy {
+    /// Accepts classical and post-quantum peers alike; the default.
+    #[default]
+    Prefer,
+    /// Every peer must prove a post-quantum identity before it connects,
+    /// and Gossipsub accepts only post-quantum authors. Needs
+    /// [`PqKexPolicy::Require`] and a hybrid secret key
+    /// (`generate_hybrid_secret_key`).
+    Require,
+}
+
+impl From<PqAuthPolicy> for minip2p::PqAuthPolicy {
+    fn from(policy: PqAuthPolicy) -> Self {
+        match policy {
+            PqAuthPolicy::Prefer => Self::Prefer,
+            PqAuthPolicy::Require => Self::Require,
+        }
+    }
+}
+
 /// A timeout that may be disabled.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -293,6 +352,15 @@ pub struct EndpointConfig {
     pub limits: Option<LimitsOptions>,
     /// Protocol deadline overrides, or every native default when absent.
     pub timeouts: Option<TimeoutsOptions>,
+    /// Post-quantum key-exchange policy for every transport, or
+    /// [`PqKexPolicy::Prefer`] when absent.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub pq_kex_policy: Option<PqKexPolicy>,
+    /// Post-quantum peer-authentication policy, or [`PqAuthPolicy::Prefer`]
+    /// when absent. [`PqAuthPolicy::Require`] needs a hybrid secret key and
+    /// [`PqKexPolicy::Require`], and refuses `allow_unsigned`.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub pq_auth_policy: Option<PqAuthPolicy>,
 }
 
 /// One peer in the shared discovery address book.
@@ -354,6 +422,8 @@ impl fmt::Debug for EndpointConfig {
             .field("mdns", &self.mdns)
             .field("limits", &self.limits)
             .field("timeouts", &self.timeouts)
+            .field("pq_kex_policy", &self.pq_kex_policy)
+            .field("pq_auth_policy", &self.pq_auth_policy)
             .finish()
     }
 }

@@ -17,6 +17,7 @@ workspace = true
 # feature adds the std endpoint and the capabilities it binds.
 minip2p = { package = "minip2p-rs", path = "../minip2p", default-features = false }
 minip2p-pubsub = { path = "../pubsub", default-features = false, optional = true }
+zeroize = { workspace = true, features = ["alloc"] }
 serde = { workspace = true, features = ["std", "derive"], optional = true }
 thiserror = { workspace = true, features = ["std"] }
 # Must remain paired with crates/ffi, ubrn and @ubjs/core 0.31.0-5.
