@@ -287,6 +287,7 @@ mod pq {
         up: Traffic,
         down: Traffic,
         dialer_events: Vec<TransportEvent>,
+        listener_events: Vec<TransportEvent>,
     }
 
     fn limits(validation: bool, controller: CongestionController) -> QuicLimits {
@@ -336,22 +337,21 @@ mod pq {
         let start = Instant::now();
         let id = dialer.dial(&via).expect("dial");
         let mut dialer_events = Vec::new();
-        let mut listener_connected = false;
+        let mut listener_events = Vec::new();
         loop {
             assert!(
                 start.elapsed() < Duration::from_secs(20),
-                "timed out: {dialer_events:?} up {:?} down {:?}",
+                "timed out: {dialer_events:?} {listener_events:?} up {:?} down {:?}",
                 relay.up.traffic,
                 relay.down.traffic
             );
             dialer_events.extend(dialer.poll(now()).expect("dialer poll"));
             relay.pump();
-            listener_connected |= listener
-                .poll(now())
-                .expect("listener poll")
+            listener_events.extend(listener.poll(now()).expect("listener poll"));
+            relay.pump();
+            let listener_connected = listener_events
                 .iter()
                 .any(|event| matches!(event, TransportEvent::Connected { .. }));
-            relay.pump();
             let connected = dialer_events.iter().any(|event| {
                 matches!(event, TransportEvent::Connected { id: c, endpoint }
                     if *c == id && endpoint.peer_id() == Some(&listener.local_peer_id()))
@@ -365,6 +365,7 @@ mod pq {
                     up: relay.up.traffic,
                     down: relay.down.traffic,
                     dialer_events,
+                    listener_events,
                 };
             }
             std::thread::sleep(Duration::from_micros(200));
@@ -438,9 +439,9 @@ mod pq {
                 PqAuthPolicy::Prefer,
             )
         };
-        for (dialer, listener) in [
-            (ed25519_require_kex(), strict(hybrid())),
-            (strict(hybrid()), ed25519_require_kex()),
+        for (dialer_is_strict, dialer, listener) in [
+            (false, ed25519_require_kex(), strict(hybrid())),
+            (true, strict(hybrid()), ed25519_require_kex()),
         ] {
             let outcome = dial(
                 dialer,
@@ -449,6 +450,22 @@ mod pq {
                 Flight::Forward,
             );
             assert!(!outcome.connected, "{outcome:?}");
+            assert!(
+                !outcome
+                    .listener_events
+                    .iter()
+                    .any(|event| matches!(event, TransportEvent::Connected { .. })),
+                "listener must not emit Connected: {outcome:?}"
+            );
+            if dialer_is_strict {
+                assert!(
+                    !outcome
+                        .dialer_events
+                        .iter()
+                        .any(|event| matches!(event, TransportEvent::Connected { .. })),
+                    "strict dialer must not emit Connected: {outcome:?}"
+                );
+            }
             assert!(
                 outcome
                     .dialer_events

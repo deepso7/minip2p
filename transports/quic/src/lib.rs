@@ -351,9 +351,9 @@ fn transport_config(limits: &QuicLimits) -> Result<TransportConfig, QuicBindErro
     Ok(config)
 }
 
-/// `controller`'s factory, starting at `initial_window` bytes when given and
-/// at quinn's default (12,000 bytes, RFC 9002's ten 1,200-byte datagrams)
-/// otherwise.
+/// `controller`'s factory, applying `initial_window` (when given) to
+/// controllers whose quinn default is 12,000 bytes (CUBIC and NewReno) while
+/// preserving BBR's larger 240,000-byte default.
 fn congestion_factory(
     controller: CongestionController,
     initial_window: Option<u64>,
@@ -373,13 +373,7 @@ fn congestion_factory(
             }
             Arc::new(config)
         }
-        CongestionController::Bbr => {
-            let mut config = congestion::BbrConfig::default();
-            if let Some(window) = initial_window {
-                config.initial_window(window);
-            }
-            Arc::new(config)
-        }
+        CongestionController::Bbr => Arc::new(congestion::BbrConfig::default()),
     }
 }
 

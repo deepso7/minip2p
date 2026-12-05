@@ -301,9 +301,12 @@ pub struct QuicNodeConfig {
     ///   listen address; [`QuicTransport::bind`](crate::QuicTransport::bind)
     ///   refuses anything else before binding a socket.
     ///
-    /// A hybrid node's live CertificateVerify is a single, pure ML-DSA-65
-    /// signature by a throwaway certificate key; its identity binding (the
-    /// libp2p extension's host signature) is the RFC 10073 composite.
+    /// When a handshake selects the ML-DSA-65 certificate, the live
+    /// CertificateVerify is a single, pure ML-DSA-65 signature by that
+    /// throwaway certificate key (when [`Prefer`](PqAuthPolicy::Prefer) falls
+    /// back to the P-256 certificate, CertificateVerify uses ECDSA); in both
+    /// cases the libp2p extension's identity binding is the RFC 10073
+    /// composite host signature.
     pub pq_auth: PqAuthPolicy,
     /// Host keypair for libp2p TLS identity.
     pub(crate) keypair: Keypair,
