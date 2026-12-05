@@ -163,16 +163,17 @@ class SansIoTest(FixtureTest):
         self.write(
             "core/src/proto.rs",
             "use std::time::{Duration, Instant};\n"
-            "use std::{fs, io, time::{Duration as D, SystemTime}};\n"
+            "use std::{fs, io, mem, time};\n"
             "#[cfg(any(test, feature = \"std\"))]\n"
             "fn ok() { std::thread::yield_now(); }\n"
+            "fn t() { let _ = time::Instant::now(); }\n"
             "fn r() { getrandom::fill(); }\n",
         )
         errors = inv.check_sans_io(self.root, self.pkgs)
         self.assertEqual(len(errors), 4, errors)
         self.assertTrue(errors[0].startswith("sans-io: core/src/proto.rs:1:"))
         self.assertIn("std::{fs}", errors[1])
-        self.assertIn("SystemTime", errors[2])
+        self.assertIn("time::Instant", errors[2])
         self.assertIn("getrandom::", errors[3])
 
 
@@ -215,7 +216,7 @@ class AsyncAndUnsafeTest(FixtureTest):
         self.write(
             "crates/a/src/lib.rs",
             "async fn f() { g().await; let h = async move {}; let c = async || {}; let d = async |x| {}; }\n"
-            "fn async_ok() {}\n",
+            "fn async_ok(r#async: u32) -> u32 { r#async | 1 }\n",
         )
         errors = inv.check_async(self.root, self.files)
         self.assertEqual(len(errors), 5, errors)
@@ -315,7 +316,15 @@ class SyncTest(FixtureTest):
         manifest.write_text(manifest.read_text() + '"unmatrixed" = []\n')
         self.write(
             "scripts/check-targets.sh",
-            "nostd() {\n  for features in smoltcp autonat relay relay-server mdns,discovery; do\n  done\n}\n",
+            "nostd() {\n"
+            "  # run cargo check --features pubsub -p minip2p-rs\n"
+            "  for features in smoltcp autonat relay relay-server mdns,discovery; do\n"
+            "    run cargo check --features \"$features\" -p minip2p-rs\n"
+            "  done\n"
+            "  for features in webrtc; do\n"
+            "    run cargo check -p minip2p-rs\n"
+            "  done\n"
+            "}\n",
         )
         errors = inv.check_features(self.root)
         self.assertIn("features: `unmatrixed` has no row in scripts/run-feature-matrix.sh", errors)
@@ -386,7 +395,10 @@ class EventsTest(FixtureTest):
 
     def test_none_arm_must_be_listed_in_dropped_events(self) -> None:
         events = self.root / inv.FFI_EVENTS_FILE
-        text = events.read_text().replace("EndpointEvent::Error(e) => Some(todo!()),", "EndpointEvent::Error(_) => None,")
+        text = events.read_text().replace(
+            "EndpointEvent::Error(e) => Some(todo!()),",
+            "EndpointEvent::Error(error) => { drop(error); return None; }",
+        )
         events.write_text(text)
         errors = inv.check_events(self.root)
         self.assertEqual(len(errors), 1, errors)
@@ -395,11 +407,11 @@ class EventsTest(FixtureTest):
     def test_tag_drift_and_value_mismatch_fail(self) -> None:
         self.write(
             inv.TS_TYPES_FILE,
-            'export const P2pEvent_Tags = {\n  PeerReady: "PeerRedy",\n  Extra: "Extra",\n};\n',
+            'export const P2pEvent_Tags = {\n  PeerReady: "PeerReady" + "Typo",\n  Extra: "Extra",\n};\n',
         )
         errors = inv.check_events(self.root)
         self.assertEqual(len(errors), 3, errors)
-        self.assertTrue(any("has value 'PeerRedy', expected 'PeerReady'" in e for e in errors))
+        self.assertTrue(any("has value None, expected 'PeerReady'" in e for e in errors))
 
 
 class FuzzTest(FixtureTest):
@@ -466,9 +478,11 @@ class FuzzTest(FixtureTest):
             """
             use minip2p_relay::decode_frame;
             fuzz_target!(|data: &[u8]| {
+                #[cfg(test)]
+                gated(data);
                 let _ = data;
             });
-            fn unused(data: &[u8]) {
+            fn gated(data: &[u8]) {
                 let _ = HopMessage::decode(data);
             }
             """,

@@ -89,7 +89,7 @@ SANS_IO_GROUPED_ITEM = re.compile(
 
 RUST_ROOTS = ("crates/", "transports/", "examples/", "fuzz/")
 
-ASYNC_PATTERN = re.compile(r"\basync\s+(?:fn|move|\{|\|)|\.await\b")
+ASYNC_PATTERN = re.compile(r"(?<!r#)\basync\s+(?:fn|move|\{|\|)|\.await\b")
 
 UNSAFE_FILE = "transports/quic/src/socket.rs"
 UNSAFE_LINT_EXCEPTIONS = frozenset({"minip2p-quic", "minip2p-nodejs"})
@@ -399,9 +399,14 @@ def check_layers(packages: list[Package]) -> list[str]:
     return errors
 
 
+SANS_IO_TIME_MOD = re.compile(r"\bstd::time(?:\s+as\s+(\w+))?\s*;")
+SANS_IO_GROUPED_TIME_MOD = re.compile(r"(?:^|,)\s*time(?:\s+as\s+(\w+))?\s*(?=,|$)")
+
+
 def find_sans_io_violations(bare: str) -> list[tuple[int, str]]:
     """Return `(offset, snippet)` for forbidden I/O, time, or entropy uses in `bare`."""
     hits: list[tuple[int, str]] = [(m.start(), m.group(0)) for m in SANS_IO_FORBIDDEN.finditer(bare)]
+    time_aliases: set[str] = {m.group(1) or "time" for m in SANS_IO_TIME_MOD.finditer(bare)}
     for group in SANS_IO_GROUPED_STD.finditer(bare):
         close = matching_delim(bare, group.end() - 1, "{", "}")
         if close == -1:
@@ -409,6 +414,11 @@ def find_sans_io_violations(bare: str) -> list[tuple[int, str]]:
         inner = bare[group.end() : close]
         for match in SANS_IO_GROUPED_ITEM.finditer(inner):
             hits.append((group.end() + match.start(), f"std::{{{match.group(0)}}}"))
+        for match in SANS_IO_GROUPED_TIME_MOD.finditer(inner):
+            time_aliases.add(match.group(1) or "time")
+    for alias in sorted(time_aliases):
+        for match in re.finditer(rf"(?<!::)\b{re.escape(alias)}::(?:Instant|SystemTime)\b", bare):
+            hits.append((match.start(), match.group(0)))
     hits.sort(key=lambda item: item[0])
     return hits
 
@@ -532,13 +542,17 @@ def matrix_features(text: str, package: str) -> set[str]:
 
 def nostd_endpoint_features(nostd_body: str, feature_table: dict[str, list[str]]) -> set[str]:
     """Features of `minip2p-rs` enabled (directly or transitively) in `nostd()`."""
+    uncommented = "\n".join(re.sub(r"#.*$", "", line) for line in nostd_body.splitlines())
     direct: set[str] = set()
-    loop = re.search(r"for features in (.*?); do", nostd_body)
-    if loop:
-        for combo in loop.group(1).split():
-            direct.update(f for f in combo.split(",") if f)
-    for line in nostd_body.splitlines():
-        if f"-p {ENDPOINT_PACKAGE}" in line:
+    for loop in re.finditer(r"\bfor\s+(\w+)\s+in\s+(.*?);\s*do\b(.*?)\bdone\b", uncommented, re.DOTALL):
+        var, combos, body = loop.groups()
+        uses_var = re.search(rf"--features\s+\"?\$\{{?{re.escape(var)}\}}?\"?", body)
+        targets_endpoint = re.search(rf"\bcargo\s+check\b.*-p\s+{re.escape(ENDPOINT_PACKAGE)}\b", body, re.DOTALL)
+        if uses_var and targets_endpoint:
+            for combo in combos.split():
+                direct.update(f for f in combo.split(",") if f)
+    for line in uncommented.splitlines():
+        if re.search(rf"\bcargo\s+check\b.*-p\s+{re.escape(ENDPOINT_PACKAGE)}\b", line):
             for match in re.finditer(r"--features\s+([^\s\"']+)", line):
                 direct.update(f for f in match.group(1).split(",") if f and not f.startswith("$"))
     covered = set(direct)
@@ -612,9 +626,12 @@ def ts_object_entries(text: str, name: str) -> dict[str, str | None]:
         stripped = line.strip()
         if not stripped or stripped.startswith("//"):
             continue
-        item = re.match(r'^(\w+)\s*:\s*(?:"([^"]*)"|\'([^\']*)\')?,?', stripped)
-        if item:
-            entries[item.group(1)] = item.group(2) if item.group(2) is not None else item.group(3)
+        key_match = re.match(r"^(\w+)\s*:\s*(.*)$", stripped)
+        if not key_match:
+            continue
+        key, rest = key_match.groups()
+        val_match = re.match(r'^(?:"([^"]*)"|\'([^\']*)\')\s*,?\s*(?://.*)?$', rest)
+        entries[key] = (val_match.group(1) if val_match.group(1) is not None else val_match.group(2)) if val_match else None
     return entries
 
 
@@ -706,7 +723,12 @@ def is_none_arm(expr: str) -> bool:
             compact = compact[:-1].strip()
         else:
             break
-    return compact in {"None", "return None"}
+    if compact in {"None", "return None"}:
+        return True
+    if re.search(r"\b(?:Some|P2pEvent::|convert_\w+)\b", compact):
+        return False
+    tail = compact.rsplit(";", 1)[-1].strip()
+    return tail in {"None", "return None"}
 
 
 def converted_endpoint_variants(live: str) -> set[str]:
@@ -851,7 +873,7 @@ def check_fuzz(root: Path, packages: list[Package]) -> list[str]:
         crate = pkg.name.replace("-", "_")
         for file in ungated_sources(root / pkg.dir / "src", GATE_TEST):
             decoders.update(wire_decoders(remove_gated_items(file.read_text(encoding="utf-8"), GATE_TEST), crate))
-    fuzz_code = reachable_fuzz_code(strip_rust((root / FUZZ_WIRE_TARGET).read_text(encoding="utf-8")))
+    fuzz_code = reachable_fuzz_code(remove_gated_items((root / FUZZ_WIRE_TARGET).read_text(encoding="utf-8"), GATE_TEST))
     errors = []
     for key in sorted(decoders):
         if key not in FUZZED_VIA_PARENT and not is_fuzzed(key, fuzz_code):
