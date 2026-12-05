@@ -4,8 +4,8 @@
 //!
 //! ```text
 //! ordered byte stream
-//!   -> multistream-select  (/noise)
-//!   -> Noise XX            (authenticates the remote peer)
+//!   -> multistream-select  (/minip2p/noise-mlkem768-hfs/1.0.0 or /noise)
+//!   -> Noise XXhfs or XX   (authenticates the remote peer)
 //!   -> multistream-select  (/yamux/1.0.0, encrypted)
 //!   -> Yamux               (libp2p substreams)
 //! ```
@@ -22,6 +22,11 @@
 //!
 //! The Noise XX and Yamux state machines it drives are public as the
 //! [`noise`] and [`yamux`] modules.
+//!
+//! Which Noise handshake runs follows [`SessionConfig::pq_kex`]: with the
+//! `pq` feature the hybrid post-quantum `XXhfs` (see [`noise`]) is offered
+//! first and `/noise` as the fallback, by default. [`SecureMuxSession::new`]
+//! refuses a policy it cannot enforce before anything is written.
 //!
 //! Relay circuits and TCP connections differ only in what the byte stream is,
 //! so both drive this same component rather than duplicating the state
@@ -43,8 +48,10 @@ pub mod noise;
 mod session;
 pub mod yamux;
 
+pub use minip2p_core::{PqAuthPolicy, PqKexPolicy};
 pub use session::{
     KEEPALIVE_ACK_TIMEOUT_MS, KEEPALIVE_HANDOFF_TIMEOUT_MS, KEEPALIVE_INTERVAL_MS, MAX_INPUT_BATCH,
-    NOISE_WIRE_FRAME, SecureMuxSession, SessionConfig, SessionError, SessionOutput, SessionRole,
-    YamuxConfig, YamuxError,
+    NOISE_WIRE_FRAME, SecureMuxSession, SessionConfig, SessionConfigError, SessionError,
+    SessionOutput, SessionRole, YamuxConfig, YamuxError,
 };
+pub use zeroize::Zeroizing;

@@ -27,6 +27,9 @@ std = [
 # The embedded provider. `medium-ip` is the minimum a link can speak; a host on
 # Ethernet adds `smoltcp/medium-ethernet` from its own manifest.
 smoltcp = ["dep:minip2p-smoltcp"]
+# Hybrid post-quantum Noise `XXhfs` (`TcpConfig::pq_kex`) and post-quantum
+# peer authentication (`TcpConfig::pq_auth`). Not in `default`.
+pq = ["minip2p-identity/pq", "minip2p-secure-mux/pq"]
 
 [dependencies]
 minip2p-core = { path = "../../crates/core", version = "0.15.0", default-features = false }

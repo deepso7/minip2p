@@ -1417,9 +1417,11 @@ dependencies = [
  "minip2p-identity",
  "minip2p-multistream-select",
  "minip2p-transport",
+ "ml-kem",
  "sha2",
  "thiserror",
  "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]

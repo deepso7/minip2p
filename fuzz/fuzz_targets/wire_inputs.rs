@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::LazyLock;
 
 use libfuzzer_sys::fuzz_target;
-use minip2p_circuit::{BridgeAdoption, CircuitRole, CircuitTransport};
+use minip2p_circuit::{BridgeAdoption, CircuitLimits, CircuitRole, CircuitTransport};
 use minip2p_core::platform::{EntropyError, EntropySource, Now};
 use minip2p_core::{Bytes, Multiaddr, Multihash, PeerAddr, PeerId, Protocol, TransportKind};
 use minip2p_discovery::{
@@ -31,10 +31,12 @@ use minip2p_relay::{
 use minip2p_relay_server::mesh;
 use minip2p_secure_mux::noise::{
     NoiseConfig, NoiseExtensions, NoiseHandshakePayload, NoiseOutput, NoiseRole, NoiseSession,
+    NoiseVariant, encode_frame,
 };
 use minip2p_secure_mux::yamux::{FrameDecoder as YamuxFrameDecoder, YamuxRole, YamuxSession};
 use minip2p_secure_mux::{
-    SecureMuxSession, SessionConfig, SessionOutput, SessionRole, YamuxConfig,
+    PqAuthPolicy, PqKexPolicy, SecureMuxSession, SessionConfig, SessionOutput, SessionRole,
+    YamuxConfig, Zeroizing,
 };
 use minip2p_swarm::SwarmEvent;
 use minip2p_transport::{
@@ -344,6 +346,10 @@ fn fuzz_pubsub(data: &[u8]) {
 fn fuzz_multistream(data: &[u8]) {
     let machines = [
         MultistreamSelect::dialer("/ipfs/ping/1.0.0"),
+        MultistreamSelect::dialer_with_fallback(
+            "/minip2p/noise-mlkem768-hfs/1.0.0",
+            ["/noise".to_string(), "/ipfs/ping/1.0.0".to_string()],
+        ),
         MultistreamSelect::listener(["/ipfs/ping/1.0.0".to_string()]),
     ];
     for mut machine in machines {
@@ -546,16 +552,30 @@ fn fuzz_multiaddr(data: &[u8]) {
 fn fuzz_secure_mux(data: &[u8]) {
     let chunk_len = usize::from(data.first().copied().unwrap_or(1)).max(1);
 
-    for role in [SessionRole::Initiator, SessionRole::Responder] {
+    let policies = [
+        PqKexPolicy::Prefer,
+        PqKexPolicy::Require,
+        PqKexPolicy::Classical,
+    ];
+    let roles = [SessionRole::Initiator, SessionRole::Responder];
+    for (role, pq_kex) in roles
+        .into_iter()
+        .flat_map(|role| policies.into_iter().map(move |policy| (role, policy)))
+    {
         let identity = minip2p_identity::Ed25519Keypair::from_secret_key_bytes([7; 32]);
-        let mut session = SecureMuxSession::new(SessionConfig {
+        let Ok(mut session) = SecureMuxSession::new(SessionConfig {
             role,
             identity: identity.into(),
             static_secret: [11; 32],
             ephemeral_secret: [13; 32],
+            kem_seed: Zeroizing::new([17; 64]),
+            pq_kex,
+            pq_auth: PqAuthPolicy::Prefer,
             expected_peer: None,
             yamux: YamuxConfig::default(),
-        });
+        }) else {
+            continue;
+        };
         if session.start().is_err() {
             continue;
         }
@@ -584,13 +604,33 @@ fn fuzz_secure_mux(data: &[u8]) {
 /// Drives attacker-controlled bridge bytes through circuit negotiation.
 fn fuzz_circuit(data: &[u8]) {
     const NOISE_SELECTION: &[u8] = b"\x13/multistream/1.0.0\n\x07/noise\n";
+    const NOISE_PQ_SELECTION: &[u8] =
+        b"\x13/multistream/1.0.0\n\x22/minip2p/noise-mlkem768-hfs/1.0.0\n";
     let relay = fuzz_peer_id();
     let remote = PeerId::from_public_key_protobuf(b"minip2p-fuzz-circuit-remote");
     let chunk_len = data.first().map_or(1, |byte| usize::from(byte % 16) + 1);
-    for role in [CircuitRole::Initiator, CircuitRole::Responder] {
+    let roles = [CircuitRole::Initiator, CircuitRole::Responder];
+    for (role, pq_kex, selection) in roles.into_iter().flat_map(|role| {
+        [
+            (PqKexPolicy::Classical, NOISE_SELECTION),
+            (PqKexPolicy::Prefer, NOISE_PQ_SELECTION),
+        ]
+        .into_iter()
+        .map(move |(pq_kex, selection)| (role, pq_kex, selection))
+    }) {
         let identity = minip2p_identity::Ed25519Keypair::from_secret_key_bytes([5; 32]);
-        let mut transport =
-            CircuitTransport::new(FuzzTransport::new(relay), identity, FixedEntropy);
+        let limits = CircuitLimits {
+            pq_kex,
+            ..CircuitLimits::default()
+        };
+        let Ok(mut transport) = CircuitTransport::with_limits(
+            FuzzTransport::new(relay),
+            identity,
+            FixedEntropy,
+            limits,
+        ) else {
+            continue;
+        };
         let _ = transport.poll(Now::from_millis(0));
         let _ = transport.adopt_bridge(BridgeAdoption {
             inner_conn: ConnectionId::new(1),
@@ -598,11 +638,11 @@ fn fuzz_circuit(data: &[u8]) {
             relay,
             remote_peer: remote,
             role,
-            pending_data: Bytes::copy_from_slice(&NOISE_SELECTION[..1]),
+            pending_data: Bytes::copy_from_slice(&selection[..1]),
             unsent_prefix: Bytes::new(),
             remote_write_closed: false,
         });
-        for chunk in NOISE_SELECTION[1..].chunks(chunk_len) {
+        for chunk in selection[1..].chunks(chunk_len) {
             transport.inject_bridge_data(
                 ConnectionId::new(1),
                 StreamId::new(1),
@@ -813,25 +853,61 @@ fn fuzz_peer_id() -> PeerId {
     PeerId::from_public_key_protobuf(b"minip2p-fuzz-peer")
 }
 
-/// Exercises framing, both XX roles, payload and extensions protobuf
-/// decoding, and handshake parsing with arbitrary wire bytes.
+/// Exercises framing, both roles of XX and `XXhfs`, payload and extensions
+/// protobuf decoding, and handshake parsing with arbitrary wire bytes: raw
+/// (through the frame decoder) and framed as one message, so `XXhfs`
+/// messages 1 and 2 (encapsulation-key and ciphertext parsing) and message 3
+/// (after a valid message 1) are reached directly.
 fn fuzz_noise(data: &[u8]) {
     let _ = NoiseHandshakePayload::decode(data);
     let _ = NoiseExtensions::decode(data);
-    for role in [NoiseRole::Initiator, NoiseRole::Responder] {
-        let identity = minip2p_identity::Ed25519Keypair::from_secret_key_bytes([1; 32]);
-        let mut session = NoiseSession::new(NoiseConfig {
-            role,
-            identity: identity.into(),
-            static_secret: [2; 32],
-            ephemeral_secret: [3; 32],
-            expected_peer: None,
-            local_extensions: None,
-        });
-        let _ = session.start();
-        let _ = session.on_data(data.to_vec());
-        while session.poll_output().is_some() {}
+    let framed = encode_frame(data).ok();
+    for variant in [NoiseVariant::Xx, NoiseVariant::XxHfsMlKem768] {
+        for role in [NoiseRole::Initiator, NoiseRole::Responder] {
+            for input in core::iter::once(data.to_vec()).chain(framed.clone()) {
+                let mut session = noise_session(role, variant, 1);
+                let _ = session.start();
+                let _ = session.on_data(input);
+                while session.poll_output().is_some() {}
+            }
+        }
+        let Some(framed) = framed.clone() else {
+            continue;
+        };
+        let mut initiator = noise_session(NoiseRole::Initiator, variant, 4);
+        let mut responder = noise_session(NoiseRole::Responder, variant, 1);
+        let (Ok(()), Ok(())) = (initiator.start(), responder.start()) else {
+            continue;
+        };
+        let mut message1 = Vec::new();
+        while let Some(output) = initiator.poll_output() {
+            if let NoiseOutput::Outbound(bytes) = output {
+                message1.extend_from_slice(&bytes);
+            }
+        }
+        if responder.on_data(message1).is_ok() {
+            while responder.poll_output().is_some() {}
+            let _ = responder.on_data(framed);
+            while responder.poll_output().is_some() {}
+        }
     }
+}
+
+/// A Noise session whose secrets all derive from `seed`.
+fn noise_session(role: NoiseRole, variant: NoiseVariant, seed: u8) -> NoiseSession {
+    let identity = minip2p_identity::Ed25519Keypair::from_secret_key_bytes([seed; 32]);
+    NoiseSession::new(NoiseConfig {
+        role,
+        identity: identity.into(),
+        static_secret: [seed.wrapping_add(1); 32],
+        ephemeral_secret: [seed.wrapping_add(2); 32],
+        expected_peer: None,
+        local_extensions: None,
+        variant,
+        kem_seed: Zeroizing::new([seed.wrapping_add(3); 64]),
+        pq_auth: PqAuthPolicy::Prefer,
+    })
+    .expect("valid fuzz Noise config")
 }
 
 /// Exercises the bounded frame decoder, both when it adopts a pushed buffer
@@ -1254,13 +1330,17 @@ fn fuzz_webtransport_client(data: &[u8]) {
                             static_secret: [21; 32],
                             ephemeral_secret: [22; 32],
                             expected_peer: None,
+                            variant: NoiseVariant::Xx,
+                            kem_seed: Zeroizing::new([0; 64]),
+                            pq_auth: PqAuthPolicy::Prefer,
                             local_extensions: offered.take().map(|webtransport_certhashes| {
                                 NoiseExtensions {
                                     webtransport_certhashes,
                                     stream_muxers: Vec::new(),
                                 }
                             }),
-                        });
+                        })
+                        .expect("valid classical Noise config");
                         responder_ok = server.start().is_ok();
                         server
                     });

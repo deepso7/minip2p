@@ -37,6 +37,34 @@ use crate::writes::WriteQueue;
 #[cfg(feature = "autonat")]
 use minip2p_core::PeerAddr;
 
+/// Checks a user-supplied transport's post-quantum policy
+/// ([`minip2p_core::validate_pq_policy`]) against the endpoint's identity and
+/// this crate's `pq` feature, before any socket is bound. `fields` names the
+/// key-exchange and authentication fields an error reports, such as
+/// `["TcpConfig::pq_kex", "TcpConfig::pq_auth"]`.
+#[cfg(any(
+    all(feature = "std", any(feature = "tcp", feature = "relay")),
+    feature = "smoltcp"
+))]
+pub(crate) fn preflight_pq_policy(
+    [kex_field, auth_field]: [&'static str; 2],
+    pq_kex: minip2p_core::PqKexPolicy,
+    pq_auth: minip2p_core::PqAuthPolicy,
+    local_is_pq: bool,
+) -> Result<(), minip2p_transport::InvalidLimit> {
+    minip2p_core::validate_pq_policy(pq_kex, pq_auth, local_is_pq, cfg!(feature = "pq")).map_err(
+        |error| {
+            let mut limit = minip2p_transport::InvalidLimit::from(error);
+            limit.field = if limit.field == "pq_auth" {
+                auth_field
+            } else {
+                kex_field
+            };
+            limit
+        },
+    )
+}
+
 /// The Identify `agentVersion` an endpoint advertises unless told otherwise.
 pub(crate) const DEFAULT_AGENT_VERSION: &str = concat!("minip2p/", env!("CARGO_PKG_VERSION"));
 

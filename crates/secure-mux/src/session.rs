@@ -4,17 +4,20 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+#[cfg(feature = "pq")]
+use crate::noise::NOISE_PQ_PROTOCOL_ID;
 use crate::noise::{
     FRAME_PREFIX_LEN, NOISE_PROTOCOL_ID, NoiseConfig, NoiseError, NoiseOutput, NoiseRole,
-    NoiseSession, TAG_LEN,
+    NoiseSession, NoiseVariant, TAG_LEN,
 };
 use crate::yamux::{FrameRoom, YAMUX_PROTOCOL_ID, YamuxOutput, YamuxRole, YamuxSession};
-use minip2p_core::Bytes;
 use minip2p_core::platform::{Deadline, Now};
+use minip2p_core::{Bytes, PqAuthPolicy, PqKexPolicy, PqPolicyError, validate_pq_policy};
 use minip2p_identity::{Keypair, PeerId};
 use minip2p_multistream_select::{MultistreamOutput, MultistreamSelect};
 use minip2p_transport::{ConnectionCloseReason, StreamId};
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 pub use crate::yamux::{
     KEEPALIVE_ACK_TIMEOUT_MS, KEEPALIVE_HANDOFF_TIMEOUT_MS, KEEPALIVE_INTERVAL_MS, YamuxConfig,
@@ -34,12 +37,37 @@ pub enum SessionRole {
 pub struct SessionConfig {
     /// Which end of the byte stream this is.
     pub role: SessionRole,
-    /// Local identity, proven to the remote during Noise XX.
+    /// Local identity, proven to the remote during the Noise handshake.
     pub identity: Keypair,
     /// Noise static key material.
     pub static_secret: [u8; 32],
     /// Noise ephemeral key material.
     pub ephemeral_secret: [u8; 32],
+    /// Fresh ML-KEM randomness for a negotiated `XXhfs` handshake (see
+    /// [`NoiseConfig::kem_seed`]). Draw it for every session that may
+    /// negotiate `XXhfs` (`pq_kex != PqKexPolicy::Classical` with the `pq`
+    /// feature), like the X25519 secrets: which handshake runs is only known
+    /// once multistream-select finishes. Classical-only sessions ignore it.
+    /// Wiped on drop.
+    pub kem_seed: Zeroizing<[u8; 64]>,
+    /// Key-exchange policy: which Noise handshakes this session offers and
+    /// accepts.
+    ///
+    /// | Policy | `pq` feature | Proposed or accepted, in order |
+    /// |---|---|---|
+    /// | [`Prefer`](PqKexPolicy::Prefer) | on | `NOISE_PQ_PROTOCOL_ID`, `/noise` |
+    /// | [`Require`](PqKexPolicy::Require) | on | `NOISE_PQ_PROTOCOL_ID` |
+    /// | [`Classical`](PqKexPolicy::Classical), or `Prefer` without `pq` | any | `/noise` |
+    ///
+    /// A `Prefer` dialer whose listener only speaks `/noise` pays one extra
+    /// round trip for the refused proposal; a listener pays none. Once a
+    /// protocol is selected there is no fallback: a failed `XXhfs` handshake
+    /// fails the session rather than retrying `/noise`.
+    pub pq_kex: PqKexPolicy,
+    /// Peer-authentication policy. Under [`PqAuthPolicy::Require`] the remote
+    /// must prove a post-quantum identity in the `XXhfs` handshake before
+    /// [`SessionOutput::Established`].
+    pub pq_auth: PqAuthPolicy,
     /// Peer the remote must prove itself to be.
     ///
     /// `None` accepts whichever identity authenticates, which is right for an
@@ -99,6 +127,16 @@ pub enum SessionOutput {
         /// Substream that closed.
         stream: StreamId,
     },
+}
+
+/// Why a [`SessionConfig`] cannot start a session.
+#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
+#[non_exhaustive]
+pub enum SessionConfigError {
+    /// The `(pq_kex, pq_auth)` pair cannot be enforced with this identity
+    /// and build (see [`minip2p_core::validate_pq_policy`]).
+    #[error(transparent)]
+    PqPolicy(#[from] PqPolicyError),
 }
 
 /// Why a session operation failed.
@@ -163,9 +201,12 @@ impl SessionError {
 }
 
 enum Phase {
+    /// Choosing the Noise handshake. Its session is built once one is
+    /// selected; `noise_config` carries everything but the variant.
     SelectNoise {
         select: MultistreamSelect,
-        noise: NoiseSession,
+        noise_config: NoiseConfig,
+        pq_kex: PqKexPolicy,
     },
     Noise {
         noise: NoiseSession,
@@ -249,11 +290,30 @@ impl WriteQueue {
 }
 
 impl SecureMuxSession {
-    /// Creates a session in its initial state.
+    /// Creates a session in its initial state, or refuses a policy it cannot
+    /// enforce ([`minip2p_core::validate_pq_policy`] against the identity and
+    /// this crate's `pq` feature).
     ///
     /// Nothing is written until [`start`](Self::start) runs.
-    pub fn new(config: SessionConfig) -> Self {
-        let noise = NoiseSession::new(NoiseConfig {
+    pub fn new(config: SessionConfig) -> Result<Self, SessionConfigError> {
+        validate_pq_policy(
+            config.pq_kex,
+            config.pq_auth,
+            config.identity.is_pq(),
+            cfg!(feature = "pq"),
+        )?;
+        let protocols = noise_protocols(config.pq_kex);
+        let select = match config.role {
+            SessionRole::Initiator => {
+                let mut protocols = protocols.into_iter().map(String::from);
+                let first = protocols.next().unwrap_or_default();
+                MultistreamSelect::dialer_with_fallback(first, protocols)
+            }
+            SessionRole::Responder => {
+                MultistreamSelect::listener(protocols.into_iter().map(String::from))
+            }
+        };
+        let noise_config = NoiseConfig {
             role: match config.role {
                 SessionRole::Initiator => NoiseRole::Initiator,
                 SessionRole::Responder => NoiseRole::Responder,
@@ -263,29 +323,40 @@ impl SecureMuxSession {
             ephemeral_secret: config.ephemeral_secret,
             expected_peer: config.expected_peer,
             local_extensions: None,
-        });
-        let select = match config.role {
-            SessionRole::Initiator => MultistreamSelect::dialer(NOISE_PROTOCOL_ID),
-            SessionRole::Responder => MultistreamSelect::listener([NOISE_PROTOCOL_ID.to_string()]),
+            variant: NoiseVariant::Xx,
+            kem_seed: config.kem_seed,
+            pq_auth: config.pq_auth,
         };
 
-        Self {
+        Ok(Self {
             role: config.role,
             yamux_config: config.yamux,
-            phase: Phase::SelectNoise { select, noise },
+            phase: Phase::SelectNoise {
+                select,
+                noise_config,
+                pq_kex: config.pq_kex,
+            },
             outputs: VecDeque::new(),
             writes: WriteQueue::default(),
-        }
+        })
     }
 
     /// Begins the upgrade, queueing the first multistream proposal.
     pub fn start(&mut self) -> Result<(), SessionError> {
         let phase = self.take_phase()?;
         let phase = match phase {
-            Phase::SelectNoise { mut select, noise } => {
+            Phase::SelectNoise {
+                mut select,
+                noise_config,
+                pq_kex,
+            } => {
                 select.start();
                 self.drain_raw_select(&mut select)?;
-                Phase::SelectNoise { select, noise }
+                Phase::SelectNoise {
+                    select,
+                    noise_config,
+                    pq_kex,
+                }
             }
             other => other,
         };
@@ -588,20 +659,19 @@ impl SecureMuxSession {
         match phase {
             Phase::SelectNoise {
                 mut select,
-                mut noise,
+                mut noise_config,
+                pq_kex,
             } => {
                 select.on_data(&data);
-                let mut negotiated = false;
+                let mut negotiated = None;
                 while let Some(output) = select.poll_output() {
                     match output {
                         MultistreamOutput::OutboundData(bytes) => self.write(bytes)?,
-                        MultistreamOutput::Negotiated { protocol }
-                            if protocol == NOISE_PROTOCOL_ID =>
-                        {
-                            negotiated = true;
+                        MultistreamOutput::Negotiated { protocol } => {
+                            negotiated = Some(noise_variant(&protocol, pq_kex)?);
                         }
                         MultistreamOutput::NotAvailable if self.role == SessionRole::Responder => {}
-                        MultistreamOutput::Negotiated { .. } | MultistreamOutput::NotAvailable => {
+                        MultistreamOutput::NotAvailable => {
                             return Err(SessionError::protocol("remote did not negotiate Noise"));
                         }
                         MultistreamOutput::ProtocolError { reason } => {
@@ -611,10 +681,18 @@ impl SecureMuxSession {
                         }
                     }
                 }
-                if !negotiated {
-                    return Ok(Phase::SelectNoise { select, noise });
-                }
+                let Some(variant) = negotiated else {
+                    return Ok(Phase::SelectNoise {
+                        select,
+                        noise_config,
+                        pq_kex,
+                    });
+                };
                 let remaining = select.take_remaining_buffer();
+                noise_config.variant = variant;
+                let mut noise = NoiseSession::new(noise_config).map_err(|error| {
+                    SessionError::protocol(format!("Noise start failed: {error}"))
+                })?;
                 noise.start().map_err(|error| {
                     SessionError::protocol(format!("Noise start failed: {error}"))
                 })?;
@@ -1012,6 +1090,35 @@ fn queue_encrypted(
 /// two-byte length prefix.
 pub const NOISE_WIRE_FRAME: usize = crate::noise::MAX_FRAME_LEN + 2;
 
+/// The Noise protocols a session under `pq_kex` offers (as a dialer, in
+/// order) or accepts (as a listener).
+fn noise_protocols(pq_kex: PqKexPolicy) -> Vec<&'static str> {
+    #[cfg(feature = "pq")]
+    match pq_kex {
+        PqKexPolicy::Prefer => return alloc::vec![NOISE_PQ_PROTOCOL_ID, NOISE_PROTOCOL_ID],
+        PqKexPolicy::Require => return alloc::vec![NOISE_PQ_PROTOCOL_ID],
+        PqKexPolicy::Classical => {}
+    }
+    #[cfg(not(feature = "pq"))]
+    let _ = pq_kex;
+    alloc::vec![NOISE_PROTOCOL_ID]
+}
+
+/// The handshake for a negotiated Noise protocol, refusing one `pq_kex`
+/// does not allow (which only a misbehaving remote could select).
+fn noise_variant(protocol: &str, pq_kex: PqKexPolicy) -> Result<NoiseVariant, SessionError> {
+    if !noise_protocols(pq_kex).contains(&protocol) {
+        return Err(SessionError::protocol(format!(
+            "remote selected `{protocol}`, which this session does not offer"
+        )));
+    }
+    #[cfg(feature = "pq")]
+    if protocol == NOISE_PQ_PROTOCOL_ID {
+        return Ok(NoiseVariant::XxHfsMlKem768);
+    }
+    Ok(NoiseVariant::Xx)
+}
+
 /// Yamux's unsettled substreams, as session stream ids.
 fn unsettled_of(yamux: &YamuxSession) -> Vec<(StreamId, usize)> {
     yamux
@@ -1105,9 +1212,13 @@ mod tests {
             identity: Keypair::generate_ed25519(),
             static_secret: [1; 32],
             ephemeral_secret: [2; 32],
+            kem_seed: Zeroizing::new([3; 64]),
+            pq_kex: PqKexPolicy::Classical,
+            pq_auth: PqAuthPolicy::Prefer,
             expected_peer: None,
             yamux: YamuxConfig::default(),
-        });
+        })
+        .expect("valid session config");
         responder.start().expect("start responder");
         while responder.poll_write().expect("write").is_some() {}
 
@@ -1129,9 +1240,13 @@ mod tests {
             identity: Keypair::generate_ed25519(),
             static_secret: [1; 32],
             ephemeral_secret: [2; 32],
+            kem_seed: Zeroizing::new([3; 64]),
+            pq_kex: PqKexPolicy::Classical,
+            pq_auth: PqAuthPolicy::Prefer,
             expected_peer: None,
             yamux: YamuxConfig::default(),
-        });
+        })
+        .expect("valid session config");
         responder.start().expect("start responder");
         responder
     }
@@ -1180,16 +1295,24 @@ mod tests {
             static_secret: [1; 32],
             ephemeral_secret: [2; 32],
             expected_peer: Some(responder_peer),
+            variant: NoiseVariant::Xx,
+            kem_seed: Zeroizing::new([0; 64]),
+            pq_auth: PqAuthPolicy::Prefer,
             local_extensions: None,
-        });
+        })
+        .expect("valid initiator Noise config");
         let mut responder = NoiseSession::new(NoiseConfig {
             role: NoiseRole::Responder,
             identity: responder_key,
             static_secret: [3; 32],
             ephemeral_secret: [4; 32],
             expected_peer: None,
+            variant: NoiseVariant::Xx,
+            kem_seed: Zeroizing::new([0; 64]),
+            pq_auth: PqAuthPolicy::Prefer,
             local_extensions: None,
-        });
+        })
+        .expect("valid responder Noise config");
         initiator.start().expect("start");
         responder.start().expect("start");
 

@@ -6,11 +6,13 @@ Drives the libp2p upgrade stack that every stream-oriented transport needs:
 
 ```text
 ordered byte stream
-  -> multistream-select  (/noise)
-  -> Noise XX            (authenticates the remote peer)
+  -> multistream-select  (/minip2p/noise-mlkem768-hfs/1.0.0, then /noise)
+  -> Noise XXhfs or XX   (authenticates the remote peer)
   -> multistream-select  (/yamux/1.0.0, encrypted)
   -> Yamux               (libp2p substreams)
 ```
+
+Without the `pq` feature (or under `PqKexPolicy::Classical`) the first step offers only `/noise`; see [Post-quantum Noise](#post-quantum-noise).
 
 The Noise and Yamux state machines the session drives are public modules of their own, `noise` and `yamux`, for hosts and tests that need them directly; see [Noise](#noise) and [Yamux](#yamux) below.
 
@@ -21,16 +23,22 @@ Relay circuits and TCP connections differ only in what the byte stream _is_ — 
 The session owns no socket, no clock, and no executor. Feed it bytes read from the underlying stream, drain its events with `poll_output`, and pull bytes to write with `poll_write` -- but only while the stream below has room. Once the session is up, each `poll_write` frames and encrypts the next Yamux frame on demand, so a downstream that stops taking bytes stops the session from producing them (ADR 0012). After the upgrade, `poll(now)` / `next_deadline()` drive Yamux keepalive from the host's time sample; keep polling on the deadline even while the stream below is full, since a ping that cannot leave is how a backed-up connection to a dead peer is caught. A data frame that fits one Noise message is built with room for the Noise length prefix and tag and sealed in that buffer, so its payload is not copied again; control frames are copied into such a buffer, and a frame larger than one Noise message is split and copied. On the way in, a Noise message carrying one Yamux data frame is decrypted in place and delivered as `StreamData` without copying its payload when the payload fills at least half the buffer's capacity (smaller payloads are copied out so they cannot pin a larger buffer):
 
 ```rust
-use minip2p_secure_mux::{SecureMuxSession, SessionConfig, SessionOutput, SessionRole, YamuxConfig};
+use minip2p_secure_mux::{
+    PqAuthPolicy, PqKexPolicy, SecureMuxSession, SessionConfig, SessionOutput, SessionRole,
+    YamuxConfig,
+};
 
 let mut session = SecureMuxSession::new(SessionConfig {
     role: SessionRole::Initiator,
     identity,
     static_secret,
     ephemeral_secret,
+    kem_seed,                     // Zeroizing<[u8; 64]>, fresh per session
+    pq_kex: PqKexPolicy::Prefer,  // the defaults
+    pq_auth: PqAuthPolicy::Prefer,
     expected_peer: Some(remote_peer),
     yamux: YamuxConfig::default(),
-});
+})?; // SessionConfigError: a policy this identity and build cannot enforce
 
 session.start()?;
 
@@ -66,6 +74,30 @@ That matters because hosts differ: one races a direct dial against a relayed one
 
 Peer _verification_ is not policy and is not optional: set `expected_peer` and Noise fails the handshake if the remote proves a different identity.
 
+## Post-quantum Noise
+
+With the `pq` feature, the session can run `Noise_XXhfs_25519+MLKEM768_ChaChaPoly_SHA256` (`noise_hfs_spec` rev 1) under the minip2p-specific protocol id `/minip2p/noise-mlkem768-hfs/1.0.0` (`noise::NOISE_PQ_PROTOCOL_ID`). It is XX with an ML-KEM-768 encapsulation mixed into the key schedule, so a recorded session stays secret unless both X25519 and ML-KEM-768 fall, and it keeps XX's three messages (1.5 round trips):
+
+| Message | Tokens                   | Bytes (without the 2-byte frame prefix) |
+| ------- | ------------------------ | --------------------------------------- |
+| 1       | `-> e, e1`               | 32 + 1,184 = 1,216                      |
+| 2       | `<- e, ee, ekem1, s, es` | 1,200 + payload                         |
+| 3       | `-> s, se`               | 64 + payload                            |
+
+A handshake payload is about 110 bytes with an Ed25519 identity and about 5.4 KB with an RFC 10073 composite one, so message 2 is about 6.6 KB and message 3 about 5.5 KB between composite identities. The responder checks the initiator's encapsulation key as FIPS 203 §7.2 requires. On this protocol the identity signature covers the transcript, not just the static key: the responder signs `"minip2p-noise-hfs-v1:responder:" || h || static_key` and the initiator `"minip2p-noise-hfs-v1:initiator:" || h || static_key`, where `h` is the handshake hash just before the payload. A payload replayed from another handshake, or reflected from the other role, fails even if its encryption checks out, so with a composite identity the handshake is live post-quantum authentication. Classical `/noise` keeps libp2p's `"noise-libp2p-static-key:" || static_key`.
+
+`SessionConfig::pq_kex` picks what the session offers (as a dialer, in order) and accepts (as a listener):
+
+| `pq_kex` | `pq` feature | Offered and accepted |
+| --- | --- | --- |
+| `Prefer` (default) | on | `/minip2p/noise-mlkem768-hfs/1.0.0`, `/noise` |
+| `Require` | on | `/minip2p/noise-mlkem768-hfs/1.0.0` |
+| `Classical`, or `Prefer` without `pq` | any | `/noise` |
+
+Other libp2p implementations do not speak the hybrid protocol, so a `Prefer` dialer pays one extra round trip (the refused proposal and its `na`) before falling back to `/noise`; a listener pays nothing. `Classical` avoids it where every peer is known to be classical. Once a protocol is selected there is no fallback: a failed `XXhfs` handshake fails the session rather than retrying `/noise`. `pq_auth: PqAuthPolicy::Require` (which needs `pq_kex: Require`, a composite local identity and the `pq` feature) also fails the handshake, before `Established`, when the remote's identity is classical. `SecureMuxSession::new` checks the pair with `minip2p_core::validate_pq_policy` and returns `SessionConfigError` before anything is written.
+
+Draw `kem_seed` (64 bytes) from the same entropy source as the X25519 secrets for every session that may negotiate `XXhfs` (`pq_kex != PqKexPolicy::Classical` with the `pq` feature): which handshake runs is only known once multistream-select finishes, while classical-only sessions ignore it. It is wiped on drop. RustCrypto's `ml-kem` has not had an independent security audit; the hybrid construction keeps X25519's security if ML-KEM-768 fails, but does not guard against implementation bugs.
+
 ## Errors
 
 - `SessionError::Protocol` is fatal — tear the connection down. Its substreams end with the session and get no `StreamClosed` of their own, so the failure is reported once, on the connection's close (as QUIC reports a lost connection). The same holds for a keepalive timeout (`YamuxError::KeepaliveTimeout`).
@@ -77,9 +109,9 @@ Peer _verification_ is not policy and is not optional: set `expected_peer` and N
 
 ## Noise
 
-`minip2p_secure_mux::noise` is a small, caller-driven implementation of libp2p's Noise security protocol. It implements `Noise_XX_25519_ChaChaPoly_SHA256`, including libp2p identity binding (Ed25519 identities, and RFC 10073 `ML-DSA-65 + Ed25519` composite identities with the `pq` feature), cryptographic peer-ID verification, and the two-byte libp2p framing used for both handshake and transport messages.
+`minip2p_secure_mux::noise` is a small, caller-driven implementation of libp2p's Noise security protocol. It implements `Noise_XX_25519_ChaChaPoly_SHA256` and, with `pq`, the hybrid `XXhfs` above (`NoiseConfig::variant`), including libp2p identity binding (Ed25519 identities, and RFC 10073 `ML-DSA-65 + Ed25519` composite identities with the `pq` feature), cryptographic peer-ID verification, and the two-byte libp2p framing used for both handshake and transport messages.
 
-The module is Sans-I/O and supports `no_std + alloc`. Callers provide fresh X25519 static and ephemeral secrets for every session, feed received bytes into the state machine, and write the emitted outbound bytes using their own I/O adapter. It does not own randomness, sockets, clocks, or timers.
+The module is Sans-I/O and supports `no_std + alloc`. Callers provide fresh X25519 static and ephemeral secrets (and, for `XXhfs`, a fresh `kem_seed`) for every session, feed received bytes into the state machine, and write the emitted outbound bytes using their own I/O adapter. It does not own randomness, sockets, clocks, or timers.
 
 Handshake payload field framing uses the shared protobuf vocabulary in `minip2p-core`. Invalid field numbers are rejected by the shared decoder as `NoiseError::Wire`. Identity-binding rules, duplicate-field checks, and contextual `NoiseError` values stay in this module.
 
@@ -87,7 +119,7 @@ Transport plaintext is automatically segmented at 65,519 bytes so every encrypte
 
 Once the handshake completes, `NoiseSession::handshake_hash` returns the final handshake hash `h`. Both ends compute the same value, so it names the session on either side (channel binding, in Noise terms).
 
-The payload's libp2p `NoiseExtensions` are typed: set `NoiseConfig::local_extensions` to send them, and `NoiseOutput::HandshakeComplete` carries the remote's as `remote_extensions`. A WebTransport listener uses them to send its `webtransport_certhashes`; checking those against the dialed certificate is the WebTransport client's job, not Noise's. `SecureMuxSession` sends none and ignores any it receives, so TCP and circuit handshakes stay byte-identical to plain libp2p Noise.
+The payload's libp2p `NoiseExtensions` are typed: set `NoiseConfig::local_extensions` to send them, and `NoiseOutput::HandshakeComplete` carries the remote's as `remote_extensions`. A WebTransport listener uses them to send its `webtransport_certhashes`; checking those against the dialed certificate is the WebTransport client's job, not Noise's. `SecureMuxSession` sends none and ignores any it receives, so its `/noise` handshakes stay byte-identical to plain libp2p Noise. WebTransport's `?type=noise` handshake always runs `NoiseVariant::Xx`.
 
 Interoperability fixtures and how to regenerate them are described in [`tests/fixtures/noise`](tests/fixtures/noise/README.md).
 

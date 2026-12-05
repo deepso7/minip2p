@@ -8,8 +8,8 @@
 use minip2p_core::platform::{Deadline, Now};
 use minip2p_identity::{Keypair, PeerId};
 use minip2p_secure_mux::{
-    KEEPALIVE_INTERVAL_MS, SecureMuxSession, SessionConfig, SessionError, SessionOutput,
-    SessionRole, YamuxConfig, YamuxError,
+    KEEPALIVE_INTERVAL_MS, PqAuthPolicy, PqKexPolicy, SecureMuxSession, SessionConfig,
+    SessionError, SessionOutput, SessionRole, YamuxConfig, YamuxError, Zeroizing,
 };
 use minip2p_transport::{Bytes, StreamId};
 
@@ -32,9 +32,13 @@ fn session_with(
         identity,
         static_secret: [seed; 32],
         ephemeral_secret: [seed.wrapping_add(0x10); 32],
+        kem_seed: Zeroizing::new([seed.wrapping_add(0x20); 64]),
+        pq_kex: PqKexPolicy::default(),
+        pq_auth: PqAuthPolicy::default(),
         expected_peer: expected.map(|keypair| keypair.peer_id()),
         yamux,
     })
+    .expect("the default policy is valid for any identity")
 }
 
 /// Pumps writes between the two sides until neither produces more, collecting

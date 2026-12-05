@@ -8,9 +8,11 @@ use alloc::vec::Vec;
 
 pub use minip2p_core::platform::{Deadline, EntropySource, IoErrorKind, Now, SharedEntropy};
 pub use minip2p_core::{
-    Bytes, Multiaddr, MultiaddrError, Path, PeerAddr, PeerAddrError, PeerId, Protocol,
-    TransportKind,
+    Bytes, Multiaddr, MultiaddrError, Path, PeerAddr, PeerAddrError, PeerId, PqAuthPolicy,
+    PqKexPolicy, Protocol, TransportKind,
 };
+#[cfg(feature = "pq")]
+pub use minip2p_identity::HybridKeypair;
 pub use minip2p_identity::{Ed25519Keypair, Keypair, SignError};
 pub use minip2p_swarm::{
     DriverError, IDENTIFY_TIMEOUT_MS, IdentifyFailure, IdentifyMessage,
@@ -535,15 +537,17 @@ pub struct SmoltcpBuilderState<D: smoltcp::phy::Device, E: EntropySource, C: Clo
 impl<D: smoltcp::phy::Device, E: EntropySource, C: Clock>
     EndpointBuilder<SmoltcpBuilderState<D, E, C>>
 {
-    /// Overrides secure-session and connection limits. Checked when the
-    /// endpoint is built.
+    /// Overrides secure-session and connection limits and the post-quantum
+    /// policy. Checked when the endpoint is built, before mDNS opens a socket
+    /// on the stack.
     pub fn tcp_config(mut self, config: TcpConfig) -> Self {
         self.state.tcp_config = config;
         self
     }
 
-    /// Overrides the relay circuits' Yamux limits. Checked when the endpoint
-    /// is built.
+    /// Overrides the relay circuits' Yamux limits and post-quantum policy.
+    /// Checked when the endpoint is built, before mDNS opens a socket on the
+    /// stack.
     #[cfg(feature = "relay")]
     pub fn circuit_limits(mut self, limits: CircuitLimits) -> Self {
         self.state.circuit_limits = limits;
@@ -607,6 +611,19 @@ impl<D: smoltcp::phy::Device, E: EntropySource, C: Clock>
             mdns,
         } = self.state;
         let identity = portable.identity.clone();
+        crate::builder::preflight_pq_policy(
+            ["TcpConfig::pq_kex", "TcpConfig::pq_auth"],
+            tcp_config.pq_kex,
+            tcp_config.pq_auth,
+            identity.is_pq(),
+        )?;
+        #[cfg(feature = "relay")]
+        crate::builder::preflight_pq_policy(
+            ["CircuitLimits::pq_kex", "CircuitLimits::pq_auth"],
+            circuit_limits.pq_kex,
+            circuit_limits.pq_auth,
+            identity.is_pq(),
+        )?;
         let mut portable = EndpointBuilder {
             common: self.common,
             state: portable,

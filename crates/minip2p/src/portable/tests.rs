@@ -832,3 +832,103 @@ fn smoltcp_shutdown_returns_gossipsub_events_still_in_the_agent() {
         "shutdown dropped a Gossipsub event still in the agent: {events:?}"
     );
 }
+
+/// An unenforceable post-quantum policy on the embedded builder fails before
+/// mDNS opens a socket or joins a multicast group on the shared stack.
+#[cfg(feature = "smoltcp")]
+#[test]
+fn smoltcp_refuses_an_unenforceable_pq_policy_before_mdns_touches_the_stack() {
+    use smoltcp::iface::{Config, Interface};
+    use smoltcp::phy::{Loopback, Medium};
+    use smoltcp::wire::{HardwareAddress, IpAddress, Ipv4Address};
+
+    let refused = |tcp_config: TcpConfig, field: &str| {
+        let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([72; 32]));
+        let mut device = Loopback::new(Medium::Ip);
+        let interface = Interface::new(
+            Config::new(HardwareAddress::Ip),
+            &mut device,
+            smoltcp::time::Instant::from_millis(0),
+        );
+        let stack = SmoltcpStack::new(device, interface);
+        let Err(error) =
+            PortableEndpointBuilder::new(&identity, ZeroEntropy, ManualClock::default())
+                .smoltcp(stack.clone())
+                .tcp_config(tcp_config)
+                .mdns()
+                .build()
+        else {
+            panic!("the policy cannot be enforced");
+        };
+        assert!(
+            matches!(&error, PortableBuildError::InvalidLimit(limit) if limit.field == field),
+            "got {error}"
+        );
+        let shared = stack.borrow();
+        assert_eq!(shared.sockets.iter().count(), 0, "no socket was opened");
+        assert!(
+            !shared
+                .interface
+                .has_multicast_group(IpAddress::Ipv4(Ipv4Address::new(224, 0, 0, 251))),
+            "no multicast group was joined"
+        );
+    };
+
+    refused(
+        TcpConfig {
+            pq_auth: PqAuthPolicy::Require,
+            ..TcpConfig::default()
+        },
+        "TcpConfig::pq_auth",
+    );
+    #[cfg(not(feature = "pq"))]
+    refused(
+        TcpConfig {
+            pq_kex: PqKexPolicy::Require,
+            ..TcpConfig::default()
+        },
+        "TcpConfig::pq_kex",
+    );
+    #[cfg(feature = "pq")]
+    refused(
+        TcpConfig {
+            pq_kex: PqKexPolicy::Require,
+            pq_auth: PqAuthPolicy::Require,
+            ..TcpConfig::default()
+        },
+        "TcpConfig::pq_auth",
+    );
+}
+
+/// The mDNS group is joined when the policy is fine, so the test above
+/// observes the stack where it would have changed.
+#[cfg(feature = "smoltcp")]
+#[test]
+fn smoltcp_with_mdns_joins_the_group_under_a_valid_policy() {
+    use smoltcp::iface::{Config, Interface};
+    use smoltcp::phy::{Loopback, Medium};
+    use smoltcp::wire::{HardwareAddress, IpAddress, Ipv4Address};
+
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([73; 32]));
+    let mut device = Loopback::new(Medium::Ip);
+    let interface = Interface::new(
+        Config::new(HardwareAddress::Ip),
+        &mut device,
+        smoltcp::time::Instant::from_millis(0),
+    );
+    let stack = SmoltcpStack::new(device, interface);
+    let endpoint = PortableEndpointBuilder::new(&identity, ZeroEntropy, ManualClock::default())
+        .smoltcp(stack.clone())
+        .mdns()
+        .build()
+        .expect("embedded endpoint builds");
+    let shared = stack.borrow();
+    assert!(shared.sockets.iter().count() > 0);
+    assert!(
+        shared
+            .interface
+            .has_multicast_group(IpAddress::Ipv4(Ipv4Address::new(224, 0, 0, 251)))
+    );
+    drop(shared);
+    drop(endpoint);
+}

@@ -1,4 +1,4 @@
-use minip2p_secure_mux::YamuxConfig;
+use minip2p_secure_mux::{PqAuthPolicy, PqKexPolicy, YamuxConfig};
 use minip2p_transport::{ConnectionNamespace, InvalidLimit};
 
 /// Limits and identifiers for one [`TcpTransport`](crate::TcpTransport).
@@ -74,6 +74,24 @@ pub struct TcpConfig {
     /// Limits applied to each connection's Yamux session. Local opens beyond
     /// `max_streams` wait FIFO in an unbounded local-caller-only queue.
     pub yamux: YamuxConfig,
+    /// Key-exchange policy for every connection's Noise handshake, dialed
+    /// and accepted.
+    ///
+    /// The default, [`PqKexPolicy::Prefer`], offers the hybrid post-quantum
+    /// `/minip2p/noise-mlkem768-hfs/1.0.0` first when this crate is built with
+    /// its `pq` feature, and `/noise` after it: a dial to a peer without it
+    /// (any other libp2p implementation) costs one extra round trip for the
+    /// refused proposal, while accepting costs none. [`PqKexPolicy::Require`]
+    /// offers and accepts only the hybrid handshake, and
+    /// [`PqKexPolicy::Classical`] only `/noise`. Without `pq`, `Prefer`
+    /// behaves as `Classical` and `Require` is refused by
+    /// [`TcpTransport::with_config`](crate::TcpTransport::with_config).
+    pub pq_kex: PqKexPolicy,
+    /// Peer-authentication policy for every connection. Under
+    /// [`PqAuthPolicy::Require`] (which needs [`PqKexPolicy::Require`], a
+    /// post-quantum local identity and the `pq` feature) a peer must
+    /// authenticate with a post-quantum identity before it is connected.
+    pub pq_auth: PqAuthPolicy,
 }
 
 impl TcpConfig {
@@ -114,6 +132,8 @@ impl Default for TcpConfig {
             max_buffered_send: 0,
             send_stall_timeout_ms: Some(30_000),
             yamux: YamuxConfig::default(),
+            pq_kex: PqKexPolicy::default(),
+            pq_auth: PqAuthPolicy::default(),
         }
     }
 }

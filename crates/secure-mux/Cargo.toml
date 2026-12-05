@@ -22,7 +22,7 @@ std = [
   "minip2p-transport/std",
   "thiserror/std",
 ]
-pq = ["minip2p-identity/pq"]
+pq = ["minip2p-identity/pq", "dep:ml-kem"]
 
 [dependencies]
 bytes = { workspace = true }
@@ -42,6 +42,8 @@ chacha20poly1305 = { version = "0.11.0", default-features = false, features = [
 ] }
 sha2 = { workspace = true }
 hmac = { version = "0.13.0", default-features = false }
+ml-kem = { workspace = true, optional = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 minip2p-identity = { path = "../identity", features = ["ed25519", "std"] }

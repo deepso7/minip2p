@@ -1,7 +1,10 @@
 use core::str::FromStr;
 
 use minip2p_identity::{Ed25519Keypair, PeerId};
-use minip2p_secure_mux::noise::{NoiseConfig, NoiseOutput, NoiseRole, NoiseSession};
+use minip2p_secure_mux::Zeroizing;
+use minip2p_secure_mux::noise::{
+    NoiseConfig, NoiseOutput, NoiseRole, NoiseSession, NoiseVariant, PqAuthPolicy,
+};
 
 const FIXTURE: &str = include_str!("fixtures/noise/libp2p-noise-0.46.1.txt");
 
@@ -33,8 +36,12 @@ fn responder_completes_pinned_rust_libp2p_initiator_transcript() {
         static_secret: array("responder_static_secret"),
         ephemeral_secret: array("responder_ephemeral_secret"),
         expected_peer: Some(expected_peer),
+        variant: NoiseVariant::Xx,
+        kem_seed: Zeroizing::new([0; 64]),
+        pq_auth: PqAuthPolicy::Prefer,
         local_extensions: None,
-    });
+    })
+    .unwrap();
     responder.start().unwrap();
     responder.on_data(hex(value("message1"))).unwrap();
     assert_eq!(
