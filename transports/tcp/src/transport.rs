@@ -5,10 +5,11 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use minip2p_core::platform::{Deadline, EntropySource, Now};
-use minip2p_core::{Bytes, Multiaddr, PeerAddr};
+use minip2p_core::{Bytes, Multiaddr, PeerAddr, PqKexPolicy, validate_pq_policy};
 use minip2p_identity::{Keypair, PeerId};
 use minip2p_secure_mux::{
     SecureMuxSession, SessionConfig, SessionError, SessionOutput, SessionRole, YamuxError,
+    Zeroizing,
 };
 use minip2p_transport::{
     ConnectionCloseReason, ConnectionEndpoint, ConnectionId, ConnectionIdAllocator,
@@ -181,7 +182,10 @@ pub struct TcpTransport<P, E> {
 
 impl<P, E> TcpTransport<P, E> {
     /// Creates a transport with explicit configuration, or the limit that
-    /// cannot work ([`TcpConfig::validate`]).
+    /// cannot work: [`TcpConfig::validate`], then the post-quantum policy
+    /// ([`minip2p_core::validate_pq_policy`] against `identity` and this
+    /// crate's `pq` feature), reported as field `pq_kex` or `pq_auth`.
+    /// Nothing is dialed or accepted before this succeeds.
     pub fn with_config(
         provider: P,
         identity: impl Into<Keypair>,
@@ -189,10 +193,18 @@ impl<P, E> TcpTransport<P, E> {
         config: TcpConfig,
     ) -> Result<Self, InvalidLimit> {
         config.validate()?;
-        Ok(Self::from_valid(provider, identity.into(), entropy, config))
+        let identity = identity.into();
+        validate_pq_policy(
+            config.pq_kex,
+            config.pq_auth,
+            identity.is_pq(),
+            cfg!(feature = "pq"),
+        )?;
+        Ok(Self::from_valid(provider, identity, entropy, config))
     }
 
-    /// Creates a transport with [`TcpConfig::default`], which is valid.
+    /// Creates a transport with [`TcpConfig::default`], which is valid for
+    /// any identity.
     pub fn new(provider: P, identity: impl Into<Keypair>, entropy: E) -> Self {
         Self::from_valid(provider, identity.into(), entropy, TcpConfig::default())
     }
@@ -328,15 +340,29 @@ impl<P: TcpProvider, E: EntropySource> TcpTransport<P, E> {
         };
         draw(&mut static_secret)?;
         draw(&mut ephemeral_secret)?;
-
-        Ok(SecureMuxSession::new(SessionConfig {
+        let pq_kex = if cfg!(feature = "pq") {
+            self.config.pq_kex
+        } else {
+            PqKexPolicy::Classical
+        };
+        let mut kem_seed = Zeroizing::new([0u8; 64]);
+        if pq_kex != PqKexPolicy::Classical {
+            self.entropy.fill_bytes(kem_seed.as_mut_slice())?;
+        }
+        SecureMuxSession::new(SessionConfig {
             role,
             identity: self.identity.clone(),
             static_secret,
             ephemeral_secret,
+            kem_seed,
+            pq_kex,
+            pq_auth: self.config.pq_auth,
             expected_peer,
             yamux: self.config.yamux.clone(),
-        }))
+        })
+        .map_err(|_policy| TransportError::Unsupported {
+            operation: "a post-quantum policy this build cannot enforce",
+        })
     }
 
     /// Drains session events into public events.

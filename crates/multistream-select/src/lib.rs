@@ -72,8 +72,12 @@ pub enum MultistreamError {
 
 /// Which side of the negotiation this is, with the data only that side needs.
 enum Role {
-    /// Initiated the stream and proposes one protocol.
-    Dialer { desired: String },
+    /// Initiated the stream and proposes `desired`; on `na` it moves on to
+    /// the next of `fallbacks`, in order.
+    Dialer {
+        desired: String,
+        fallbacks: VecDeque<String>,
+    },
     /// Accepted the stream and answers proposals from this set, rejecting at
     /// most `rejections_left` more before it fails.
     Listener {
@@ -110,8 +114,47 @@ pub struct MultistreamSelect {
 impl MultistreamSelect {
     /// Creates a dialer that will propose `desired_protocol`.
     pub fn dialer(desired_protocol: impl Into<String>) -> Self {
+        Self::dialer_with_fallback(desired_protocol, [])
+    }
+
+    /// Creates a dialer that proposes `first` and, each time the listener
+    /// answers `na`, the next protocol of `fallbacks` in order.
+    ///
+    /// `first` goes out with the multistream header, so the first proposal
+    /// costs no extra round trip; every fallback costs one. The dialer emits
+    /// [`MultistreamOutput::NotAvailable`] only once every candidate was
+    /// refused, and finishes at the first
+    /// [`Negotiated`](MultistreamOutput::Negotiated): nothing proposed
+    /// after that, whatever later happens to the selected protocol.
+    ///
+    /// ```
+    /// use minip2p_multistream_select::{MultistreamOutput, MultistreamSelect};
+    ///
+    /// let mut dialer =
+    ///     MultistreamSelect::dialer_with_fallback("/new/2.0.0", ["/old/1.0.0".to_string()]);
+    /// dialer.start();
+    /// while dialer.poll_output().is_some() {}
+    ///
+    /// dialer.on_data(b"\x13/multistream/1.0.0\n\x03na\n");
+    /// assert_eq!(
+    ///     dialer.poll_output(),
+    ///     Some(MultistreamOutput::OutboundData(b"\x0b/old/1.0.0\n".to_vec()))
+    /// );
+    /// dialer.on_data(b"\x0b/old/1.0.0\n");
+    /// assert_eq!(
+    ///     dialer.poll_output(),
+    ///     Some(MultistreamOutput::Negotiated {
+    ///         protocol: "/old/1.0.0".to_string()
+    ///     })
+    /// );
+    /// ```
+    pub fn dialer_with_fallback(
+        first: impl Into<String>,
+        fallbacks: impl IntoIterator<Item = String>,
+    ) -> Self {
         Self::new(Role::Dialer {
-            desired: desired_protocol.into(),
+            desired: first.into(),
+            fallbacks: fallbacks.into_iter().collect(),
         })
     }
 
@@ -161,7 +204,7 @@ impl MultistreamSelect {
 
         self.state = State::WaitingForRemoteHeader;
         let mut first_write = encode_message(MULTISTREAM_PROTOCOL_ID);
-        if let Role::Dialer { desired } = &self.role {
+        if let Role::Dialer { desired, .. } = &self.role {
             first_write.extend_from_slice(&encode_message(desired));
         }
         self.pending_outputs
@@ -303,7 +346,7 @@ fn handle_message(role: &mut Role, state: State, line: &str) -> (State, Vec<Mult
                 )
             }
         }
-        (State::Negotiating, Role::Dialer { desired }) => {
+        (State::Negotiating, Role::Dialer { desired, fallbacks }) => {
             if line == desired {
                 (
                     State::Done,
@@ -312,7 +355,17 @@ fn handle_message(role: &mut Role, state: State, line: &str) -> (State, Vec<Mult
                     }],
                 )
             } else if line == NOT_AVAILABLE {
-                (State::Done, vec![MultistreamOutput::NotAvailable])
+                match fallbacks.pop_front() {
+                    Some(next) => {
+                        let proposal = encode_message(&next);
+                        *desired = next;
+                        (
+                            State::Negotiating,
+                            vec![MultistreamOutput::OutboundData(proposal)],
+                        )
+                    }
+                    None => (State::Done, vec![MultistreamOutput::NotAvailable]),
+                }
             } else {
                 protocol_error(MultistreamError::UnexpectedProtocolResponse {
                     actual: line.to_string(),
@@ -830,6 +883,102 @@ mod tests {
         let out = dialer.receive(&header_and(NOT_AVAILABLE));
         assert_eq!(out, vec![MultistreamOutput::NotAvailable]);
         assert!(dialer.is_done());
+    }
+
+    const NOISE_PQ: &str = "/minip2p/noise-mlkem768-hfs/1.0.0";
+    const NOISE: &str = "/noise";
+
+    #[test]
+    fn fallback_dialer_proposes_the_next_candidate_after_na() {
+        let mut dialer = MultistreamSelect::dialer_with_fallback(NOISE_PQ, [NOISE.to_string()]);
+        let mut listener = MultistreamSelect::listener([NOISE.to_string()]);
+        let _ = listener.start_drained();
+
+        let first = dialer_start_bytes(dialer.start_drained());
+        assert_eq!(first, header_and(NOISE_PQ));
+        assert_eq!(
+            listener.receive(&first),
+            vec![
+                MultistreamOutput::OutboundData(encode_message(NOT_AVAILABLE)),
+                MultistreamOutput::NotAvailable
+            ]
+        );
+
+        assert_eq!(
+            dialer.receive(&header_and(NOT_AVAILABLE)),
+            vec![MultistreamOutput::OutboundData(encode_message(NOISE))],
+            "an `na` with a fallback left is not NotAvailable"
+        );
+        assert!(!dialer.is_done());
+        assert!(dialer.awaits_response());
+
+        assert_eq!(
+            listener.receive(&encode_message(NOISE)),
+            vec![
+                MultistreamOutput::OutboundData(encode_message(NOISE)),
+                MultistreamOutput::Negotiated {
+                    protocol: NOISE.to_string()
+                }
+            ]
+        );
+        assert_eq!(
+            dialer.receive(&encode_message(NOISE)),
+            vec![MultistreamOutput::Negotiated {
+                protocol: NOISE.to_string()
+            }]
+        );
+        assert!(dialer.is_done());
+    }
+
+    #[test]
+    fn fallback_dialer_reports_not_available_once_every_candidate_is_refused() {
+        let mut dialer = MultistreamSelect::dialer_with_fallback(
+            NOISE_PQ,
+            ["/a/1.0.0".to_string(), "/b/1.0.0".to_string()],
+        );
+        let _ = dialer.start_drained();
+        let mut na_twice = header_and(NOT_AVAILABLE);
+        na_twice.extend_from_slice(&encode_message(NOT_AVAILABLE));
+        assert_eq!(
+            dialer.receive(&na_twice),
+            vec![
+                MultistreamOutput::OutboundData(encode_message("/a/1.0.0")),
+                MultistreamOutput::OutboundData(encode_message("/b/1.0.0")),
+            ]
+        );
+        assert_eq!(
+            dialer.receive(&encode_message(NOT_AVAILABLE)),
+            vec![MultistreamOutput::NotAvailable]
+        );
+        assert!(dialer.is_done());
+    }
+
+    #[test]
+    fn fallback_dialer_rejects_an_echo_of_a_withdrawn_candidate() {
+        let mut dialer = MultistreamSelect::dialer_with_fallback(NOISE_PQ, [NOISE.to_string()]);
+        let _ = dialer.start_drained();
+        let _ = dialer.receive(&header_and(NOT_AVAILABLE));
+        assert!(matches!(
+            dialer.receive(&encode_message(NOISE_PQ)).as_slice(),
+            [MultistreamOutput::ProtocolError { .. }]
+        ));
+    }
+
+    #[test]
+    fn fallback_dialer_stops_at_the_first_selection() {
+        let mut dialer = MultistreamSelect::dialer_with_fallback(NOISE_PQ, [NOISE.to_string()]);
+        let _ = dialer.start_drained();
+        assert_eq!(
+            dialer.receive(&header_and(NOISE_PQ)),
+            vec![MultistreamOutput::Negotiated {
+                protocol: NOISE_PQ.to_string()
+            }]
+        );
+        assert!(dialer.is_done());
+        assert!(
+            dialer.receive(&encode_message(NOT_AVAILABLE)).is_empty(),
+            "nothing is proposed once a protocol was selected"
+        );
     }
 
     #[test]

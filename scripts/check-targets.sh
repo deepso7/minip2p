@@ -22,10 +22,10 @@ nostd() {
     -p minip2p-nat -p minip2p-webtransport -p minip2p-rs
   run cargo check --no-default-features --features smoltcp --target "$target" -p minip2p-tcp -p minip2p-mdns -p minip2p-rs
   run cargo check --no-default-features --features pq --target "$target" \
-    -p minip2p-identity -p minip2p-tls -p minip2p-secure-mux -p minip2p-pubsub \
-    -p minip2p-relay-server -p minip2p-webtransport
+    -p minip2p-identity -p minip2p-tls -p minip2p-secure-mux -p minip2p-tcp -p minip2p-circuit \
+    -p minip2p-pubsub -p minip2p-relay-server -p minip2p-webtransport
   local features
-  for features in smoltcp,pubsub autonat relay relay,pubsub relay-server mdns,discovery,relay smoltcp,relay,discovery,relay-server pq; do
+  for features in smoltcp,pubsub autonat relay relay,pubsub relay-server mdns,discovery,relay smoltcp,relay,discovery,relay-server pq tcp,smoltcp,relay,pq; do
     run cargo check --no-default-features --features "$features" --target "$target" -p minip2p-rs
   done
 }
@@ -36,7 +36,10 @@ wasm() {
   run cargo check --target "$target" -p minip2p-rs --no-default-features --features pubsub
   run cargo check --target "$target" -p minip2p-webtransport --no-default-features
   run cargo check --target "$target" --no-default-features --features pq \
-    -p minip2p-identity -p minip2p-pubsub -p minip2p-webtransport
+    -p minip2p-identity -p minip2p-pubsub -p minip2p-webtransport -p minip2p-secure-mux \
+    -p minip2p-circuit
+  run cargo check --target "$target" -p minip2p-rs --no-default-features --features relay
+  run cargo check --target "$target" -p minip2p-rs --no-default-features --features relay,pq
   run cargo clippy --target "$target" -p minip2p-web -- -D warnings
   run cargo clippy --target "$target" -p minip2p-web --no-default-features -- -D warnings
 }

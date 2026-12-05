@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, VecDeque};
 use minip2p_core::platform::{Deadline, EntropyError, EntropySource, Now};
 use minip2p_core::{Bytes, Multiaddr, Multihash, PeerAddr};
 use minip2p_identity::Keypair;
+use minip2p_secure_mux::Zeroizing;
 use minip2p_secure_mux::noise::{
-    NoiseConfig, NoiseExtensions, NoiseOutput, NoiseRole, NoiseSession,
+    NoiseConfig, NoiseExtensions, NoiseOutput, NoiseRole, NoiseSession, NoiseVariant, PqAuthPolicy,
 };
 use minip2p_transport::{
     ConnectionCloseReason, ConnectionId, StreamId, Transport, TransportError, TransportEvent,
@@ -250,19 +251,31 @@ fn connect_to(client: &mut Client, transport: &str, offered: Option<Vec<Multihas
         static_secret: [200; 32],
         ephemeral_secret: [201; 32],
         expected_peer: None,
+        variant: NoiseVariant::Xx,
+        kem_seed: Zeroizing::new([0; 64]),
+        pq_auth: PqAuthPolicy::Prefer,
         local_extensions: offered.map(|webtransport_certhashes| NoiseExtensions {
             webtransport_certhashes,
             stream_muxers: Vec::new(),
         }),
-    });
+    })
+    .expect("valid classical Noise config");
     responder.start().expect("start");
     let mut events = Vec::new();
+    let mut first = true;
     for _ in 0..20 {
         let io = client.io_mut();
         while !io.stream(noise).in_flight.is_empty() {
             io.complete(noise);
         }
         let written = std::mem::take(&mut io.stream(noise).written);
+        if std::mem::take(&mut first) {
+            assert_eq!(
+                written.get(..2),
+                Some(&[0, 32][..]),
+                "`?type=noise` opens with classical XX message 1 (an XXhfs one is 1,216 bytes)"
+            );
+        }
         responder.on_data(written).expect("noise");
         while let Some(output) = responder.poll_output() {
             if let NoiseOutput::Outbound(frame) = output {
@@ -899,11 +912,15 @@ fn dial_with_final_noise_message_queued(
         static_secret: [200; 32],
         ephemeral_secret: [201; 32],
         expected_peer: None,
+        variant: NoiseVariant::Xx,
+        kem_seed: Zeroizing::new([0; 64]),
+        pq_auth: PqAuthPolicy::Prefer,
         local_extensions: Some(NoiseExtensions {
             webtransport_certhashes: certhashes,
             stream_muxers: Vec::new(),
         }),
-    });
+    })
+    .expect("valid classical Noise config");
     responder.start().expect("start");
     let io = client.io_mut();
     io.complete(noise);

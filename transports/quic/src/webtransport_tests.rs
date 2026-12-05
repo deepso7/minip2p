@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 
 use minip2p_core::platform::{EntropySource, StdEntropy};
 use minip2p_identity::Keypair;
-use minip2p_secure_mux::noise::{NoiseConfig, NoiseOutput, NoiseRole, NoiseSession};
+use minip2p_secure_mux::Zeroizing;
+use minip2p_secure_mux::noise::{
+    NoiseConfig, NoiseOutput, NoiseRole, NoiseSession, NoiseVariant, PqAuthPolicy,
+};
 use minip2p_transport::ConnectionCloseReason;
 use minip2p_webtransport::LIBP2P_WEBTRANSPORT_PATH;
 use minip2p_webtransport::h3::{
@@ -288,8 +291,12 @@ fn initiator() -> NoiseSession {
         static_secret,
         ephemeral_secret,
         expected_peer: None,
+        variant: NoiseVariant::Xx,
+        kem_seed: Zeroizing::new([0; 64]),
+        pq_auth: PqAuthPolicy::Prefer,
         local_extensions: None,
-    });
+    })
+    .expect("valid classical Noise config");
     noise.start().expect("noise start");
     noise
 }

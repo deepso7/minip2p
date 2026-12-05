@@ -11,25 +11,31 @@
 //!
 //! [`validate_pq_policy`] is the shared policy matrix checked before binding
 //! a socket or emitting a handshake byte, so an unprovable combination fails
-//! at construction rather than silently downgrading on the wire. Today
+//! at construction rather than silently downgrading on the wire.
 //! `minip2p-quic` enforces both: [`PqKexPolicy`] for QUIC and WebTransport
 //! TLS handshakes, and [`PqAuthPolicy`] for libp2p (ALPN `libp2p`) TLS
 //! handshakes, through ML-DSA-65 certificates for composite identities.
-//! Noise handshakes do not enforce either yet.
+//! `minip2p-secure-mux` enforces both on the Noise handshakes of TCP
+//! connections and relayed circuits, through the hybrid `XXhfs` handshake
+//! and its transcript-bound identity signatures. WebTransport's
+//! `?type=noise` handshake stays classical.
 //!
 //! See the crate docs for the pure-Rust implementation and audit policy.
 
-/// Key-exchange (confidentiality) policy for QUIC and WebTransport TLS.
+/// Key-exchange (confidentiality) policy for QUIC and WebTransport TLS and
+/// for the Noise handshakes of TCP connections and relayed circuits.
 ///
 /// The default, [`Prefer`](Self::Prefer), offers hybrid `X25519MLKEM768`
 /// (RFC 10024) first and falls back to classical X25519 when the peer does
-/// not support it. Noise handshakes do not use this policy yet.
+/// not support it; on Noise it proposes the hybrid `XXhfs` handshake
+/// (`/minip2p/noise-mlkem768-hfs/1.0.0`) before `/noise`.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum PqKexPolicy {
     /// Offers hybrid post-quantum key exchange first when the enforcing crate
     /// is compiled with its `pq` feature, and behaves as
     /// [`Classical`](Self::Classical) without it. Falls back to classical
-    /// peers (X25519 on QUIC/TLS).
+    /// peers (X25519 on QUIC/TLS; `/noise` on TCP and circuits, at the cost
+    /// of one extra round trip for the dialer).
     ///
     /// Protects against passive harvesters recording traffic today whenever
     /// the handshake negotiates hybrid key exchange, while allowing an
@@ -41,8 +47,9 @@ pub enum PqKexPolicy {
     #[default]
     Prefer,
     /// Fail-closed: refuses any classical key exchange (QUIC/TLS accepts
-    /// only `X25519MLKEM768`). Construction fails when the enforcing crate is
-    /// compiled without its `pq` feature.
+    /// only `X25519MLKEM768`; Noise only `XXhfs`, refusing `/noise`).
+    /// Construction fails when the enforcing crate is compiled without its
+    /// `pq` feature.
     Require,
     /// Classical key exchange only, for interop testing and diagnostics.
     Classical,
@@ -51,8 +58,9 @@ pub enum PqKexPolicy {
 /// Post-quantum peer-authentication policy.
 ///
 /// [`Require`](Self::Require) needs a local post-quantum (RFC 10073
-/// composite) identity. `minip2p-quic` enforces it on libp2p TLS handshakes;
-/// other transports do not offer it yet.
+/// composite) identity. `minip2p-quic` enforces it on libp2p TLS handshakes,
+/// and `minip2p-secure-mux` on the `XXhfs` Noise handshakes of TCP
+/// connections and relayed circuits.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum PqAuthPolicy {
     /// Accepts classical and post-quantum peer identities alike.

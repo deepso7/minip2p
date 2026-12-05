@@ -58,6 +58,10 @@ Received data is bounded by counts and windows (ADR 0022): each connection holds
 
 A ceiling alone would not hold, though — a peer that completes the TCP handshake and then says nothing keeps its slot for as long as the socket lives, so a few silent peers could fill the ceiling and keep it full. `TcpConfig::handshake_timeout_ms` is what stops that, measured from the first `poll` that sees the connection rather than from the call that made it: the transport owns no clock, so between polls the only time it holds is the last poll's, and after an idle spell that is arbitrarily long ago.
 
+## Post-quantum Noise
+
+`TcpConfig::pq_kex` and `TcpConfig::pq_auth` choose each connection's Noise handshake (see `minip2p-secure-mux`'s README). With this crate's `pq` feature (off by default; `minip2p-rs` enables it), the default `PqKexPolicy::Prefer` dials with the hybrid post-quantum `/minip2p/noise-mlkem768-hfs/1.0.0` first and `/noise` second, and accepts both. Other libp2p implementations only speak `/noise`, so dialing one costs one extra round trip for the refused proposal; accepting costs nothing. `PqKexPolicy::Classical` offers only `/noise`, for nodes that only ever meet classical peers; `PqKexPolicy::Require` offers and accepts only the hybrid protocol. `PqAuthPolicy::Require` (with `Require` key exchange and a composite local identity) refuses a peer whose identity is classical before `Connected`. `TcpTransport::with_config` refuses a pair it cannot enforce with `InvalidLimit { field: "pq_kex" | "pq_auth", .. }` before anything is dialed or accepted, including `Require` in a build without `pq`; `TcpTransport::new` uses the default and cannot fail.
+
 ## Identity
 
 The upgrade authenticates both ends, so `Connected` always carries a verified peer id, plus the Noise handshake hash as its `ConnectionToken` — the same value on both ends. A dial additionally pins the expected identity from its `PeerAddr`: a remote that proves a different one fails the handshake instead of connecting.

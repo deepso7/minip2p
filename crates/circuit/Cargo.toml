@@ -22,6 +22,9 @@ std = [
   "minip2p-transport/std",
   "thiserror/std",
 ]
+# Hybrid post-quantum Noise `XXhfs` on relayed circuits
+# (`CircuitLimits::pq_kex`, `CircuitLimits::pq_auth`). Not in `default`.
+pq = ["minip2p-identity/pq", "minip2p-secure-mux/pq"]
 
 [dependencies]
 minip2p-core = { path = "../core", version = "0.15.0", default-features = false }

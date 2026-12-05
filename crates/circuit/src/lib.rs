@@ -17,6 +17,11 @@
 //! the circuit's Yamux send caps and report [`TransportError::Full`]; nothing
 //! tears down.
 //!
+//! The circuit's Noise handshake follows [`CircuitLimits::pq_kex`] and
+//! [`CircuitLimits::pq_auth`]: with the `pq` feature, relayed circuits offer
+//! hybrid post-quantum `XXhfs` first by default. Those policies cover
+//! circuits only, not the wrapped transport's direct connections.
+//!
 //! Fresh Noise key material comes from a [`minip2p_core::platform::EntropySource`]
 //! the host injects — the same seam every other minip2p transport draws from,
 //! so one adapter over a board's RNG serves a circuit transport and a TCP
@@ -37,11 +42,12 @@ use alloc::vec::Vec;
 #[cfg(feature = "std")]
 use minip2p_core::platform::StdEntropy;
 use minip2p_core::platform::{Deadline, EntropyError, EntropySource, Now};
-use minip2p_core::{Bytes, Multiaddr, Protocol, retain_slice};
+use minip2p_core::{Bytes, Multiaddr, Protocol, retain_slice, validate_pq_policy};
 use minip2p_identity::{Keypair, PeerId};
 use minip2p_secure_mux::{
-    NOISE_WIRE_FRAME, SecureMuxSession, SessionConfig, SessionError, SessionOutput, SessionRole,
-    YamuxConfig, YamuxError,
+    NOISE_WIRE_FRAME, PqAuthPolicy, PqKexPolicy, SecureMuxSession, SessionConfig,
+    SessionConfigError, SessionError, SessionOutput, SessionRole, YamuxConfig, YamuxError,
+    Zeroizing,
 };
 use minip2p_transport::{
     ConnectionCloseReason, ConnectionEndpoint, ConnectionId, ConnectionIdAllocator,
@@ -109,18 +115,42 @@ pub enum AdoptError {
     /// [`BridgeAdoption::unsent_prefix`] is longer than one Noise message.
     #[error("the unsent prefix is longer than one Noise message")]
     PrefixTooLong,
+    /// The circuit session refused its configuration. Not expected:
+    /// [`CircuitTransport::with_limits`] checks the same policy up front.
+    #[error(transparent)]
+    SessionConfig(#[from] SessionConfigError),
 }
 
-/// Limits for one [`CircuitTransport`]: its circuits' Yamux limits.
+/// Limits for one [`CircuitTransport`]: its circuits' Yamux limits and
+/// post-quantum policy.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CircuitLimits {
     /// Limits applied to each circuit's Yamux session. Local opens beyond
     /// `max_streams` wait FIFO in an unbounded local-caller-only queue.
     pub yamux: YamuxConfig,
+    /// Key-exchange policy for the end-to-end Noise handshake of every
+    /// relayed circuit, adopted in either direction.
+    ///
+    /// It governs relayed circuit sessions only: the wrapped transport's
+    /// own direct connections pass through unchanged, under whatever policy
+    /// that transport enforces. The default, [`PqKexPolicy::Prefer`], offers
+    /// the hybrid post-quantum `/minip2p/noise-mlkem768-hfs/1.0.0` before
+    /// `/noise` when this crate is built with its `pq` feature (one extra
+    /// round trip when the far end only speaks `/noise`, none for a
+    /// responder); [`PqKexPolicy::Require`] offers and accepts only the
+    /// hybrid handshake, and [`PqKexPolicy::Classical`] only `/noise`.
+    pub pq_kex: PqKexPolicy,
+    /// Peer-authentication policy for relayed circuits only (see
+    /// [`pq_kex`](Self::pq_kex)). Under [`PqAuthPolicy::Require`] the far end
+    /// must authenticate with a post-quantum identity before the circuit is
+    /// connected.
+    pub pq_auth: PqAuthPolicy,
 }
 
 impl CircuitLimits {
-    /// Checks the limits can work: the Yamux invariants hold.
+    /// Checks the limits can work: the Yamux invariants hold. The
+    /// post-quantum policy depends on the identity, so
+    /// [`CircuitTransport::with_limits`] checks it.
     pub fn validate(&self) -> Result<(), InvalidLimit> {
         self.yamux.validate().map_err(|requirement| InvalidLimit {
             field: "CircuitLimits::yamux",
@@ -208,7 +238,9 @@ impl<T, E> CircuitTransport<T, E> {
     }
 
     /// Wraps a transport under explicit limits, or returns the limit that
-    /// cannot work ([`CircuitLimits::validate`]).
+    /// cannot work: [`CircuitLimits::validate`], then the post-quantum policy
+    /// ([`minip2p_core::validate_pq_policy`] against `identity` and this
+    /// crate's `pq` feature), reported as field `pq_kex` or `pq_auth`.
     pub fn with_limits(
         inner: T,
         identity: impl Into<Keypair>,
@@ -216,7 +248,14 @@ impl<T, E> CircuitTransport<T, E> {
         limits: CircuitLimits,
     ) -> Result<Self, InvalidLimit> {
         limits.validate()?;
-        Ok(Self::from_valid(inner, identity.into(), entropy, limits))
+        let identity = identity.into();
+        validate_pq_policy(
+            limits.pq_kex,
+            limits.pq_auth,
+            identity.is_pq(),
+            cfg!(feature = "pq"),
+        )?;
+        Ok(Self::from_valid(inner, identity, entropy, limits))
     }
 
     /// Builds the transport from limits that passed
@@ -329,7 +368,15 @@ impl<T: Transport, E: EntropySource> CircuitTransport<T, E> {
         let mut ephemeral_secret = [0u8; 32];
         self.entropy.fill_bytes(&mut static_secret)?;
         self.entropy.fill_bytes(&mut ephemeral_secret)?;
-
+        let pq_kex = if cfg!(feature = "pq") {
+            self.limits.pq_kex
+        } else {
+            PqKexPolicy::Classical
+        };
+        let mut kem_seed = Zeroizing::new([0u8; 64]);
+        if pq_kex != PqKexPolicy::Classical {
+            self.entropy.fill_bytes(kem_seed.as_mut_slice())?;
+        }
         let session = SecureMuxSession::new(SessionConfig {
             role: match adoption.role {
                 CircuitRole::Initiator => SessionRole::Initiator,
@@ -338,9 +385,12 @@ impl<T: Transport, E: EntropySource> CircuitTransport<T, E> {
             identity: self.identity.clone(),
             static_secret,
             ephemeral_secret,
+            kem_seed,
+            pq_kex,
+            pq_auth: self.limits.pq_auth,
             expected_peer: Some(adoption.remote_peer),
             yamux: self.limits.yamux.clone(),
-        });
+        })?;
         let circuit = Circuit {
             id,
             inner_conn: adoption.inner_conn,

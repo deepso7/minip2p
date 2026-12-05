@@ -48,8 +48,9 @@ use std::time::{Duration, Instant};
 use minip2p_core::platform::{EntropySource, StdEntropy};
 use minip2p_core::{Multihash, PeerId};
 use minip2p_identity::Keypair;
+use minip2p_secure_mux::Zeroizing;
 use minip2p_secure_mux::noise::{
-    NoiseConfig, NoiseExtensions, NoiseOutput, NoiseRole, NoiseSession,
+    NoiseConfig, NoiseExtensions, NoiseOutput, NoiseRole, NoiseSession, NoiseVariant, PqAuthPolicy,
 };
 use minip2p_webtransport::LIBP2P_WEBTRANSPORT_PATH;
 use minip2p_webtransport::h3::{
@@ -1373,17 +1374,29 @@ impl WtSession {
             }
         }
         let [static_secret, ephemeral_secret] = secrets;
-        let mut session = NoiseSession::new(NoiseConfig {
+        let mut session = match NoiseSession::new(NoiseConfig {
             role: NoiseRole::Responder,
             identity: self.ctx.keypair.clone(),
             static_secret,
             ephemeral_secret,
             expected_peer: None,
+            variant: NoiseVariant::Xx,
+            kem_seed: Zeroizing::new([0; 64]),
+            pq_auth: PqAuthPolicy::Prefer,
             local_extensions: Some(NoiseExtensions {
                 webtransport_certhashes: self.ctx.certhashes.clone(),
                 stream_muxers: Vec::new(),
             }),
-        });
+        }) {
+            Ok(session) => session,
+            Err(error) => {
+                self.fail(
+                    code::H3_INTERNAL_ERROR,
+                    format!("Noise start failed: {error}"),
+                );
+                return;
+            }
+        };
         if let Err(error) = session.start() {
             self.fail(
                 code::H3_INTERNAL_ERROR,

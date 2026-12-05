@@ -1,14 +1,52 @@
 //! Sans-I/O implementation of the libp2p Noise security protocol.
 //!
 //! This module implements `Noise_XX_25519_ChaChaPoly_SHA256` with libp2p's
-//! identity-key payload and two-byte big-endian message framing. It performs
+//! identity-key payload and two-byte big-endian message framing, and, with
+//! the `pq` feature, the hybrid post-quantum
+//! `Noise_XXhfs_25519+MLKEM768_ChaChaPoly_SHA256` negotiated as
+//! `NOISE_PQ_PROTOCOL_ID` (see [`NoiseVariant`]). It performs
 //! end-to-end identity verification and exposes encrypted transport bytes as a
 //! caller-driven state machine: feed it through [`NoiseSession::start`],
 //! [`NoiseSession::on_data`] and [`NoiseSession::encrypt`], then drain
 //! [`NoiseSession::poll_output`] until it returns `None`.
 //!
 //! Randomness deliberately lives outside this module: callers must provide
-//! fresh X25519 static and ephemeral secret bytes for each [`NoiseSession`].
+//! fresh X25519 static and ephemeral secret bytes, and for `XXhfs` a fresh
+//! ML-KEM seed, for each [`NoiseSession`].
+//!
+//! # `XXhfs` wire format (`noise_hfs_spec` rev 1)
+//!
+//! `XXhfs` is XX plus one ML-KEM-768 encapsulation, so it keeps XX's three
+//! messages (1.5 round trips). Lengths exclude the two-byte frame prefix:
+//!
+//! | Message | Tokens | Bytes |
+//! |---|---|---|
+//! | 1 | `-> e, e1` | 32 + 1,184 = 1,216 (empty payload) |
+//! | 2 | `<- e, ee, ekem1, s, es` | 32 + 1,104 + 48 + payload + 16 |
+//! | 3 | `-> s, se` | 48 + payload + 16 |
+//!
+//! `e1` is the initiator's ephemeral ML-KEM-768 encapsulation key, which
+//! the responder checks as FIPS 203 §7.2 requires; `ekem1` is the
+//! encrypted ciphertext, whose shared secret is mixed into the chaining key.
+//!
+//! The handshake payloads sign the transcript, not only the static key:
+//! the responder signs
+//! `"minip2p-noise-hfs-v1:responder:" || h || static_public` and the
+//! initiator `"minip2p-noise-hfs-v1:initiator:" || h || static_public`, where
+//! `h` is the handshake hash just before the payload. That hash commits to
+//! the protocol name, both ephemerals, the encapsulation key and ciphertext,
+//! and the static key, so a payload replayed from another handshake (or
+//! reflected from the other role) fails verification even when its AEAD
+//! layer decrypts. Hybrid key exchange protects recorded traffic against
+//! harvest-now-decrypt-later; under [`PqAuthPolicy::Prefer`], `XXhfs` still
+//! accepts a peer proving an Ed25519 identity. Active post-quantum peer
+//! authentication requires the remote to prove a composite ML-DSA-65 identity
+//! (`minip2p-identity`'s `pq` feature) and is enforced by
+//! [`PqAuthPolicy::Require`]; classical `/noise` keeps libp2p's
+//! `"noise-libp2p-static-key:" || static_public`.
+//!
+//! RustCrypto's `ml-kem` has not had an independent security audit; see the
+//! crate README.
 
 mod cipher;
 mod frames;
@@ -22,8 +60,12 @@ use core::fmt;
 
 use cipher::CipherState;
 use handshake::{HandshakeResult, HandshakeState};
+use minip2p_core::{PqPolicyError, validate_pq_policy};
 use minip2p_identity::{Keypair, PeerId, PublicKey, SignError};
 use thiserror::Error;
+use zeroize::Zeroizing;
+
+pub use minip2p_core::{PqAuthPolicy, PqKexPolicy};
 
 pub(crate) use cipher::TAG_LEN;
 pub use frames::{FrameDecoder, MAX_FRAME_LEN, encode_frame};
@@ -31,6 +73,16 @@ pub use payload::{NoiseExtensions, NoiseHandshakePayload};
 
 /// Multistream-select protocol identifier for libp2p Noise.
 pub const NOISE_PROTOCOL_ID: &str = "/noise";
+
+/// Multistream-select protocol identifier for hybrid post-quantum
+/// `Noise_XXhfs_25519+MLKEM768_ChaChaPoly_SHA256` with transcript-bound
+/// identity signatures ([`NoiseVariant::XxHfsMlKem768`]).
+///
+/// minip2p-specific: other libp2p implementations do not speak it, so a
+/// dialer under [`PqKexPolicy::Prefer`] falls back to [`NOISE_PROTOCOL_ID`]
+/// when the listener answers `na`.
+#[cfg(feature = "pq")]
+pub const NOISE_PQ_PROTOCOL_ID: &str = "/minip2p/noise-mlkem768-hfs/1.0.0";
 
 /// Length of the big-endian length prefix before every Noise frame.
 pub(crate) const FRAME_PREFIX_LEN: usize = 2;
@@ -45,6 +97,31 @@ pub enum NoiseRole {
     Initiator,
     /// Accepts the secure channel and sends handshake message two.
     Responder,
+}
+
+impl NoiseRole {
+    /// The role at the other end of the handshake.
+    pub fn peer(self) -> Self {
+        match self {
+            Self::Initiator => Self::Responder,
+            Self::Responder => Self::Initiator,
+        }
+    }
+}
+
+/// Which Noise handshake a [`NoiseSession`] runs.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum NoiseVariant {
+    /// libp2p's `Noise_XX_25519_ChaChaPoly_SHA256`, negotiated as
+    /// [`NOISE_PROTOCOL_ID`].
+    #[default]
+    Xx,
+    /// `Noise_XXhfs_25519+MLKEM768_ChaChaPoly_SHA256` with transcript-bound
+    /// identity signatures, negotiated as [`NOISE_PQ_PROTOCOL_ID`]; see the
+    /// [module docs](self).
+    #[cfg(feature = "pq")]
+    XxHfsMlKem768,
 }
 
 /// Immutable inputs used to create one Noise session.
@@ -63,6 +140,17 @@ pub struct NoiseConfig {
     /// Extensions sent in this side's handshake payload. `None` sends none,
     /// keeping the payload byte-identical to a plain libp2p Noise handshake.
     pub local_extensions: Option<NoiseExtensions>,
+    /// The handshake to run.
+    pub variant: NoiseVariant,
+    /// Fresh ML-KEM randomness for this session, used only by
+    /// `NoiseVariant::XxHfsMlKem768`: the initiator derives its ephemeral
+    /// ML-KEM-768 key pair from all 64 bytes, the responder encapsulates with
+    /// the first 32. Wiped on drop; [`NoiseVariant::Xx`] ignores it.
+    pub kem_seed: Zeroizing<[u8; 64]>,
+    /// Under [`PqAuthPolicy::Require`] the remote must authenticate with a
+    /// post-quantum identity, or the handshake fails with
+    /// [`NoiseError::ClassicalRemoteIdentity`].
+    pub pq_auth: PqAuthPolicy,
 }
 
 impl fmt::Debug for NoiseConfig {
@@ -75,6 +163,9 @@ impl fmt::Debug for NoiseConfig {
             .field("ephemeral_secret", &"<redacted>")
             .field("expected_peer", &self.expected_peer)
             .field("local_extensions", &self.local_extensions)
+            .field("variant", &self.variant)
+            .field("kem_seed", &"<redacted>")
+            .field("pq_auth", &self.pq_auth)
             .finish()
     }
 }
@@ -130,9 +221,18 @@ pub enum NoiseError {
     /// The payload's encoded libp2p identity key was invalid.
     #[error("invalid identity key in Noise payload")]
     InvalidIdentityKey,
-    /// The signature binding the identity key to the Noise static key failed.
+    /// The signature binding the identity key to the Noise static key (and,
+    /// for `XXhfs`, to the handshake transcript and role) failed.
     #[error("invalid identity signature in Noise payload")]
     InvalidIdentitySignature,
+    /// The remote's ML-KEM-768 encapsulation key failed the FIPS 203 §7.2
+    /// modulus check.
+    #[error("invalid ML-KEM encapsulation key in Noise handshake")]
+    InvalidKemKey,
+    /// [`PqAuthPolicy::Require`] is in force and the remote authenticated with
+    /// a classical identity.
+    #[error("remote authenticated with a classical identity under PqAuthPolicy::Require")]
+    ClassicalRemoteIdentity,
     /// The local identity could not sign the handshake payload.
     #[error("Noise identity signing failed: {0}")]
     SigningFailed(SignError),
@@ -151,6 +251,10 @@ pub enum NoiseError {
     /// A Noise cipher nonce reached its terminal value.
     #[error("Noise cipher nonce exhausted")]
     NonceExhausted,
+    /// The configuration's post-quantum policy cannot be enforced for this
+    /// handshake variant, identity, and build.
+    #[error(transparent)]
+    PqPolicy(#[from] PqPolicyError),
     /// The session previously failed and cannot process more input.
     #[error("Noise session has failed")]
     Failed,
@@ -190,20 +294,26 @@ enum State {
 }
 
 impl NoiseSession {
-    /// Creates a session from caller-supplied identity and fresh X25519 secrets.
-    pub fn new(config: NoiseConfig) -> Self {
-        Self {
-            state: State::Idle(HandshakeState::new(
-                config.role,
-                config.identity,
-                config.static_secret,
-                config.ephemeral_secret,
-                config.expected_peer,
-                config.local_extensions,
-            )),
+    /// Creates a session from caller-supplied identity and fresh secrets, or
+    /// refuses a post-quantum policy that cannot be enforced for `config`'s
+    /// variant, identity, and build ([`minip2p_core::validate_pq_policy`]).
+    pub fn new(config: NoiseConfig) -> Result<Self, NoiseError> {
+        let pq_kex = match config.variant {
+            NoiseVariant::Xx => PqKexPolicy::Classical,
+            #[cfg(feature = "pq")]
+            NoiseVariant::XxHfsMlKem768 => PqKexPolicy::Require,
+        };
+        validate_pq_policy(
+            pq_kex,
+            config.pq_auth,
+            config.identity.is_pq(),
+            cfg!(feature = "pq"),
+        )?;
+        Ok(Self {
+            state: State::Idle(HandshakeState::new(config)),
             decoder: FrameDecoder::new(),
             pending: VecDeque::new(),
-        }
+        })
     }
 
     /// Returns whether the authenticated handshake has completed and the
@@ -416,7 +526,11 @@ mod tests {
                     ephemeral_secret: [4; 32],
                     expected_peer: Some(responder_peer),
                     local_extensions: None,
-                }),
+                    variant: NoiseVariant::Xx,
+                    kem_seed: Zeroizing::new([0; 64]),
+                    pq_auth: PqAuthPolicy::Prefer,
+                })
+                .expect("valid initiator Noise config"),
                 responder: NoiseSession::new(NoiseConfig {
                     role: NoiseRole::Responder,
                     identity: responder_identity,
@@ -424,7 +538,11 @@ mod tests {
                     ephemeral_secret: [6; 32],
                     expected_peer: Some(initiator_peer),
                     local_extensions: None,
-                }),
+                    variant: NoiseVariant::Xx,
+                    kem_seed: Zeroizing::new([0; 64]),
+                    pq_auth: PqAuthPolicy::Prefer,
+                })
+                .expect("valid responder Noise config"),
                 initiator_peer,
                 responder_peer,
             }
@@ -498,7 +616,11 @@ mod tests {
             ephemeral_secret: [4; 32],
             expected_peer: Some(pair.responder_peer),
             local_extensions: initiator,
-        });
+            variant: NoiseVariant::Xx,
+            kem_seed: Zeroizing::new([0; 64]),
+            pq_auth: PqAuthPolicy::Prefer,
+        })
+        .expect("valid initiator Noise config");
         pair.responder = NoiseSession::new(NoiseConfig {
             role: NoiseRole::Responder,
             identity: Ed25519Keypair::from_secret_key_bytes([2; 32]).into(),
@@ -506,7 +628,11 @@ mod tests {
             ephemeral_secret: [6; 32],
             expected_peer: Some(pair.initiator_peer),
             local_extensions: responder,
-        });
+            variant: NoiseVariant::Xx,
+            kem_seed: Zeroizing::new([0; 64]),
+            pq_auth: PqAuthPolicy::Prefer,
+        })
+        .expect("valid responder Noise config");
         pair.initiator.start().unwrap();
         pair.responder.start().unwrap();
         let message1 = outbound(&mut pair.initiator);
@@ -638,7 +764,11 @@ mod tests {
             ephemeral_secret: [4; 32],
             expected_peer: Some(Ed25519Keypair::from_secret_key_bytes([99; 32]).peer_id()),
             local_extensions: None,
-        });
+            variant: NoiseVariant::Xx,
+            kem_seed: Zeroizing::new([0; 64]),
+            pq_auth: PqAuthPolicy::Prefer,
+        })
+        .expect("valid initiator Noise config");
         pair.initiator.start().unwrap();
         pair.responder.start().unwrap();
         let message1 = outbound(&mut pair.initiator);
@@ -765,10 +895,89 @@ mod tests {
             ephemeral_secret: [0xbb; 32],
             expected_peer: None,
             local_extensions: None,
+            variant: NoiseVariant::Xx,
+            kem_seed: Zeroizing::new([0; 64]),
+            pq_auth: PqAuthPolicy::Prefer,
         };
         let debug = alloc::format!("{config:?}");
         assert!(debug.contains("<redacted>"));
         assert!(!debug.contains("170, 170"));
         assert!(!debug.contains("187, 187"));
+    }
+
+    #[test]
+    fn rejects_strict_pq_auth_on_classical_xx() {
+        let classical = Keypair::from(Ed25519Keypair::from_secret_key_bytes([1; 32]));
+        let result = NoiseSession::new(NoiseConfig {
+            role: NoiseRole::Initiator,
+            identity: classical,
+            static_secret: [3; 32],
+            ephemeral_secret: [4; 32],
+            expected_peer: None,
+            local_extensions: None,
+            variant: NoiseVariant::Xx,
+            kem_seed: Zeroizing::new([0; 64]),
+            pq_auth: PqAuthPolicy::Require,
+        });
+        assert!(matches!(result, Err(NoiseError::PqPolicy(_))));
+
+        #[cfg(feature = "pq")]
+        {
+            use minip2p_identity::HybridKeypair;
+
+            let hybrid = Keypair::from(HybridKeypair::from_seed_bytes([1; 64]));
+            let result = NoiseSession::new(NoiseConfig {
+                role: NoiseRole::Initiator,
+                identity: hybrid,
+                static_secret: [3; 32],
+                ephemeral_secret: [4; 32],
+                expected_peer: None,
+                local_extensions: None,
+                variant: NoiseVariant::Xx,
+                kem_seed: Zeroizing::new([0; 64]),
+                pq_auth: PqAuthPolicy::Require,
+            });
+            assert_eq!(
+                result.err(),
+                Some(NoiseError::PqPolicy(PqPolicyError::AuthRequiresPqKex))
+            );
+        }
+    }
+
+    #[cfg(feature = "pq")]
+    #[test]
+    fn rejects_strict_pq_auth_with_classical_identity_on_xxhfs() {
+        use minip2p_identity::HybridKeypair;
+
+        let classical = Keypair::from(Ed25519Keypair::from_secret_key_bytes([1; 32]));
+        let rejected = NoiseSession::new(NoiseConfig {
+            role: NoiseRole::Initiator,
+            identity: classical,
+            static_secret: [3; 32],
+            ephemeral_secret: [4; 32],
+            expected_peer: None,
+            local_extensions: None,
+            variant: NoiseVariant::XxHfsMlKem768,
+            kem_seed: Zeroizing::new([5; 64]),
+            pq_auth: PqAuthPolicy::Require,
+        });
+        assert_eq!(
+            rejected.err(),
+            Some(NoiseError::PqPolicy(PqPolicyError::ClassicalLocalIdentity))
+        );
+
+        let hybrid = Keypair::from(HybridKeypair::from_seed_bytes([1; 64]));
+        NoiseSession::new(NoiseConfig {
+            role: NoiseRole::Initiator,
+            identity: hybrid,
+            static_secret: [3; 32],
+            ephemeral_secret: [4; 32],
+            expected_peer: None,
+            local_extensions: None,
+            variant: NoiseVariant::XxHfsMlKem768,
+            kem_seed: Zeroizing::new([5; 64]),
+            pq_auth: PqAuthPolicy::Require,
+        })
+        .expect("hybrid identity can enforce strict authentication on XXhfs");
     }
 }

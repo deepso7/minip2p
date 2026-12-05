@@ -160,8 +160,10 @@ impl EndpointBuilder<StdBuilderState> {
         Ok(self)
     }
 
-    /// Overrides TCP connection, buffer, timeout and Yamux limits, and the
-    /// connection-id namespace the TCP transport allocates in. Checked at bind
+    /// Overrides TCP connection, buffer, timeout and Yamux limits, the
+    /// connection-id namespace the TCP transport allocates in, and its
+    /// post-quantum policy ([`TcpConfig::pq_kex`], [`TcpConfig::pq_auth`]).
+    /// Checked at bind, before any socket is bound
     /// ([`EndpointOptionsError::InvalidLimit`]).
     ///
     /// Without this the endpoint binds with [`TcpConfig::std_default`], whose
@@ -204,7 +206,9 @@ impl EndpointBuilder<StdBuilderState> {
         self
     }
 
-    /// Overrides the relay circuits' Yamux limits. Checked at bind
+    /// Overrides the relay circuits' Yamux limits and post-quantum policy
+    /// ([`CircuitLimits::pq_kex`], [`CircuitLimits::pq_auth`]). Checked at
+    /// bind, before any socket is bound
     /// ([`EndpointOptionsError::InvalidLimit`]).
     #[cfg(feature = "relay")]
     pub fn circuit_limits(mut self, limits: CircuitLimits) -> Self {
@@ -434,6 +438,7 @@ impl EndpointBuilder<StdBuilderState> {
     /// Endpoint setup, also before binding.
     fn validate(&self) -> Result<(), BindError> {
         self.common.timeouts.validate()?;
+        self.preflight_pq_policies()?;
         #[cfg(feature = "quic")]
         if !self.common.inbound_limits.is_empty()
             && (self.state.listen_addrs.is_empty()
@@ -482,6 +487,42 @@ impl EndpointBuilder<StdBuilderState> {
             self.ca_webtransport_certificate(),
         )
         .map_err(|error| BindError::RelayServerAnnounce(Box::new(error)))?;
+        Ok(())
+    }
+
+    /// Checks the post-quantum policy of a user-supplied
+    /// [`tcp_config`](Self::tcp_config) and
+    /// [`circuit_limits`](Self::circuit_limits) against the identity the
+    /// endpoint will use (an explicit [`identity`](Self::identity), else a
+    /// freshly generated Ed25519 key) and this crate's `pq` feature, so a
+    /// policy the transports would refuse fails before QUIC binds a socket.
+    #[cfg_attr(
+        not(any(feature = "tcp", feature = "relay")),
+        expect(
+            clippy::unnecessary_wraps,
+            clippy::unused_self,
+            reason = "Only TCP and relay circuits carry a post-quantum policy here."
+        )
+    )]
+    fn preflight_pq_policies(&self) -> Result<(), EndpointOptionsError> {
+        #[cfg(any(feature = "tcp", feature = "relay"))]
+        let local_is_pq = self.state.keypair.as_ref().is_some_and(Keypair::is_pq);
+        #[cfg(feature = "tcp")]
+        crate::builder::preflight_pq_policy(
+            ["TcpConfig::pq_kex", "TcpConfig::pq_auth"],
+            self.state.tcp_config.pq_kex,
+            self.state.tcp_config.pq_auth,
+            local_is_pq,
+        )
+        .map_err(EndpointOptionsError::InvalidLimit)?;
+        #[cfg(feature = "relay")]
+        crate::builder::preflight_pq_policy(
+            ["CircuitLimits::pq_kex", "CircuitLimits::pq_auth"],
+            self.state.circuit_limits.pq_kex,
+            self.state.circuit_limits.pq_auth,
+            local_is_pq,
+        )
+        .map_err(EndpointOptionsError::InvalidLimit)?;
         Ok(())
     }
 

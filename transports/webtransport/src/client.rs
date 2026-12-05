@@ -21,7 +21,10 @@ use core::net::{Ipv4Addr, Ipv6Addr};
 use minip2p_core::platform::{Deadline, EntropySource, IoErrorKind, Now};
 use minip2p_core::{Bytes, Multiaddr, Multihash, PeerAddr, Protocol, retain_slice};
 use minip2p_identity::Keypair;
-use minip2p_secure_mux::noise::{NoiseConfig, NoiseOutput, NoiseRole, NoiseSession};
+use minip2p_secure_mux::Zeroizing;
+use minip2p_secure_mux::noise::{
+    NoiseConfig, NoiseOutput, NoiseRole, NoiseSession, NoiseVariant, PqAuthPolicy,
+};
 use minip2p_transport::{
     ConnectionCloseReason, ConnectionEndpoint, ConnectionId, ConnectionIdAllocator,
     ConnectionNamespace, ConnectionState, ConnectionToken, InvalidLimit, SendCaps, StreamId,
@@ -662,14 +665,23 @@ impl<Io: WebTransportIo, E: EntropySource> WebTransportClient<Io, E> {
             return;
         };
         let [static_secret, ephemeral_secret] = secrets;
-        let mut noise = NoiseSession::new(NoiseConfig {
+        let mut noise = match NoiseSession::new(NoiseConfig {
             role: NoiseRole::Initiator,
             identity: self.identity.clone(),
             static_secret,
             ephemeral_secret,
             expected_peer: conn.endpoint.peer_id().cloned(),
+            variant: NoiseVariant::Xx,
+            kem_seed: Zeroizing::new([0; 64]),
+            pq_auth: PqAuthPolicy::Prefer,
             local_extensions: None,
-        });
+        }) {
+            Ok(noise) => noise,
+            Err(error) => {
+                self.fail(id, format!("Noise start failed: {error}"));
+                return;
+            }
+        };
         if let Err(error) = noise.start() {
             self.fail(id, format!("Noise start failed: {error}"));
             return;

@@ -1,8 +1,10 @@
 use super::*;
 use minip2p_identity::Ed25519Keypair;
 use minip2p_multistream_select::{MultistreamOutput, MultistreamSelect};
+use minip2p_secure_mux::Zeroizing;
 use minip2p_secure_mux::noise::{
-    NOISE_PROTOCOL_ID, NoiseConfig, NoiseOutput, NoiseRole, NoiseSession,
+    NOISE_PROTOCOL_ID, NoiseConfig, NoiseOutput, NoiseRole, NoiseSession, NoiseVariant,
+    PqAuthPolicy,
 };
 use minip2p_secure_mux::{KEEPALIVE_ACK_TIMEOUT_MS, KEEPALIVE_INTERVAL_MS};
 use minip2p_test_support::InMemoryTransport;
@@ -283,19 +285,26 @@ fn identity(seed: u8) -> Keypair {
     Keypair::from(Ed25519Keypair::from_secret_key_bytes([seed; 32]))
 }
 
-fn setup_pair_with_yamux_config(
-    yamux_config: Option<YamuxConfig>,
-) -> (
+type Pair = (
     CircuitTransport<InMemoryTransport, CounterEntropy>,
     CircuitTransport<InMemoryTransport, CounterEntropy>,
     ConnectionId,
     StreamId,
     PeerId,
     PeerId,
-) {
+);
+
+fn setup_pair_with_yamux_config(yamux_config: Option<YamuxConfig>) -> Pair {
     let limits = CircuitLimits {
         yamux: yamux_config.unwrap_or_default(),
+        ..CircuitLimits::default()
     };
+    setup_pair_with_limits(limits.clone(), limits)
+}
+
+/// A circuit initiator `a` under `a_limits` and responder `b` under
+/// `b_limits`, both adopted on one bridge and not yet handshaking.
+fn setup_pair_with_limits(a_limits: CircuitLimits, b_limits: CircuitLimits) -> Pair {
     let relay = identity(9).peer_id();
     let a_identity = identity(1);
     let b_identity = identity(2);
@@ -303,10 +312,9 @@ fn setup_pair_with_yamux_config(
     let b_peer = b_identity.peer_id();
     let (inner_a, inner_b) = InMemoryTransport::pair(relay, relay);
     let inner_conn = inner_a.connection_id();
-    let mut a =
-        CircuitTransport::with_limits(inner_a, a_identity, CounterEntropy(10), limits.clone())
-            .expect("valid limits");
-    let mut b = CircuitTransport::with_limits(inner_b, b_identity, CounterEntropy(20), limits)
+    let mut a = CircuitTransport::with_limits(inner_a, a_identity, CounterEntropy(10), a_limits)
+        .expect("valid limits");
+    let mut b = CircuitTransport::with_limits(inner_b, b_identity, CounterEntropy(20), b_limits)
         .expect("valid limits");
 
     let _ = a.poll(Now::from_millis(0)).expect("initial A events");
@@ -983,7 +991,13 @@ fn adoption_processes_pipelined_selection_and_noise_message() {
     let b_peer = b_identity.peer_id();
     let (inner_a, inner_b) = InMemoryTransport::pair(relay, relay);
     let inner_conn = inner_a.connection_id();
-    let mut a = CircuitTransport::new(inner_a, a_identity.clone(), CounterEntropy(10));
+    let classical = CircuitLimits {
+        pq_kex: PqKexPolicy::Classical,
+        ..CircuitLimits::default()
+    };
+    let mut a =
+        CircuitTransport::with_limits(inner_a, a_identity.clone(), CounterEntropy(10), classical)
+            .expect("valid limits");
     let mut b = CircuitTransport::new(inner_b, b_identity, CounterEntropy(20));
     let _ = a.poll(Now::from_millis(0)).expect("initial A events");
     let _ = b.poll(Now::from_millis(0)).expect("initial B events");
@@ -1018,8 +1032,12 @@ fn adoption_processes_pipelined_selection_and_noise_message() {
         static_secret: [11; 32],
         ephemeral_secret: [12; 32],
         expected_peer: Some(b_peer),
+        variant: NoiseVariant::Xx,
+        kem_seed: Zeroizing::new([0; 64]),
+        pq_auth: PqAuthPolicy::Prefer,
         local_extensions: None,
-    });
+    })
+    .expect("valid scripted Noise config");
     scripted_noise.start().expect("scripted Noise start");
     while let Some(output) = scripted_noise.poll_output() {
         if let NoiseOutput::Outbound(bytes) = output {
@@ -2163,4 +2181,139 @@ fn an_unsent_prefix_longer_than_one_noise_frame_is_refused() {
     );
     adoption.unsent_prefix = Bytes::from(vec![0; minip2p_secure_mux::NOISE_WIRE_FRAME]);
     a.adopt_bridge(adoption).expect("one frame fits");
+}
+
+fn kex(pq_kex: PqKexPolicy) -> CircuitLimits {
+    CircuitLimits {
+        pq_kex,
+        ..CircuitLimits::default()
+    }
+}
+
+/// Delivers what `a` wrote to the bridge so far to `b`, returning the bytes.
+fn bridge_bytes_a_to_b(
+    a: &mut CircuitTransport<InMemoryTransport, CounterEntropy>,
+    b: &mut CircuitTransport<InMemoryTransport, CounterEntropy>,
+) -> Vec<u8> {
+    let _ = a.poll(Now::from_millis(0)).expect("initiator writes");
+    let mut bytes = Vec::new();
+    for event in b.inner_mut().poll(Now::from_millis(0)).expect("bridge") {
+        if let TransportEvent::StreamData { data, .. } = &event {
+            bytes.extend_from_slice(data);
+        }
+        b.handle_inner_event(event);
+    }
+    bytes
+}
+
+const MULTISTREAM_HEADER: &[u8] = b"\x13/multistream/1.0.0\n";
+const NOISE_PROPOSAL: &[u8] = b"\x07/noise\n";
+
+#[test]
+fn with_limits_rejects_strict_auth_without_strict_kex() {
+    let (inner, _) = InMemoryTransport::pair(identity(9).peer_id(), identity(9).peer_id());
+    let limits = CircuitLimits {
+        pq_auth: PqAuthPolicy::Require,
+        ..CircuitLimits::default()
+    };
+    let rejected = CircuitTransport::with_limits(inner, identity(1), CounterEntropy(1), limits);
+    assert_eq!(
+        rejected.err().map(|limit| limit.field),
+        Some("pq_auth"),
+        "PqAuthPolicy::Require needs PqKexPolicy::Require"
+    );
+}
+
+#[cfg(not(feature = "pq"))]
+#[test]
+fn with_limits_rejects_require_without_the_pq_feature() {
+    let (inner, _) = InMemoryTransport::pair(identity(9).peer_id(), identity(9).peer_id());
+    let rejected = CircuitTransport::with_limits(
+        inner,
+        identity(1),
+        CounterEntropy(1),
+        kex(PqKexPolicy::Require),
+    );
+    assert_eq!(rejected.err().map(|limit| limit.field), Some("pq_kex"));
+}
+
+#[cfg(not(feature = "pq"))]
+#[test]
+fn default_circuits_negotiate_plain_noise_without_the_pq_feature() {
+    let (mut a, mut b, circuit_id, _, a_peer, b_peer) = setup_pair();
+    let first = bridge_bytes_a_to_b(&mut a, &mut b);
+    assert_eq!(first, [MULTISTREAM_HEADER, NOISE_PROPOSAL].concat());
+    complete_handshake(&mut a, &mut b, circuit_id, &a_peer, &b_peer);
+}
+
+#[test]
+fn classical_circuits_negotiate_plain_noise() {
+    let (mut a, mut b, circuit_id, _, a_peer, b_peer) =
+        setup_pair_with_limits(kex(PqKexPolicy::Classical), kex(PqKexPolicy::Classical));
+    let first = bridge_bytes_a_to_b(&mut a, &mut b);
+    assert_eq!(first, [MULTISTREAM_HEADER, NOISE_PROPOSAL].concat());
+    complete_handshake(&mut a, &mut b, circuit_id, &a_peer, &b_peer);
+}
+
+#[cfg(feature = "pq")]
+mod pq {
+    use minip2p_identity::HybridKeypair;
+
+    use super::*;
+
+    const NOISE_PQ_PROPOSAL: &[u8] = b"\x22/minip2p/noise-mlkem768-hfs/1.0.0\n";
+
+    #[test]
+    fn with_limits_rejects_strict_auth_with_a_classical_identity() {
+        let (inner, _) = InMemoryTransport::pair(identity(9).peer_id(), identity(9).peer_id());
+        let strict = CircuitLimits {
+            pq_kex: PqKexPolicy::Require,
+            pq_auth: PqAuthPolicy::Require,
+            ..CircuitLimits::default()
+        };
+        let rejected =
+            CircuitTransport::with_limits(inner, identity(1), CounterEntropy(1), strict.clone());
+        assert_eq!(rejected.err().map(|limit| limit.field), Some("pq_auth"));
+
+        let (inner, _) = InMemoryTransport::pair(identity(9).peer_id(), identity(9).peer_id());
+        let hybrid = Keypair::from(HybridKeypair::from_seed_bytes([1; 64]));
+        CircuitTransport::with_limits(inner, hybrid, CounterEntropy(1), strict)
+            .expect("a hybrid identity can enforce strict authentication");
+    }
+
+    #[test]
+    fn default_circuits_negotiate_xxhfs() {
+        let (mut a, mut b, circuit_id, _, a_peer, b_peer) = setup_pair();
+        let first = bridge_bytes_a_to_b(&mut a, &mut b);
+        assert_eq!(first, [MULTISTREAM_HEADER, NOISE_PQ_PROPOSAL].concat());
+        complete_handshake(&mut a, &mut b, circuit_id, &a_peer, &b_peer);
+    }
+
+    #[test]
+    fn a_prefer_circuit_falls_back_to_noise_against_a_classical_responder() {
+        let (mut a, mut b, circuit_id, _, a_peer, b_peer) =
+            setup_pair_with_limits(kex(PqKexPolicy::Prefer), kex(PqKexPolicy::Classical));
+        let first = bridge_bytes_a_to_b(&mut a, &mut b);
+        assert_eq!(first, [MULTISTREAM_HEADER, NOISE_PQ_PROPOSAL].concat());
+        complete_handshake(&mut a, &mut b, circuit_id, &a_peer, &b_peer);
+    }
+
+    #[test]
+    fn a_require_circuit_refuses_a_classical_responder() {
+        let (mut a, mut b, circuit_id, _, _, _) =
+            setup_pair_with_limits(kex(PqKexPolicy::Require), kex(PqKexPolicy::Classical));
+        let mut events = Vec::new();
+        for _ in 0..8 {
+            events.extend(a.poll(Now::from_millis(0)).expect("initiator"));
+            events.extend(b.poll(Now::from_millis(0)).expect("responder"));
+        }
+        assert!(
+            !events.iter().any(|event| matches!(
+                event,
+                TransportEvent::Connected { id, .. } if *id == circuit_id
+            )),
+            "{events:?}"
+        );
+        assert!(!a.contains_circuit(circuit_id));
+    }
 }

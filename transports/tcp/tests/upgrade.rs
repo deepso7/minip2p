@@ -1887,3 +1887,197 @@ fn a_config_that_breaks_the_yamux_invariants_is_rejected() {
         .validate()
         .expect("a zero outbound cap stays valid");
 }
+
+/// The post-quantum policy: what `TcpTransport::with_config` refuses before
+/// anything is dialed, and which Noise handshake two transports agree on
+/// under each `PqKexPolicy`.
+mod pq_policy {
+    use minip2p_identity::Keypair;
+    use minip2p_secure_mux::{PqAuthPolicy, PqKexPolicy};
+    use minip2p_transport::InvalidLimit;
+
+    use super::*;
+
+    fn ed25519(seed: u8) -> Keypair {
+        Ed25519Keypair::from_secret_key_bytes([seed; 32]).into()
+    }
+
+    fn policy(pq_kex: PqKexPolicy, pq_auth: PqAuthPolicy) -> TcpConfig {
+        TcpConfig {
+            pq_kex,
+            pq_auth,
+            ..TcpConfig::default()
+        }
+    }
+
+    fn build(net: &VirtualNetwork, key: Keypair, config: TcpConfig) -> Result<Node, InvalidLimit> {
+        TcpTransport::with_config(net.provider(), key, CountingEntropy(1), config)
+    }
+
+    #[test]
+    fn new_is_infallible_under_the_default_policy() {
+        let net = VirtualNetwork::new();
+        let default = TcpConfig::default();
+        assert_eq!(
+            (default.pq_kex, default.pq_auth),
+            (PqKexPolicy::Prefer, PqAuthPolicy::Prefer)
+        );
+        let transport = TcpTransport::new(net.provider(), ed25519(1), CountingEntropy(1));
+        assert!(transport.connection_ids().is_empty());
+    }
+
+    #[test]
+    fn with_config_rejects_strict_auth_without_strict_kex() {
+        let net = VirtualNetwork::new();
+        for pq_kex in [PqKexPolicy::Prefer, PqKexPolicy::Classical] {
+            let rejected = build(&net, ed25519(1), policy(pq_kex, PqAuthPolicy::Require));
+            assert_eq!(rejected.err().map(|limit| limit.field), Some("pq_auth"));
+        }
+    }
+
+    #[cfg(not(feature = "pq"))]
+    #[test]
+    fn with_config_rejects_require_without_the_pq_feature() {
+        let net = VirtualNetwork::new();
+        let rejected = build(
+            &net,
+            ed25519(1),
+            policy(PqKexPolicy::Require, PqAuthPolicy::Prefer),
+        );
+        assert_eq!(rejected.err().map(|limit| limit.field), Some("pq_kex"));
+    }
+
+    #[cfg(not(feature = "pq"))]
+    #[test]
+    fn default_dialer_proposes_plain_noise_without_the_pq_feature() {
+        use minip2p_tcp::{TcpEvent, TcpProvider};
+
+        let net = VirtualNetwork::new();
+        let mut raw_listener = net.provider();
+        let address: Multiaddr = LISTEN_ADDR.parse().expect("address");
+        raw_listener.listen(&address).expect("raw listener binds");
+        let mut dialer = TcpTransport::new(net.provider(), ed25519(1), CountingEntropy(1));
+        let target = PeerAddr::new(address, ed25519(2).peer_id()).expect("target");
+        dialer.dial(&target).expect("dial starts");
+
+        let mut received = Vec::new();
+        for _ in 0..8 {
+            let _ = dialer.poll(Now::from_millis(0)).expect("dialer polls");
+            for event in raw_listener.poll(Now::from_millis(0)).expect("raw polls") {
+                if let TcpEvent::Received { data, .. } = event {
+                    received.extend_from_slice(&data);
+                }
+            }
+            if !received.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(received, b"\x13/multistream/1.0.0\n\x07/noise\n");
+    }
+
+    #[cfg(feature = "pq")]
+    mod pq {
+        use minip2p_identity::HybridKeypair;
+
+        use super::*;
+
+        fn hybrid(seed: u8) -> Keypair {
+            Keypair::from(HybridKeypair::from_seed_bytes([seed; 64]))
+        }
+
+        /// Dials `listener_key` under `listener` from `dialer_key` under
+        /// `dialer`, and reports whether each side connected.
+        fn connect(
+            (dialer_key, dialer): (Keypair, TcpConfig),
+            (listener_key, listener): (Keypair, TcpConfig),
+        ) -> (bool, bool) {
+            let net = VirtualNetwork::new();
+            let listener_peer = listener_key.peer_id();
+            let mut dialer = build(&net, dialer_key, dialer).expect("valid dialer");
+            let mut listener = build(&net, listener_key, listener).expect("valid listener");
+            let address: Multiaddr = LISTEN_ADDR.parse().expect("address");
+            listener.listen(&address).expect("listener binds");
+            let target = PeerAddr::new(address, listener_peer).expect("target");
+            let id = dialer.dial(&target).expect("dial starts");
+
+            let connected = |events: &[TransportEvent], id: Option<ConnectionId>| {
+                events.iter().any(|event| {
+                    matches!(event, TransportEvent::Connected { id: found, .. }
+                        if id.is_none_or(|id| *found == id))
+                })
+            };
+            let (mut dialer_events, mut listener_events) = (Vec::new(), Vec::new());
+            for _ in 0..512 {
+                dialer_events.extend(dialer.poll(Now::from_millis(0)).expect("dialer"));
+                listener_events.extend(listener.poll(Now::from_millis(0)).expect("listener"));
+            }
+            (
+                connected(&dialer_events, Some(id)),
+                connected(&listener_events, None),
+            )
+        }
+
+        #[test]
+        fn with_config_rejects_strict_auth_with_a_classical_identity() {
+            let net = VirtualNetwork::new();
+            let strict = policy(PqKexPolicy::Require, PqAuthPolicy::Require);
+            let rejected = build(&net, ed25519(1), strict.clone());
+            assert_eq!(rejected.err().map(|limit| limit.field), Some("pq_auth"));
+            build(&net, hybrid(1), strict)
+                .expect("a hybrid identity can enforce strict authentication");
+        }
+
+        #[test]
+        fn default_nodes_connect() {
+            assert_eq!(
+                connect(
+                    (ed25519(1), TcpConfig::default()),
+                    (ed25519(2), TcpConfig::default())
+                ),
+                (true, true)
+            );
+        }
+
+        #[test]
+        fn a_prefer_dialer_reaches_a_classical_listener() {
+            let classical = policy(PqKexPolicy::Classical, PqAuthPolicy::Prefer);
+            assert_eq!(
+                connect((ed25519(1), TcpConfig::default()), (ed25519(2), classical)),
+                (true, true)
+            );
+        }
+
+        #[test]
+        fn a_require_dialer_refuses_a_classical_listener() {
+            let require = policy(PqKexPolicy::Require, PqAuthPolicy::Prefer);
+            let classical = policy(PqKexPolicy::Classical, PqAuthPolicy::Prefer);
+            assert_eq!(
+                connect((ed25519(1), require), (ed25519(2), classical)),
+                (false, false)
+            );
+        }
+
+        #[test]
+        fn strict_nodes_connect_only_with_hybrid_peers() {
+            let strict = policy(PqKexPolicy::Require, PqAuthPolicy::Require);
+            let require_kex = policy(PqKexPolicy::Require, PqAuthPolicy::Prefer);
+            assert_eq!(
+                connect((hybrid(1), strict.clone()), (hybrid(2), strict.clone())),
+                (true, true)
+            );
+            assert_eq!(
+                connect(
+                    (hybrid(1), strict.clone()),
+                    (ed25519(2), require_kex.clone())
+                ),
+                (false, false),
+                "a strict dialer refuses a classical listener"
+            );
+            assert_eq!(
+                connect((ed25519(1), require_kex), (hybrid(2), strict)),
+                (false, false),
+                "a strict listener refuses a classical dialer"
+            );
+        }
+    }
+}

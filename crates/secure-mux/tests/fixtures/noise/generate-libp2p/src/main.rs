@@ -8,7 +8,10 @@ use futures::io::{AsyncRead, AsyncWrite};
 use futures::task::noop_waker;
 use libp2p_core::upgrade::OutboundConnectionUpgrade;
 use minip2p_identity::Ed25519Keypair;
-use minip2p_secure_mux::noise::{NoiseConfig, NoiseOutput, NoiseRole, NoiseSession};
+use minip2p_secure_mux::Zeroizing;
+use minip2p_secure_mux::noise::{
+    NoiseConfig, NoiseOutput, NoiseRole, NoiseSession, NoiseVariant, PqAuthPolicy,
+};
 
 #[derive(Default)]
 struct Buffers {
@@ -89,12 +92,14 @@ fn main() {
         static_secret: [22; 32],
         ephemeral_secret: [23; 32],
         expected_peer: None,
+        variant: NoiseVariant::Xx,
+        kem_seed: Zeroizing::new([0; 64]),
+        pq_auth: PqAuthPolicy::Prefer,
         local_extensions: None,
-    });
+    })
+    .unwrap();
     responder.start().unwrap();
-    responder
-        .on_data(message1.clone())
-        .unwrap();
+    responder.on_data(message1.clone()).unwrap();
     let message2 = take_outbound(&mut responder);
 
     let responder_identity = Ed25519Keypair::from_secret_key_bytes([21; 32]);
@@ -126,9 +131,7 @@ fn main() {
     assert!(matches!(result, Poll::Ready(Ok(_))), "{result:?}");
     let message3 = io.take_outgoing();
 
-    responder
-        .on_data(message3.clone())
-        .unwrap();
+    responder.on_data(message3.clone()).unwrap();
     let verified_peer = match responder.poll_output().unwrap() {
         NoiseOutput::HandshakeComplete { peer, .. } => peer,
         output => panic!("unexpected output: {output:?}"),
