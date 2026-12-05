@@ -4,10 +4,13 @@
 //! [`NoiseVariant::XxHfsMlKem768`] (feature `pq`) is
 //! `Noise_XXhfs_25519+MLKEM768_ChaChaPoly_SHA256` (`noise_hfs_spec` rev 1):
 //! XX with an ML-KEM-768 key encapsulation mixed into the chaining key
-//! between `ee` and `s`, so the session keys stay secret unless both X25519
-//! and ML-KEM-768 are broken. Its handshake payloads sign the transcript hash
-//! with a role label rather than only the static key; see
-//! [`Binding::Transcript`].
+//! between `ee` and `s`, protecting recorded session traffic unless both
+//! X25519 and ML-KEM-768 are broken. Its handshake payloads sign the
+//! transcript hash with a role label rather than only the static key (see
+//! [`Binding::Transcript`]); under [`PqAuthPolicy::Prefer`] a peer proving an
+//! Ed25519 identity is still accepted, while active post-quantum peer
+//! authentication requires a composite remote identity and is enforced by
+//! [`PqAuthPolicy::Require`].
 
 #[cfg(feature = "pq")]
 use alloc::boxed::Box;
@@ -335,20 +338,21 @@ impl HandshakeState {
         encapsulation_key: &EncapsulationKey<MlKem768>,
     ) -> Result<Vec<u8>, NoiseError> {
         debug_assert_eq!(self.role, NoiseRole::Responder);
-        let mut out = self.write_hfs_message2_tokens(remote_e, encapsulation_key)?;
-        let local_s_public = public_key(self.local_static);
+        let (mut out, local_s_public) =
+            self.write_hfs_message2_tokens(remote_e, encapsulation_key)?;
         self.write_payload(&mut out, local_s_public)?;
         self.step = Step::ResponderReadMessage3;
         Ok(out)
     }
 
-    /// The tokens of `XXhfs` message 2, without its payload.
+    /// The tokens of `XXhfs` message 2, without its payload, paired with the
+    /// local static public key written by `s`.
     #[cfg(feature = "pq")]
     fn write_hfs_message2_tokens(
         &mut self,
         remote_e: [u8; 32],
         encapsulation_key: &EncapsulationKey<MlKem768>,
-    ) -> Result<Vec<u8>, NoiseError> {
+    ) -> Result<(Vec<u8>, [u8; 32]), NoiseError> {
         let local_e_public = public_key(self.local_ephemeral);
         let mut out = local_e_public.to_vec();
         self.symmetric.mix_hash(&local_e_public);
@@ -364,8 +368,8 @@ impl HandshakeState {
             .encrypt_and_hash(&mut out, ciphertext.as_slice())?;
         self.symmetric.mix_key(shared_secret.as_slice())?;
 
-        self.write_s(&mut out, remote_e)?;
-        Ok(out)
+        let local_s_public = self.write_s(&mut out, remote_e)?;
+        Ok((out, local_s_public))
     }
 
     /// Reads `XXhfs` message 2, returning the remote ephemeral key that
@@ -1142,10 +1146,9 @@ mod tests {
             let message1 = initiator_a.start().expect("start").expect("message 1");
             let (remote_e, encapsulation_key) =
                 responder_a.read_hfs_message1(&message1).expect("message 1");
-            let mut message2 = responder_a
+            let (mut message2, local_s) = responder_a
                 .write_hfs_message2_tokens(remote_e, &encapsulation_key)
                 .expect("tokens");
-            let local_s = public_key(responder_a.local_static);
             let captured = responder_a
                 .local_payload(local_s, responder_a.binding(NoiseRole::Responder))
                 .expect("payload");
@@ -1163,7 +1166,7 @@ mod tests {
             let message1 = initiator_b.start().expect("start").expect("message 1");
             let (remote_e, encapsulation_key) =
                 responder_b.read_hfs_message1(&message1).expect("message 1");
-            let mut message2 = responder_b
+            let (mut message2, _) = responder_b
                 .write_hfs_message2_tokens(remote_e, &encapsulation_key)
                 .expect("tokens");
             responder_b

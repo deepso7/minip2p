@@ -88,10 +88,16 @@ fn exchange(dialer: &mut SecureMuxSession, listener: &mut SecureMuxSession) -> R
         }
         run.listener_events
             .extend(core::iter::from_fn(|| listener.poll_output()));
+        run.dialer_events
+            .extend(core::iter::from_fn(|| dialer.poll_output()));
         if !moved || run.dialer_error.is_some() || run.listener_error.is_some() {
             break;
         }
     }
+    run.dialer_events
+        .extend(core::iter::from_fn(|| dialer.poll_output()));
+    run.listener_events
+        .extend(core::iter::from_fn(|| listener.poll_output()));
     run
 }
 
@@ -275,9 +281,13 @@ mod pq {
         let error = run.dialer_error.expect("the dialer fails");
         assert!(error.contains("did not negotiate Noise"), "{error}");
         assert!(!established(&run.dialer_events));
+        let mut all_dialer_writes = run.dialer_wrote.concat();
+        while let Ok(Some(bytes)) = dialer.poll_write() {
+            all_dialer_writes.extend_from_slice(&bytes);
+        }
         assert!(
-            !run.dialer_wrote.concat().ends_with(NOISE),
-            "no `/noise` proposal under Require"
+            find(&all_dialer_writes, NOISE).is_none(),
+            "no `/noise` proposal under Require: {all_dialer_writes:?}"
         );
     }
 
@@ -314,16 +324,29 @@ mod pq {
         reply.extend_from_slice(&[0xaa; 32]);
         let failed = dialer.handle_input(reply);
         assert!(
-            matches!(failed, Err(SessionError::Protocol(ref reason)) if reason.contains("Noise")),
+            matches!(
+                failed,
+                Err(SessionError::Protocol(ref reason))
+                    if reason.contains("Noise message 2 is too short")
+            ),
             "{failed:?}"
         );
 
-        let after = core::iter::from_fn(|| dialer.poll_write().expect("write"))
-            .flatten()
-            .collect::<Vec<_>>();
+        let after = core::iter::from_fn(|| dialer.poll_write().expect("write")).collect::<Vec<_>>();
         assert!(
-            find(&after, NOISE).is_none(),
-            "nothing proposes `/noise` after XXhfs was selected: {after:?}"
+            after.iter().any(|write| {
+                write
+                    .split_first_chunk::<2>()
+                    .is_some_and(|(prefix, frame)| {
+                        usize::from(u16::from_be_bytes(*prefix)) == 1216 && frame.len() == 1216
+                    })
+            }),
+            "expected queued XXhfs message 1 before the short message 2 failed: {after:?}"
+        );
+        let flattened = after.concat();
+        assert!(
+            find(&flattened, NOISE).is_none(),
+            "nothing proposes `/noise` after XXhfs was selected: {flattened:?}"
         );
         assert!(
             dialer.handle_input(NA.to_vec()).is_err(),

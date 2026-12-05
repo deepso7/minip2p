@@ -37,9 +37,12 @@
 //! the protocol name, both ephemerals, the encapsulation key and ciphertext,
 //! and the static key, so a payload replayed from another handshake (or
 //! reflected from the other role) fails verification even when its AEAD
-//! layer decrypts. With a composite ML-DSA-65 identity
-//! (`minip2p-identity`'s `pq` feature) this is live post-quantum
-//! authentication; classical `/noise` keeps libp2p's
+//! layer decrypts. Hybrid key exchange protects recorded traffic against
+//! harvest-now-decrypt-later; under [`PqAuthPolicy::Prefer`], `XXhfs` still
+//! accepts a peer proving an Ed25519 identity. Active post-quantum peer
+//! authentication requires the remote to prove a composite ML-DSA-65 identity
+//! (`minip2p-identity`'s `pq` feature) and is enforced by
+//! [`PqAuthPolicy::Require`]; classical `/noise` keeps libp2p's
 //! `"noise-libp2p-static-key:" || static_public`.
 //!
 //! RustCrypto's `ml-kem` has not had an independent security audit; see the

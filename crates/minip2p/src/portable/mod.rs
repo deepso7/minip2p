@@ -611,6 +611,7 @@ impl<D: smoltcp::phy::Device, E: EntropySource, C: Clock>
             mdns,
         } = self.state;
         let identity = portable.identity.clone();
+        tcp_config.validate()?;
         crate::builder::preflight_pq_policy(
             ["TcpConfig::pq_kex", "TcpConfig::pq_auth"],
             tcp_config.pq_kex,
@@ -618,12 +619,15 @@ impl<D: smoltcp::phy::Device, E: EntropySource, C: Clock>
             identity.is_pq(),
         )?;
         #[cfg(feature = "relay")]
-        crate::builder::preflight_pq_policy(
-            ["CircuitLimits::pq_kex", "CircuitLimits::pq_auth"],
-            circuit_limits.pq_kex,
-            circuit_limits.pq_auth,
-            identity.is_pq(),
-        )?;
+        {
+            circuit_limits.validate()?;
+            crate::builder::preflight_pq_policy(
+                ["CircuitLimits::pq_kex", "CircuitLimits::pq_auth"],
+                circuit_limits.pq_kex,
+                circuit_limits.pq_auth,
+                identity.is_pq(),
+            )?;
+        }
         let mut portable = EndpointBuilder {
             common: self.common,
             state: portable,
