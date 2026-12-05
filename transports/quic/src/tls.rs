@@ -10,6 +10,13 @@
 //! A socket that also serves WebTransport offers ALPN `libp2p` and `h3`,
 //! picks its certificate by ALPN, and makes the client certificate optional;
 //! the connection then requires one for `libp2p` once ALPN is known.
+//!
+//! The provider's key-exchange groups follow the node's [`PqKexPolicy`]: with
+//! the `pq` feature, `Prefer` offers `X25519MLKEM768` first and keeps the
+//! classical groups, `Require` offers it alone, and `Classical` (or a build
+//! without `pq`) keeps `ring`'s default groups. TLS 1.3 resumption is off on
+//! both sides (no session storage, no tickets, no client resumption), so every
+//! handshake runs a fresh key exchange under the configured groups.
 
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -17,11 +24,11 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::{QuicBindError, QuicTlsStage};
-use minip2p_core::PeerId;
+use minip2p_core::{PeerId, PqAuthPolicy, PqKexPolicy, PqPolicyError, validate_pq_policy};
 use minip2p_identity::Ed25519Keypair;
 use rustls::client::Resumption;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
+use rustls::crypto::{CryptoProvider, SupportedKxGroup, WebPkiSupportedAlgorithms};
 use rustls::pki_types::{
     CertificateDer, PrivateKeyDer, ServerName, SubjectPublicKeyInfoDer, UnixTime,
 };
@@ -37,6 +44,48 @@ use rustls::{
 pub(crate) const ALPN: &[u8] = b"libp2p";
 /// The ALPN protocol id of HTTP/3, which WebTransport runs on.
 pub(crate) const H3_ALPN: &[u8] = b"h3";
+
+/// The TLS key-exchange groups a [`QuicTransport`](crate::QuicTransport)
+/// offers and accepts under `policy`, in preference order.
+///
+/// With the `pq` feature: [`PqKexPolicy::Prefer`] is `X25519MLKEM768`
+/// (RFC 10024, pure-Rust ML-KEM-768 with `ring`'s X25519), X25519, P-256,
+/// P-384; [`PqKexPolicy::Require`] is `X25519MLKEM768` alone; and
+/// [`PqKexPolicy::Classical`] is `ring`'s default groups. Without `pq`,
+/// [`PqKexPolicy::Prefer`] and [`PqKexPolicy::Classical`] yield `ring`'s
+/// defaults, while [`PqKexPolicy::Require`] fails with
+/// [`PqPolicyError::NotCompiledIn`]. Useful for building a rustls config that
+/// matches the transport, such as a test client.
+#[cfg(feature = "pq")]
+pub fn kx_groups(policy: PqKexPolicy) -> Result<Vec<&'static dyn SupportedKxGroup>, PqPolicyError> {
+    use rustls::crypto::ring::kx_group::{SECP256R1, SECP384R1, X25519};
+    validate_pq_policy(policy, PqAuthPolicy::Prefer, false, true)?;
+    Ok(match policy {
+        PqKexPolicy::Prefer => vec![&crate::pq_kx::X25519_MLKEM768, X25519, SECP256R1, SECP384R1],
+        PqKexPolicy::Require => vec![&crate::pq_kx::X25519_MLKEM768],
+        PqKexPolicy::Classical => rustls::crypto::ring::default_provider().kx_groups,
+    })
+}
+
+/// The TLS key-exchange groups a [`QuicTransport`](crate::QuicTransport)
+/// offers and accepts under `policy`, in preference order.
+///
+/// This build lacks the `pq` feature, so [`PqKexPolicy::Prefer`] and
+/// [`PqKexPolicy::Classical`] yield `ring`'s default groups, while
+/// [`PqKexPolicy::Require`] fails with [`PqPolicyError::NotCompiledIn`].
+#[cfg(not(feature = "pq"))]
+pub fn kx_groups(policy: PqKexPolicy) -> Result<Vec<&'static dyn SupportedKxGroup>, PqPolicyError> {
+    validate_pq_policy(policy, PqAuthPolicy::Prefer, false, false)?;
+    Ok(rustls::crypto::ring::default_provider().kx_groups)
+}
+
+/// The `ring` provider with the key-exchange groups `policy` allows.
+pub(crate) fn crypto_provider(policy: PqKexPolicy) -> Result<CryptoProvider, PqPolicyError> {
+    Ok(CryptoProvider {
+        kx_groups: kx_groups(policy)?,
+        ..rustls::crypto::ring::default_provider()
+    })
+}
 
 /// Wall-clock time since the Unix epoch, or zero if the clock reads earlier.
 pub(crate) fn system_time() -> Duration {
@@ -277,12 +326,14 @@ pub(crate) struct TlsIdentity {
 
 impl TlsIdentity {
     /// Generates a libp2p certificate for `keypair`; `time` is the clock the
-    /// verifiers check certificate validity against.
+    /// verifiers check certificate validity against, and `pq_kex` picks the
+    /// key-exchange groups every config built from it offers.
     pub(crate) fn new(
         keypair: &Ed25519Keypair,
         time: Arc<HostTime>,
+        pq_kex: PqKexPolicy,
     ) -> Result<Self, QuicBindError> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(crypto_provider(pq_kex).map_err(QuicBindError::PqPolicy)?);
         let (cert, key) =
             minip2p_tls::generate_certificate(keypair).map_err(QuicBindError::Certificate)?;
         let key = PrivateKeyDer::try_from(key)
@@ -462,7 +513,8 @@ mod tests {
 
     fn identity(time: &Arc<HostTime>) -> (TlsIdentity, PeerId) {
         let keypair = Ed25519Keypair::generate();
-        let identity = TlsIdentity::new(&keypair, Arc::clone(time)).expect("identity");
+        let identity =
+            TlsIdentity::new(&keypair, Arc::clone(time), PqKexPolicy::default()).expect("identity");
         (identity, keypair.peer_id())
     }
 
@@ -471,14 +523,22 @@ mod tests {
         client: rustls::ClientConfig,
         server: rustls::ServerConfig,
     ) -> Result<(), rustls::Error> {
+        connect(Arc::new(client), Arc::new(server)).map(|_| ())
+    }
+
+    /// Runs a TLS handshake in memory and returns both finished ends.
+    fn connect(
+        client: Arc<rustls::ClientConfig>,
+        server: Arc<rustls::ServerConfig>,
+    ) -> Result<(ClientConnection, ServerConnection), rustls::Error> {
         let name = ServerName::try_from("l").map_err(|e| rustls::Error::General(e.to_string()))?;
-        let mut client = ClientConnection::new(Arc::new(client), name)?;
-        let mut server = ServerConnection::new(Arc::new(server))?;
+        let mut client = ClientConnection::new(client, name)?;
+        let mut server = ServerConnection::new(server)?;
         for _ in 0..10 {
             transfer(&mut *client, &mut *server)?;
             transfer(&mut *server, &mut *client)?;
             if !client.is_handshaking() && !server.is_handshaking() {
-                return Ok(());
+                return Ok((client, server));
             }
         }
         Err(rustls::Error::General("handshake did not finish".into()))
@@ -655,5 +715,195 @@ mod tests {
             listener.server_config().expect("server"),
         ));
         assert!(message.contains("peer id mismatch"), "{message}");
+    }
+
+    fn identity_with(time: &Arc<HostTime>, pq_kex: PqKexPolicy) -> (TlsIdentity, PeerId) {
+        let keypair = Ed25519Keypair::generate();
+        let identity = TlsIdentity::new(&keypair, Arc::clone(time), pq_kex).expect("identity");
+        (identity, keypair.peer_id())
+    }
+
+    /// Each end's view of a handshake: the group it negotiated and whether
+    /// it took a HelloRetryRequest.
+    type Negotiated = [(Option<rustls::NamedGroup>, Option<rustls::HandshakeKind>); 2];
+
+    /// Both ends agreeing on `group` and `kind`.
+    fn both(group: rustls::NamedGroup, kind: rustls::HandshakeKind) -> Negotiated {
+        [(Some(group), Some(kind)); 2]
+    }
+
+    /// Runs a handshake between a dialer and a listener under the given
+    /// policies.
+    fn negotiate(dialer: PqKexPolicy, listener: PqKexPolicy) -> Result<Negotiated, rustls::Error> {
+        let time = Arc::new(HostTime::default());
+        let (dialer, _) = identity_with(&time, dialer);
+        let (listener, listener_id) = identity_with(&time, listener);
+        let (client, server) = connect(
+            Arc::new(dialer.client_config(Some(listener_id))?),
+            Arc::new(listener.server_config()?),
+        )?;
+        Ok([
+            (
+                client.negotiated_key_exchange_group().map(|g| g.name()),
+                client.handshake_kind(),
+            ),
+            (
+                server.negotiated_key_exchange_group().map(|g| g.name()),
+                server.handshake_kind(),
+            ),
+        ])
+    }
+
+    #[test]
+    fn classical_policies_negotiate_x25519() {
+        assert_eq!(
+            negotiate(PqKexPolicy::Classical, PqKexPolicy::Classical).expect("handshake"),
+            both(rustls::NamedGroup::X25519, rustls::HandshakeKind::Full)
+        );
+    }
+
+    #[test]
+    fn resumption_is_disabled_so_every_handshake_is_full() {
+        let time = Arc::new(HostTime::default());
+        let (dialer, _) = identity(&time);
+        let (listener, _) = identity(&time);
+        let client = Arc::new(dialer.client_config(None).expect("client"));
+        let server = Arc::new(listener.server_config().expect("server"));
+        assert_eq!(server.send_tls13_tickets, 0);
+        for _ in 0..2 {
+            let (client, server) =
+                connect(Arc::clone(&client), Arc::clone(&server)).expect("handshake");
+            assert_eq!(client.handshake_kind(), Some(rustls::HandshakeKind::Full));
+            assert_eq!(server.handshake_kind(), Some(rustls::HandshakeKind::Full));
+        }
+    }
+
+    #[cfg(not(feature = "pq"))]
+    #[test]
+    fn without_pq_prefer_and_classical_use_classical_and_require_fails() {
+        for policy in [PqKexPolicy::Prefer, PqKexPolicy::Classical] {
+            assert_eq!(
+                negotiate(policy, policy).expect("handshake"),
+                both(rustls::NamedGroup::X25519, rustls::HandshakeKind::Full)
+            );
+        }
+        assert!(matches!(
+            kx_groups(PqKexPolicy::Require),
+            Err(PqPolicyError::NotCompiledIn)
+        ));
+    }
+
+    #[cfg(feature = "pq")]
+    mod pq {
+        use super::*;
+        use rustls::{HandshakeKind, NamedGroup};
+
+        fn groups(policy: PqKexPolicy) -> Vec<NamedGroup> {
+            kx_groups(policy)
+                .expect("pq policy groups")
+                .iter()
+                .map(|group| group.name())
+                .collect()
+        }
+
+        #[test]
+        fn each_policy_offers_its_groups_in_order() {
+            assert_eq!(
+                groups(PqKexPolicy::Prefer),
+                [
+                    NamedGroup::X25519MLKEM768,
+                    NamedGroup::X25519,
+                    NamedGroup::secp256r1,
+                    NamedGroup::secp384r1
+                ]
+            );
+            assert_eq!(groups(PqKexPolicy::Require), [NamedGroup::X25519MLKEM768]);
+            assert!(!groups(PqKexPolicy::Classical).contains(&NamedGroup::X25519MLKEM768));
+        }
+
+        #[test]
+        fn prefer_and_prefer_negotiate_the_hybrid_group() {
+            assert_eq!(
+                negotiate(PqKexPolicy::Prefer, PqKexPolicy::Prefer).expect("handshake"),
+                both(NamedGroup::X25519MLKEM768, HandshakeKind::Full)
+            );
+        }
+
+        #[test]
+        fn prefer_and_classical_negotiate_x25519_without_a_retry() {
+            for (dialer, listener) in [
+                (PqKexPolicy::Prefer, PqKexPolicy::Classical),
+                (PqKexPolicy::Classical, PqKexPolicy::Prefer),
+            ] {
+                assert_eq!(
+                    negotiate(dialer, listener).expect("handshake"),
+                    both(NamedGroup::X25519, HandshakeKind::Full),
+                    "{dialer:?} -> {listener:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn require_and_prefer_negotiate_the_hybrid_group() {
+            for (dialer, listener) in [
+                (PqKexPolicy::Require, PqKexPolicy::Prefer),
+                (PqKexPolicy::Prefer, PqKexPolicy::Require),
+                (PqKexPolicy::Require, PqKexPolicy::Require),
+            ] {
+                assert_eq!(
+                    negotiate(dialer, listener).expect("handshake"),
+                    both(NamedGroup::X25519MLKEM768, HandshakeKind::Full),
+                    "{dialer:?} -> {listener:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn require_and_classical_never_complete() {
+            for (dialer, listener) in [
+                (PqKexPolicy::Require, PqKexPolicy::Classical),
+                (PqKexPolicy::Classical, PqKexPolicy::Require),
+            ] {
+                let result = negotiate(dialer, listener);
+                assert!(
+                    matches!(
+                        result,
+                        Err(rustls::Error::PeerIncompatible(_) | rustls::Error::AlertReceived(_))
+                    ),
+                    "{dialer:?} -> {listener:?}: {result:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_dual_alpn_listener_negotiates_the_hybrid_group_for_libp2p() {
+            let time = Arc::new(HostTime::default());
+            let (dialer, _) = identity_with(&time, PqKexPolicy::Prefer);
+            let keypair = Ed25519Keypair::generate();
+            let listener =
+                TlsIdentity::new(&keypair, Arc::clone(&time), PqKexPolicy::Prefer).expect("id");
+            let certificate = Arc::new(RwLock::new(
+                listener.webtransport_key(&keypair, 2_000).expect("wt key"),
+            ));
+            let server = Arc::new(
+                listener
+                    .webtransport_server_config(certificate, true)
+                    .expect("server"),
+            );
+            let (client, _) = connect(
+                Arc::new(
+                    dialer
+                        .client_config(Some(keypair.peer_id()))
+                        .expect("client"),
+                ),
+                Arc::clone(&server),
+            )
+            .expect("libp2p handshake");
+            assert_eq!(
+                client.negotiated_key_exchange_group().map(|g| g.name()),
+                Some(NamedGroup::X25519MLKEM768)
+            );
+            assert_eq!(client.alpn_protocol(), Some(ALPN));
+        }
     }
 }

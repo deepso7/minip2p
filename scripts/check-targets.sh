@@ -22,7 +22,7 @@ nostd() {
     -p minip2p-nat -p minip2p-webtransport -p minip2p-rs
   run cargo check --no-default-features --features smoltcp --target "$target" -p minip2p-tcp -p minip2p-mdns -p minip2p-rs
   local features
-  for features in smoltcp,pubsub autonat relay relay,pubsub relay-server mdns,discovery,relay smoltcp,relay,discovery,relay-server; do
+  for features in smoltcp,pubsub autonat relay relay,pubsub relay-server mdns,discovery,relay smoltcp,relay,discovery,relay-server pq; do
     run cargo check --no-default-features --features "$features" --target "$target" -p minip2p-rs
   done
 }

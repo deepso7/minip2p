@@ -184,6 +184,61 @@ fn a_client_connects_and_both_ends_agree_who_and_which_connection() {
     assert_ne!(server_end.transport().protocols().get(1), Some(&port));
 }
 
+#[cfg(feature = "pq")]
+#[test]
+fn an_h3_client_requiring_the_hybrid_group_connects_with_a_p256_certificate() {
+    let mut server = server();
+    let signatures = std::sync::Arc::default();
+    let mut client = client(Options {
+        kx_groups: Some(
+            minip2p_quic::tls_kx_groups(minip2p_quic::PqKexPolicy::Require).expect("pq groups"),
+        ),
+        handshake_signatures: std::sync::Arc::clone(&signatures),
+        ..Options::default()
+    });
+    let mut seen = Seen::default();
+
+    let (_, client_end) = connect(&mut server, &mut client, &mut seen);
+
+    assert_eq!(client_end.peer_id(), Some(&server.local_peer_id()));
+    assert_eq!(
+        *signatures.lock().expect("signature log"),
+        [rustls::SignatureScheme::ECDSA_NISTP256_SHA256]
+    );
+}
+
+#[cfg(feature = "pq")]
+#[test]
+fn an_h3_client_requiring_the_hybrid_group_cannot_reach_a_classical_listener() {
+    let mut config = QuicNodeConfig::generate();
+    config.pq_kex = minip2p_quic::PqKexPolicy::Classical;
+    let mut server = server_with(config);
+    server.listen_on_bound_addrs().expect("listen");
+    let wire = Wire::default();
+    let mut client = client(Options {
+        kx_groups: Some(
+            minip2p_quic::tls_kx_groups(minip2p_quic::PqKexPolicy::Require).expect("pq groups"),
+        ),
+        wire: wire.clone(),
+        ..Options::default()
+    });
+    let mut seen = Seen::default();
+    client.dial(&webtransport_addr(&server)).expect("dial");
+    drive(
+        &mut server,
+        &mut client,
+        &mut seen,
+        "the client to give up",
+        |_| {
+            wire.events()
+                .iter()
+                .any(|event| matches!(event, WireEvent::ConnectionClosed { .. }))
+        },
+    );
+    assert!(connected(&seen.server).is_none());
+    assert!(connected(&seen.client).is_none());
+}
+
 #[test]
 fn a_client_stream_echoes_with_fin() {
     echo_with(Options::default());

@@ -1,4 +1,4 @@
-use minip2p_core::PeerId;
+use minip2p_core::{PeerId, PqKexPolicy};
 use minip2p_identity::Ed25519Keypair;
 use minip2p_transport::ConnectionNamespace;
 use quinn_proto::VarInt;
@@ -262,8 +262,26 @@ impl Clone for WebTransportCertificates {
 /// QUIC always uses mutual libp2p TLS in minip2p, so a node identity is
 /// mandatory. A TLS certificate is auto-generated from the keypair, and the
 /// remote peer's identity is verified inside each QUIC handshake.
+///
+/// [`pq_kex`](Self::pq_kex) picks the TLS key exchange for every connection,
+/// libp2p and WebTransport alike.
 #[derive(Clone, Debug)]
 pub struct QuicNodeConfig {
+    /// Post-quantum key-exchange policy for every QUIC and WebTransport TLS
+    /// handshake. Defaults to [`PqKexPolicy::Prefer`].
+    ///
+    /// - [`Prefer`](PqKexPolicy::Prefer): with the crate's `pq` feature,
+    ///   offers hybrid `X25519MLKEM768` (RFC 10024) first, then X25519, P-256
+    ///   and P-384; a peer without it negotiates X25519 in one round trip (no
+    ///   HelloRetryRequest). Without `pq`, behaves as `Classical`.
+    /// - [`Require`](PqKexPolicy::Require): offers and accepts only
+    ///   `X25519MLKEM768`, so a handshake with a classical peer fails.
+    ///   [`QuicTransport::bind`](crate::QuicTransport::bind) refuses it with
+    ///   [`QuicBindError::PqPolicy`](crate::QuicBindError::PqPolicy), before
+    ///   binding any socket, when the crate is built without `pq`.
+    /// - [`Classical`](PqKexPolicy::Classical): `ring`'s classical groups
+    ///   only.
+    pub pq_kex: PqKexPolicy,
     /// Ed25519 host keypair for libp2p TLS identity.
     pub(crate) keypair: Ed25519Keypair,
     /// Runtime resource and flow-control limits.
@@ -282,6 +300,7 @@ impl QuicNodeConfig {
     /// each QUIC handshake.
     pub fn new(keypair: Ed25519Keypair) -> Self {
         Self {
+            pq_kex: PqKexPolicy::default(),
             keypair,
             limits: QuicLimits::default(),
             webtransport_certificates: WebTransportCertificates::default(),

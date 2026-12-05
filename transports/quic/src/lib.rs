@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
 use minip2p_core::platform::{Deadline, Now};
-use minip2p_core::{Multiaddr, PeerAddr, PeerId, Protocol};
+use minip2p_core::{Multiaddr, PeerAddr, PeerId, PqAuthPolicy, Protocol, validate_pq_policy};
 use minip2p_transport::mio::{self, Interest, Registry, Waker, event::Event};
 use minip2p_transport::{
     Bytes, ConnectionEndpoint, ConnectionId, ConnectionNamespace, PollSource, StreamId, TokenSpace,
@@ -43,6 +43,8 @@ mod config;
 mod connection;
 mod diagnostics;
 mod error;
+#[cfg(feature = "pq")]
+mod pq_kx;
 #[cfg(test)]
 mod recv_batch_tests;
 mod rotation;
@@ -70,9 +72,13 @@ pub use diagnostics::{
     ConnectionDiagnostics, DatagramCounters, SocketBuffers, datagram_counters, socket_buffers,
 };
 pub use error::{QuicBindError, QuicTlsStage, WebTransportCertificateError};
+/// The post-quantum key-exchange policy of [`QuicNodeConfig::pq_kex`] and
+/// why [`QuicTransport::bind`] may refuse it.
+pub use minip2p_core::{PqKexPolicy, PqPolicyError};
 /// The DER types [`WebTransportCertificates::Provided`] takes, including PEM
 /// parsing (`pem::PemObject`).
 pub use rustls::pki_types;
+pub use tls::kx_groups as tls_kx_groups;
 
 use connection::{Cx, QuicConnection};
 use diagnostics::{ConnectionCounters, DatagramTally};
@@ -584,7 +590,18 @@ impl QuicTransport {
     /// `h3` clients get the certificate
     /// [`QuicNodeConfig::with_webtransport_certificates`] chose; a provided
     /// one is checked here (see [`QuicBindError::WebTransportCertificate`]).
+    ///
+    /// [`QuicNodeConfig::pq_kex`] is checked first, before any address is
+    /// parsed or socket bound: [`PqKexPolicy::Require`] without the crate's
+    /// `pq` feature is [`QuicBindError::PqPolicy`].
     pub fn bind(node_config: QuicNodeConfig, addrs: &[Multiaddr]) -> Result<Self, QuicBindError> {
+        validate_pq_policy(
+            node_config.pq_kex,
+            PqAuthPolicy::Prefer,
+            false,
+            cfg!(feature = "pq"),
+        )
+        .map_err(QuicBindError::PqPolicy)?;
         let mut binds: Vec<(SocketAddr, bool, bool)> = Vec::new();
         for addr in addrs {
             let invalid = |reason: String| QuicBindError::InvalidAddress {
@@ -679,7 +696,11 @@ impl QuicTransport {
             .collect::<Result<Vec<_>, _>>()?;
 
         let host_time = Arc::new(HostTime::default());
-        let tls = TlsIdentity::new(node_config.keypair(), Arc::clone(&host_time))?;
+        let tls = TlsIdentity::new(
+            node_config.keypair(),
+            Arc::clone(&host_time),
+            node_config.pq_kex,
+        )?;
         let server_tls = tls
             .server_config()
             .map_err(|error| QuicBindError::tls(QuicTlsStage::ServerConfig, error))?;

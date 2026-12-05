@@ -7,8 +7,26 @@
 //! varint-length-prefixed frame codec, the shared protobuf field codec used
 //! by protocol crates, and the shared stream payload type [`Bytes`]. The
 //! [`platform`] module holds the clock, deadline, and entropy contracts every
-//! caller-driven component uses.
+//! caller-driven component uses. [`PqKexPolicy`], [`PqAuthPolicy`] and
+//! [`validate_pq_policy`] are the post-quantum policies every transport and
+//! endpoint builder enforces.
 //! `no_std` + `alloc` compatible.
+//!
+//! # Post-quantum cryptography and audit policy
+//!
+//! minip2p's post-quantum primitives are pure Rust (RustCrypto `ml-kem`,
+//! paired with `ring` for the classical half) and never pull in `aws-lc-rs`,
+//! so cross-compiling for iOS, Android and Node.js prebuilds needs no CMake
+//! or NASM. Post-quantum code is only compiled in through each crate's
+//! opt-in `pq` feature, which only application-level crates enable by
+//! default.
+//!
+//! RustCrypto's ML-KEM has not had an independent security audit. Hybrid key
+//! exchange (`X25519MLKEM768`) keeps classical security against a
+//! mathematical break of the post-quantum component, but does not protect
+//! against side channels or implementation bugs in it. Post-quantum code is
+//! confined to a few small modules, so swapping in an audited implementation
+//! stays a local, wire-compatible change.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -25,6 +43,7 @@ mod path;
 mod payload;
 mod peer_addr;
 pub mod platform;
+mod pq;
 mod protobuf;
 mod protocol;
 
@@ -44,6 +63,7 @@ pub use multiaddr::{Multiaddr, TransportKind};
 pub use path::Path;
 pub use payload::retain_slice;
 pub use peer_addr::PeerAddr;
+pub use pq::{PqAuthPolicy, PqKexPolicy, PqPolicyError, validate_pq_policy};
 pub use protobuf::{
     WIRE_I32, WIRE_I64, WIRE_LEN, WIRE_VARINT, WireError, encode_bytes_field, encode_varint_field,
     read_len_delimited, read_string, read_tag, read_varint_value, skip_field, tag_byte, write_tag,

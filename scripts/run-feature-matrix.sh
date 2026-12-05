@@ -31,7 +31,8 @@ bare-tcp-relay-server|minip2p-rs|no-default|std,tcp,relay-server|ci
 tcp|minip2p-rs|default|tcp|release
 bare-tcp|minip2p-rs|no-default|std,tcp|release
 discovery-mdns-tcp-relay|minip2p-rs|default|discovery,mdns,tcp,relay|release
-everything|minip2p-rs|default|discovery,mdns,tcp,relay,relay-server,bench|ci
+everything|minip2p-rs|default|discovery,mdns,tcp,relay,relay-server,bench,pq|ci
+bare-quic|minip2p-rs|no-default|std,quic|ci
 smoltcp|minip2p-rs|no-default|smoltcp|release
 smoltcp-pubsub|minip2p-rs|no-default|smoltcp,pubsub|ci
 smoltcp-discovery|minip2p-rs|no-default|smoltcp,discovery|release
@@ -47,6 +48,8 @@ mdns-smoltcp|minip2p-mdns|default|smoltcp|ci
 secure-mux-bare|minip2p-secure-mux|no-default||ci
 transport-bench|minip2p-transport|default|bench|release
 quic-diagnostics|minip2p-quic|default|diagnostics|ci
+quic-bare|minip2p-quic|default||ci
+quic-pq|minip2p-quic|default|pq|release
 ffi-core-serde|minip2p-ffi-core|no-default|serde|release
 web-bare|minip2p-web|no-default||ci
 EOF

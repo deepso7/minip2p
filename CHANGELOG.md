@@ -4,6 +4,10 @@ Breaking changes and their migrations. Release notes for each tag are generated 
 
 ## Unreleased
 
+### Hybrid post-quantum key exchange on QUIC
+
+QUIC and WebTransport TLS now offer `X25519MLKEM768` (RFC 10024, pure-Rust ML-KEM-768 with `ring`'s X25519) first and fall back to X25519 for classical peers, with no extra round trip. It comes from a new `pq` feature: off by default on `minip2p-quic`, on by default on `minip2p-rs`, `minip2p-ffi-core`, `minip2p-web` and the examples. `QuicNodeConfig::pq_kex` (`PqKexPolicy::Prefer` by default, `Require`, `Classical`) picks the groups; `QuicTransport::bind` refuses `Require` in a build without `pq` with the new `QuicBindError::PqPolicy`, before binding any socket. A build that names its `minip2p-rs` features with `default-features = false` gets no ML-KEM unless it adds `pq`, and `minip2p-ffi-core`'s `driver` feature no longer implies `minip2p/default` (it enables `minip2p/std` and `minip2p/quic`), so `--no-default-features --features driver` is classical-only. The hybrid ClientHello spans two Initial datagrams, so a listener requiring address validation answers a hybrid dialer's first flight with one Retry per datagram.
+
 ### Listener failures are events
 
 A TCP listener that cannot accept (out of file descriptors, say) used to fail silently, and connections already queued waited for an unrelated wake. `StdTcpProvider` now retries a failed `accept` after `ACCEPT_FAILURE_RETRY` (100 ms) and reports listener failure state as capability failure events: `TcpEvent::AcceptFailed { listener, error }` / `AcceptRecovered { listener }`, passed on as `TransportEvent::ListenerError { addr, error: Box<TransportError> }` / `ListenerRecovered { addr }`, `SwarmEvent` and `EndpointEvent::ListenerError { addr, error }` / `ListenerRecovered { addr }`, and `P2pEvent::ListenerError { addr, detail }` / `ListenerRecovered { addr }` (`listenerError` / `listenerRecovered` in the TypeScript SDK). Exhaustive matches on `TcpEvent`, `TransportEvent`, `SwarmEvent` or `EndpointEvent` need arms for them; a custom `TcpProvider` need not emit them, and a `Transport` that forwards events passes them through.

@@ -1,0 +1,29 @@
+[package]
+name = "minip2p-pq-aws-lc-interop"
+description = "Out-of-workspace X25519MLKEM768 interop checks against rustls (AWS-LC) and quic-go"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+# Excluded from the workspace so AWS-LC never reaches the workspace's
+# Cargo.lock; restate the workspace's unsafe policy here.
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+bytes = "1.12.1"
+minip2p-core = { path = "../../crates/core" }
+minip2p-identity = { path = "../../crates/identity" }
+minip2p-quic = { path = "../../transports/quic", features = ["pq"] }
+minip2p-tls = { path = "../../crates/tls" }
+minip2p-transport = { path = "../../crates/transport" }
+quinn-proto = { version = "0.11.19", default-features = false, features = [
+  "rustls-ring",
+] }
+rustls = { version = "=0.23.46", default-features = false, features = [
+  "aws_lc_rs",
+  "prefer-post-quantum",
+  "ring",
+  "std",
+] }

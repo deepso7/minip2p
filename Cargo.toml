@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-exclude = ["fuzz", "bindings"]
+exclude = ["fuzz", "bindings", "interop/pq-aws-lc"]
 members = [
   "crates/circuit",
   "crates/core",
@@ -53,6 +53,10 @@ criterion = "0.8.2"
 getrandom = { version = "0.4.3", default-features = false }
 gungraun = "=0.19.4"
 mio = { version = "1.2", features = ["net", "os-poll"] }
+ml-kem = { version = "=0.3.4", default-features = false, features = [
+  "alloc",
+  "zeroize",
+] }
 rand_core = { version = "0.10.1", default-features = false }
 serde = { version = "1.0.229", default-features = false }
 serde_json = "1.0.154"
@@ -61,6 +65,7 @@ socket2 = "0.6.5"
 stats_alloc = "0.1.10"
 thiserror = { version = "2.0.21", default-features = false }
 uniffi = "=0.31.2"
+zeroize = { version = "1.8", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

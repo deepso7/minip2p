@@ -11,8 +11,8 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
-use minip2p_core::PeerAddr;
 use minip2p_core::platform::Now;
+use minip2p_core::{PeerAddr, PqKexPolicy};
 use minip2p_identity::Ed25519Keypair;
 use minip2p_transport::{ConnectionId, Transport, TransportEvent};
 use quinn_proto::crypto::rustls::{QuicClientConfig, QuicServerConfig};
@@ -97,7 +97,12 @@ impl RawPeer {
 
     /// A listener with a libp2p identity that accepts one connection.
     pub(crate) fn listen(keypair: &Ed25519Keypair) -> Self {
-        let tls = TlsIdentity::new(keypair, Arc::new(HostTime::default())).expect("identity");
+        let tls = TlsIdentity::new(
+            keypair,
+            Arc::new(HostTime::default()),
+            PqKexPolicy::default(),
+        )
+        .expect("identity");
         let crypto = QuicServerConfig::try_from(tls.server_config().expect("server tls"))
             .expect("quic server tls");
         let mut config = ServerConfig::with_crypto(Arc::new(crypto));
@@ -275,8 +280,12 @@ impl RawPeer {
 /// A client config with a fresh libp2p identity; `tune` adjusts the credit
 /// and limits the peer grants.
 pub(crate) fn client_config(tune: impl FnOnce(&mut TransportConfig)) -> ClientConfig {
-    let tls = TlsIdentity::new(&Ed25519Keypair::generate(), Arc::new(HostTime::default()))
-        .expect("identity");
+    let tls = TlsIdentity::new(
+        &Ed25519Keypair::generate(),
+        Arc::new(HostTime::default()),
+        PqKexPolicy::default(),
+    )
+    .expect("identity");
     let crypto = QuicClientConfig::try_from(tls.client_config(None).expect("client tls"))
         .expect("quic client tls");
     let mut transport = default_transport();
