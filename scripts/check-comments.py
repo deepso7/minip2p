@@ -2,7 +2,7 @@
 """Ratchet check against implementation comments.
 
 The codebase bans implementation comments: `//` and `/* */` in Rust and
-TS/JS, `#` in shell and Python. A decision belongs in an ADR, an explanation
+TS/JS, `#` in shell and Python. A decision belongs in commit history, an explanation
 in a clearer name or type, and a workaround in an issue. Rustdoc (`///`, `//!`,
 `/** */`, `/*! */`), JSDoc (`/** */`), Python docstrings, and tool directives
 (`SAFETY:`, `oxlint-disable`, `@ts-expect-error`, `noqa`, `shellcheck`, ...)
