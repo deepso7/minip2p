@@ -4,7 +4,8 @@
 
 | Rust `Endpoint` capability | TypeScript SDK |
 | --- | --- |
-| Identity, peer ID, bound addresses | `@minip2p/react-native` exports `generateSecretKey` and `peerIdFromSecretKey`; the portable `@minip2p/core` endpoint API exposes `peerId` and `listenAddrs` |
+| Identity, peer ID, bound addresses | Each runtime exports `generateSecretKey`, `generateHybridSecretKey` and `peerIdFromSecretKey` (keys are libp2p `PrivateKey` protobufs); the portable `@minip2p/core` endpoint API exposes `peerId` and `listenAddrs` |
+| `EndpointBuilder::pq_kex_policy`, `pq_auth_policy` | `pqKexPolicy`, `pqAuthPolicy` configuration (`@minip2p/web` accepts `"prefer"` only) |
 | Address-shaped QUIC and TCP listeners | `listen` configuration |
 | Ping | Promise-returning `ping`, plus typed ping events |
 | Identify readiness and snapshots | `isPeerReady`, `waitPeerReady` (follows the peer's current connection), `peerInfo`, `connectionInfo(peerId).readyProtocols`, Identify events, and `identifyFailed` (`{ peerId, connId, cause: IdentifyFailure }`), which rejects `waitPeerReady` with `IdentifyFailedError` |

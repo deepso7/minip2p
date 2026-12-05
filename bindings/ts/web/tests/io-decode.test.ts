@@ -38,7 +38,13 @@ const pumpWith = (events: readonly unknown[]) => {
     stop: () => {},
     write: () => 0,
   };
-  const secretKey = new Uint8Array(32).fill(1);
+  const secretKey = new Uint8Array([
+    8,
+    1,
+    18,
+    32,
+    ...new Uint8Array(32).fill(1),
+  ]);
   const endpoint = new WebEndpoint(
     secretKey,
     resolveEndpointConfig({ secretKey }),

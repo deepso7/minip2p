@@ -39,6 +39,8 @@ fn config() -> EndpointConfig {
         mdns: None,
         limits: None,
         timeouts: None,
+        pq_kex_policy: None,
+        pq_auth_policy: None,
     }
 }
 
@@ -49,8 +51,18 @@ fn peer(secret: u8) -> PeerId {
 /// Two started hosts joined by an in-memory link.
 fn pair() -> (Host<InMemoryTransport>, Host<InMemoryTransport>) {
     let (a, b) = InMemoryTransport::pair(peer(1), peer(2));
-    let mut a = Host::new(vec![1; 32], config(), |_| a).expect("host a");
-    let mut b = Host::new(vec![2; 32], config(), |_| b).expect("host b");
+    let mut a = Host::new(
+        minip2p_ffi_core::secret_key_from_seed([1; 32]),
+        config(),
+        |_| a,
+    )
+    .expect("host a");
+    let mut b = Host::new(
+        minip2p_ffi_core::secret_key_from_seed([2; 32]),
+        config(),
+        |_| b,
+    )
+    .expect("host b");
     a.start().expect("start a");
     b.start().expect("start b");
     (a, b)
@@ -76,7 +88,7 @@ fn run(
 #[test]
 fn browser_config_rejects_what_a_browser_cannot_do() {
     type Edit = fn(&mut EndpointConfig);
-    let cases: [(Edit, ConfigCapability, &str); 6] = [
+    let cases: [(Edit, ConfigCapability, &str); 10] = [
         (
             |c| c.listen = Some(vec!["/ip4/0.0.0.0/udp/0/quic-v1".into()]),
             ConfigCapability::Options,
@@ -124,13 +136,38 @@ fn browser_config_rejects_what_a_browser_cannot_do() {
             ConfigCapability::Transport,
             "omit limits",
         ),
+        (
+            |c| c.pq_kex_policy = Some(minip2p_ffi_core::PqKexPolicy::Require),
+            ConfigCapability::Options,
+            "\"prefer\" post-quantum policy",
+        ),
+        (
+            |c| c.pq_kex_policy = Some(minip2p_ffi_core::PqKexPolicy::Classical),
+            ConfigCapability::Options,
+            "\"prefer\" post-quantum policy",
+        ),
+        (
+            |c| {
+                c.pq_kex_policy = Some(minip2p_ffi_core::PqKexPolicy::Require);
+                c.pq_auth_policy = Some(minip2p_ffi_core::PqAuthPolicy::Require);
+            },
+            ConfigCapability::Options,
+            "\"prefer\" post-quantum policy",
+        ),
+        (
+            |c| c.pq_auth_policy = Some(minip2p_ffi_core::PqAuthPolicy::Require),
+            ConfigCapability::Options,
+            "\"prefer\" post-quantum policy",
+        ),
     ];
     for (edit, expected, words) in cases {
         let mut config = config();
         edit(&mut config);
-        let error = Host::new(vec![1; 32], config, |_| {
-            InMemoryTransport::pair(peer(1), peer(2)).0
-        })
+        let error = Host::new(
+            minip2p_ffi_core::secret_key_from_seed([1; 32]),
+            config,
+            |_| InMemoryTransport::pair(peer(1), peer(2)).0,
+        )
         .err()
         .expect("rejected");
         match error {
@@ -140,6 +177,32 @@ fn browser_config_rejects_what_a_browser_cannot_do() {
             }
             other => panic!("expected InvalidConfig, got {other:?}"),
         }
+    }
+}
+
+/// The browser accepts hybrid identities and the `"prefer"` policy.
+#[test]
+fn browser_config_accepts_hybrid_keys_and_prefer_policies() {
+    let mut endpoint_config = config();
+    endpoint_config.pq_kex_policy = Some(minip2p_ffi_core::PqKexPolicy::Prefer);
+    endpoint_config.pq_auth_policy = Some(minip2p_ffi_core::PqAuthPolicy::Prefer);
+    Host::new(
+        minip2p_ffi_core::secret_key_from_seed([1; 32]),
+        endpoint_config,
+        |_| InMemoryTransport::pair(peer(1), peer(2)).0,
+    )
+    .expect("prefer policy builds");
+    #[cfg(feature = "pq")]
+    {
+        let key = minip2p_ffi_core::hybrid_secret_key_from_seed([5; 64]).expect("pq");
+        let host = Host::new(key.clone(), config(), |_| {
+            InMemoryTransport::pair(peer(1), peer(2)).0
+        })
+        .expect("a hybrid key builds");
+        assert_eq!(
+            host.peer_id(),
+            minip2p_ffi_core::peer_id_from_secret_key(key).expect("hybrid")
+        );
     }
 }
 
@@ -153,9 +216,11 @@ fn browser_config_accepts_relays() {
         let mut config = config();
         config.relays = vec![RELAY.into()];
         config.force_relay = force_relay;
-        let mut host = Host::new(vec![1; 32], config, |_| {
-            InMemoryTransport::pair(peer(1), peer(2)).0
-        })
+        let mut host = Host::new(
+            minip2p_ffi_core::secret_key_from_seed([1; 32]),
+            config,
+            |_| InMemoryTransport::pair(peer(1), peer(2)).0,
+        )
         .expect("relays build");
         assert!(host.active_reservation().expect("running").is_none());
     }
@@ -167,11 +232,11 @@ fn without_pubsub_the_pubsub_surface_refuses() {
     let mut unsigned = config();
     unsigned.allow_unsigned = true;
     assert!(matches!(
-        Host::new(vec![1; 32], unsigned, |_| InMemoryTransport::pair(
-            peer(1),
-            peer(2)
-        )
-        .0),
+        Host::new(
+            minip2p_ffi_core::secret_key_from_seed([1; 32]),
+            unsigned,
+            |_| InMemoryTransport::pair(peer(1), peer(2)).0
+        ),
         Err(FfiError::InvalidConfig {
             capability: ConfigCapability::Gossipsub,
             ..
@@ -412,8 +477,18 @@ fn connected_breakable(
     b: InMemoryTransport,
 ) -> (Host<Breakable>, Host<InMemoryTransport>, Rc<Cell<Mode>>) {
     let mode = Rc::new(Cell::new(Mode::Up));
-    let mut a = Host::new(vec![1; 32], config(), |_| Breakable(a, mode.clone())).expect("a");
-    let mut b = Host::new(vec![2; 32], config(), |_| b).expect("b");
+    let mut a = Host::new(
+        minip2p_ffi_core::secret_key_from_seed([1; 32]),
+        config(),
+        |_| Breakable(a, mode.clone()),
+    )
+    .expect("a");
+    let mut b = Host::new(
+        minip2p_ffi_core::secret_key_from_seed([2; 32]),
+        config(),
+        |_| b,
+    )
+    .expect("b");
     a.start().expect("start a");
     b.start().expect("start b");
     for ms in 0..32 {
@@ -482,7 +557,12 @@ fn a_failed_close_carries_its_events_and_unfinished_connections() {
 #[test]
 fn a_never_started_host_closes_without_an_event() {
     let (a, _b) = InMemoryTransport::pair(peer(1), peer(2));
-    let mut a = Host::new(vec![1; 32], config(), |_| a).expect("host");
+    let mut a = Host::new(
+        minip2p_ffi_core::secret_key_from_seed([1; 32]),
+        config(),
+        |_| a,
+    )
+    .expect("host");
     a.close(Now::from_millis(0));
     assert!(a.drain_events(LIMIT).is_empty());
     assert!(matches!(a.start(), Err(FfiError::Stopped)));
@@ -540,9 +620,11 @@ fn closing_or_freeing_a_host_closes_its_pending_webtransport_sessions() {
         let open = OpenSessions::default();
         let io = PendingIo(open.clone(), 0, PollFailure::default());
         let mut host = Some(
-            Host::new(vec![1; 32], config(), |key| {
-                WebTransportClient::new(io, key.clone(), WebEntropy)
-            })
+            Host::new(
+                minip2p_ffi_core::secret_key_from_seed([1; 32]),
+                config(),
+                |key| WebTransportClient::new(io, key.clone(), WebEntropy),
+            )
             .expect("host"),
         );
         let running = host.as_mut().expect("host");
@@ -575,9 +657,11 @@ fn an_undecodable_io_event_fails_the_host() {
     let open = OpenSessions::default();
     let failure = PollFailure::default();
     let io = PendingIo(open.clone(), 0, failure.clone());
-    let mut host = Host::new(vec![1; 32], config(), |key| {
-        WebTransportClient::new(io, key.clone(), WebEntropy)
-    })
+    let mut host = Host::new(
+        minip2p_ffi_core::secret_key_from_seed([1; 32]),
+        config(),
+        |key| WebTransportClient::new(io, key.clone(), WebEntropy),
+    )
     .expect("host");
     host.start().expect("start");
     let target = || ConnectTarget::Addresses {

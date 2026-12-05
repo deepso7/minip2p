@@ -19,7 +19,8 @@ pub enum FfiError {
         /// Human-readable validation detail.
         detail: String,
     },
-    /// Secret key material was not exactly 32 bytes.
+    /// Secret key material was not a valid libp2p `PrivateKey` protobuf, or
+    /// its key type is unavailable in this build.
     #[error("invalid secret key: {detail}")]
     InvalidKey {
         /// Human-readable validation detail.

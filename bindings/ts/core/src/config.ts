@@ -6,6 +6,8 @@ import type {
   Minip2pDiscoveryOptions,
   Minip2pLimits,
   Minip2pMdnsOptions,
+  Minip2pPqAuthPolicy,
+  Minip2pPqKexPolicy,
   Minip2pQuicLimits,
   Minip2pTcpLimits,
   Minip2pTimeouts,
@@ -43,6 +45,8 @@ export interface BackendEndpointConfig {
     readonly queryIntervalMs: bigint;
     readonly ttlMs: bigint;
   };
+  readonly pqAuthPolicy?: Minip2pPqAuthPolicy;
+  readonly pqKexPolicy?: Minip2pPqKexPolicy;
   readonly protocols: string[];
   readonly relays: string[];
   readonly timeouts?: BackendTimeouts;
@@ -124,6 +128,16 @@ export function resolveEndpointConfig(
     limits: config.limits && resolveLimits(config.limits),
     listen: config.listen && [...config.listen],
     mdns: resolveMdns(config.mdns, config.discovery),
+    pqAuthPolicy: oneOf(
+      config.pqAuthPolicy,
+      PQ_AUTH_POLICIES,
+      'pqAuthPolicy must be "prefer" or "require"'
+    ),
+    pqKexPolicy: oneOf(
+      config.pqKexPolicy,
+      PQ_KEX_POLICIES,
+      'pqKexPolicy must be "prefer", "require" or "classical"'
+    ),
     protocols: [...(config.protocols ?? [])],
     relays: [...(config.relays ?? [])],
     timeouts: config.timeouts && resolveTimeouts(config.timeouts),
@@ -313,6 +327,29 @@ function congestionController(
     throw new RangeError(
       'quic.congestionController must be "cubic", "newReno" or "bbr"'
     );
+  }
+  return value;
+}
+
+const PQ_KEX_POLICIES: readonly string[] = [
+  "prefer",
+  "require",
+  "classical",
+] satisfies Minip2pPqKexPolicy[];
+
+const PQ_AUTH_POLICIES: readonly string[] = [
+  "prefer",
+  "require",
+] satisfies Minip2pPqAuthPolicy[];
+
+/** Rejects a name no backend knows, which RN would otherwise drop to the default. */
+function oneOf<T extends string>(
+  value: T | undefined,
+  names: readonly string[],
+  message: string
+): T | undefined {
+  if (value !== undefined && !names.includes(value)) {
+    throw new RangeError(message);
   }
   return value;
 }

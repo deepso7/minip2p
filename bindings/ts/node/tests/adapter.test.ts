@@ -19,7 +19,8 @@ vi.mock("../src/native", async () => {
     nativeBinding: {
       NodeEndpoint,
       circuitAddress: vi.fn(),
-      generateSecretKey: vi.fn(() => new Uint8Array(32)),
+      generateHybridSecretKey: vi.fn(() => new Uint8Array(70)),
+      generateSecretKey: vi.fn(() => new Uint8Array(68)),
       peerIdFromSecretKey: vi.fn(),
     },
   };

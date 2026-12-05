@@ -45,6 +45,58 @@ describe("@minip2p/node", () => {
     });
   });
 
+  test("secret keys are libp2p PrivateKey protobufs", () => {
+    const ed25519 = nodeSdk.generateSecretKey();
+    expect(ed25519).toHaveLength(68);
+    expect(nodeSdk.peerIdFromSecretKey(ed25519)).toMatch(/^12D3Koo/u);
+    const hybrid = nodeSdk.generateHybridSecretKey();
+    expect(hybrid).toHaveLength(70);
+    expect(nodeSdk.peerIdFromSecretKey(hybrid)).not.toMatch(/^12D3Koo/u);
+    expect(() => nodeSdk.peerIdFromSecretKey(new Uint8Array(32))).toThrow(
+      /PrivateKey protobuf/u
+    );
+  });
+
+  test("a strict post-quantum endpoint needs a hybrid key", async () => {
+    const strict = {
+      listen: ["/ip4/127.0.0.1/udp/0/quic-v1"],
+      pqAuthPolicy: "require",
+      pqKexPolicy: "require",
+    } as const;
+    expect(() =>
+      nodeSdk.Minip2p.create({
+        ...strict,
+        secretKey: nodeSdk.generateSecretKey(),
+      })
+    ).toThrow(InvalidConfigError);
+    expect(() =>
+      nodeSdk.Minip2p.create({
+        listen: ["/ip4/127.0.0.1/udp/0/quic-v1"],
+        pqAuthPolicy: "require",
+        secretKey: nodeSdk.generateHybridSecretKey(),
+      })
+    ).toThrow(/PqKexPolicy::Require/u);
+
+    const a = nodeSdk.Minip2p.create({
+      ...strict,
+      secretKey: nodeSdk.generateHybridSecretKey(),
+    });
+    try {
+      const b = nodeSdk.Minip2p.create({
+        ...strict,
+        secretKey: nodeSdk.generateHybridSecretKey(),
+      });
+      try {
+        await a.connect(b.listenAddrs()[0], { timeoutMs: 10_000 });
+        expect(a.connectedPeers()).toContain(b.peerId());
+      } finally {
+        await b.close(0);
+      }
+    } finally {
+      await a.close(0);
+    }
+  });
+
   test("closing within zero reports the connected peer unfinished", async () => {
     const a = createQuicEndpoint();
     const b = createQuicEndpoint();

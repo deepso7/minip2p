@@ -9,6 +9,7 @@ export * from "@minip2p/core";
 export {
   Minip2p,
   circuitAddress,
+  generateHybridSecretKey,
   generateSecretKey,
   initMinip2p,
   peerIdFromSecretKey,

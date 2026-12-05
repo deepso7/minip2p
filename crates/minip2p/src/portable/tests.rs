@@ -833,71 +833,328 @@ fn smoltcp_shutdown_returns_gossipsub_events_still_in_the_agent() {
     );
 }
 
-/// An unenforceable post-quantum policy on the embedded builder fails before
-/// mDNS opens a socket or joins a multicast group on the shared stack.
+/// A loopback smoltcp stack with no address, for builds that must refuse
+/// before touching it.
 #[cfg(feature = "smoltcp")]
-#[test]
-fn smoltcp_refuses_an_unenforceable_pq_policy_before_mdns_touches_the_stack() {
+fn loopback_stack() -> SmoltcpStack<smoltcp::phy::Loopback> {
     use smoltcp::iface::{Config, Interface};
     use smoltcp::phy::{Loopback, Medium};
-    use smoltcp::wire::{HardwareAddress, IpAddress, Ipv4Address};
+    use smoltcp::wire::HardwareAddress;
 
-    let refused = |tcp_config: TcpConfig, field: &str| {
-        let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([72; 32]));
-        let mut device = Loopback::new(Medium::Ip);
-        let interface = Interface::new(
-            Config::new(HardwareAddress::Ip),
-            &mut device,
-            smoltcp::time::Instant::from_millis(0),
-        );
-        let stack = SmoltcpStack::new(device, interface);
-        let Err(error) =
-            PortableEndpointBuilder::new(&identity, ZeroEntropy, ManualClock::default())
-                .smoltcp(stack.clone())
-                .tcp_config(tcp_config)
-                .mdns()
-                .build()
-        else {
-            panic!("the policy cannot be enforced");
-        };
+    let mut device = Loopback::new(Medium::Ip);
+    let interface = Interface::new(
+        Config::new(HardwareAddress::Ip),
+        &mut device,
+        smoltcp::time::Instant::from_millis(0),
+    );
+    SmoltcpStack::new(device, interface)
+}
+
+/// The embedded builder over `identity`, a fresh loopback stack and mDNS,
+/// configured by `configure`.
+#[cfg(feature = "smoltcp")]
+type LoopbackBuilder = SmoltcpEndpointBuilder<smoltcp::phy::Loopback, ZeroEntropy, ManualClock>;
+
+/// Builds `configure`'s embedded endpoint with mDNS and asserts it is
+/// refused before mDNS opens a socket or joins a multicast group on the
+/// shared stack; returns the refusal.
+#[cfg(feature = "smoltcp")]
+fn refused_before_mdns(
+    identity: &Keypair,
+    configure: impl FnOnce(LoopbackBuilder) -> LoopbackBuilder,
+) -> PortableBuildError {
+    use smoltcp::wire::{IpAddress, Ipv4Address};
+
+    let stack = loopback_stack();
+    let builder = PortableEndpointBuilder::new(identity, ZeroEntropy, ManualClock::default())
+        .smoltcp(stack.clone())
+        .mdns();
+    let error = configure(builder)
+        .build()
+        .err()
+        .expect("the policy cannot be enforced");
+    let shared = stack.borrow();
+    assert_eq!(shared.sockets.iter().count(), 0, "no socket was opened");
+    assert!(
+        !shared
+            .interface
+            .has_multicast_group(IpAddress::Ipv4(Ipv4Address::new(224, 0, 0, 251))),
+        "no multicast group was joined"
+    );
+    error
+}
+
+fn ed25519_identity(seed: u8) -> Keypair {
+    Keypair::from(Ed25519Keypair::from_secret_key_bytes([seed; 32]))
+}
+
+/// Per-transport post-quantum fields that conflict with the endpoint's
+/// policy fail before mDNS touches the stack.
+#[cfg(feature = "smoltcp")]
+#[test]
+fn smoltcp_refuses_a_conflicting_transport_pq_field_before_mdns_touches_the_stack() {
+    let identity = ed25519_identity(72);
+    let field = |error: PortableBuildError| match error {
+        PortableBuildError::InvalidLimit(limit) => Some(limit.field),
+        _ => None,
+    };
+    for (tcp_config, expected) in [
+        (
+            TcpConfig {
+                pq_kex: PqKexPolicy::Require,
+                ..TcpConfig::default()
+            },
+            "TcpConfig::pq_kex",
+        ),
+        (
+            TcpConfig {
+                pq_kex: PqKexPolicy::Classical,
+                ..TcpConfig::default()
+            },
+            "TcpConfig::pq_kex",
+        ),
+        (
+            TcpConfig {
+                pq_auth: PqAuthPolicy::Require,
+                ..TcpConfig::default()
+            },
+            "TcpConfig::pq_auth",
+        ),
+    ] {
+        let error = refused_before_mdns(&identity, |builder| builder.tcp_config(tcp_config));
+        assert_eq!(field(error), Some(expected));
+    }
+    #[cfg(feature = "relay")]
+    {
+        let error = refused_before_mdns(&identity, |builder| {
+            builder.circuit_limits(CircuitLimits {
+                pq_kex: PqKexPolicy::Classical,
+                ..CircuitLimits::default()
+            })
+        });
+        assert_eq!(field(error), Some("CircuitLimits::pq_kex"));
+    }
+    #[cfg(feature = "pq")]
+    {
+        let error = refused_before_mdns(&identity, |builder| {
+            builder
+                .pq_kex_policy(PqKexPolicy::Require)
+                .tcp_config(TcpConfig {
+                    pq_kex: PqKexPolicy::Classical,
+                    ..TcpConfig::default()
+                })
+        });
+        assert_eq!(field(error), Some("TcpConfig::pq_kex"));
+    }
+}
+
+/// An endpoint policy that cannot be enforced fails before mDNS touches
+/// the stack.
+#[cfg(feature = "smoltcp")]
+#[test]
+fn smoltcp_refuses_an_unenforceable_endpoint_policy_before_mdns_touches_the_stack() {
+    let identity = ed25519_identity(74);
+    let policy = |error: PortableBuildError| match error {
+        PortableBuildError::PqPolicy(error) => Some(error),
+        _ => None,
+    };
+    let error = refused_before_mdns(&identity, |builder| {
+        builder.pq_auth_policy(PqAuthPolicy::Require)
+    });
+    assert_eq!(policy(error), Some(PqPolicyError::AuthRequiresPqKex));
+    let strict = |builder: LoopbackBuilder| {
+        builder
+            .pq_kex_policy(PqKexPolicy::Require)
+            .pq_auth_policy(PqAuthPolicy::Require)
+    };
+    let error = refused_before_mdns(&identity, strict);
+    #[cfg(feature = "pq")]
+    assert_eq!(policy(error), Some(PqPolicyError::ClassicalLocalIdentity));
+    #[cfg(not(feature = "pq"))]
+    assert_eq!(policy(error), Some(PqPolicyError::NotCompiledIn));
+    #[cfg(all(feature = "pq", feature = "pubsub"))]
+    {
+        let error = refused_before_mdns(&Keypair::generate_hybrid(), |builder| {
+            strict(builder).gossipsub_config(crate::GossipsubConfig {
+                allow_unsigned: true,
+                ..crate::GossipsubConfig::default()
+            })
+        });
         assert!(
-            matches!(&error, PortableBuildError::InvalidLimit(limit) if limit.field == field),
+            matches!(&error, PortableBuildError::Gossipsub(error) if error.field == "allow_unsigned"),
             "got {error}"
         );
-        let shared = stack.borrow();
-        assert_eq!(shared.sockets.iter().count(), 0, "no socket was opened");
-        assert!(
-            !shared
-                .interface
-                .has_multicast_group(IpAddress::Ipv4(Ipv4Address::new(224, 0, 0, 251))),
-            "no multicast group was joined"
-        );
-    };
+    }
+    #[cfg(feature = "pubsub")]
+    {
+        use smoltcp::wire::{IpAddress, Ipv4Address};
 
-    refused(
-        TcpConfig {
-            pq_auth: PqAuthPolicy::Require,
-            ..TcpConfig::default()
+        let error = refused_before_mdns(&identity, |builder| {
+            builder.gossipsub_config(crate::GossipsubConfig {
+                heartbeat_interval_ms: 0,
+                ..crate::GossipsubConfig::default()
+            })
+        });
+        assert!(
+            matches!(&error, PortableBuildError::Gossipsub(error) if error.field == "heartbeat_interval_ms"),
+            "got {error}"
+        );
+
+        let full_stack = loopback_stack();
+        {
+            let mut shared = full_stack.borrow_mut();
+            let mut octets = 1u8;
+            while shared
+                .interface
+                .join_multicast_group(IpAddress::Ipv4(Ipv4Address::new(239, 0, 0, octets)))
+                .is_ok()
+            {
+                octets = octets.wrapping_add(1);
+            }
+        }
+        let error = PortableEndpointBuilder::new(&identity, ZeroEntropy, ManualClock::default())
+            .smoltcp(full_stack)
+            .mdns()
+            .gossipsub_config(crate::GossipsubConfig {
+                heartbeat_interval_ms: 0,
+                ..crate::GossipsubConfig::default()
+            })
+            .build()
+            .err()
+            .expect("invalid Gossipsub fails before mDNS carrier setup");
+        assert!(
+            matches!(&error, PortableBuildError::Gossipsub(error) if error.field == "heartbeat_interval_ms"),
+            "got {error}"
+        );
+    }
+}
+
+/// The smoltcp builder builds its transports itself, so it accepts the
+/// strict policy over a hybrid identity.
+#[cfg(all(feature = "smoltcp", feature = "pq"))]
+#[test]
+fn smoltcp_builds_with_strict_post_quantum_policy() {
+    PortableEndpointBuilder::new(
+        &Keypair::generate_hybrid(),
+        ZeroEntropy,
+        ManualClock::default(),
+    )
+    .pq_kex_policy(PqKexPolicy::Require)
+    .pq_auth_policy(PqAuthPolicy::Require)
+    .smoltcp(loopback_stack())
+    .tcp_config(TcpConfig {
+        max_connections: 64,
+        ..TcpConfig::default()
+    })
+    .mdns()
+    .build()
+    .expect("a strict smoltcp endpoint builds");
+}
+
+/// A strict Gossipsub endpoint drops a classical author's message even
+/// when a hybrid peer forwards it, and delivers a hybrid author's.
+#[cfg(all(feature = "smoltcp", feature = "pubsub", feature = "pq"))]
+#[test]
+fn smoltcp_strict_gossipsub_drops_a_classical_author_forwarded_by_a_hybrid_peer() {
+    use minip2p_pubsub::{GossipsubEvent, MESHSUB_PROTOCOL_ID_V11, RawMessage, Rpc, encode_frame};
+
+    const TOPIC: &str = "strict";
+    let mut endpoint = PortableEndpointBuilder::new(
+        &Keypair::generate_hybrid(),
+        ZeroEntropy,
+        ManualClock::default(),
+    )
+    .pq_kex_policy(PqKexPolicy::Require)
+    .pq_auth_policy(PqAuthPolicy::Require)
+    .smoltcp(loopback_stack())
+    .gossipsub()
+    .build()
+    .expect("a strict smoltcp endpoint builds");
+    endpoint
+        .at(Now::from_millis(0))
+        .subscribe(TOPIC)
+        .expect("subscribes");
+
+    let forwarder = Keypair::generate_hybrid().peer_id();
+    let classical = ed25519_identity(75);
+    let hybrid = Keypair::generate_hybrid();
+    let (conn_id, stream_id) = (ConnectionId::new(1), StreamId::new(1));
+    let agent = &mut endpoint.engine.gossipsub.as_mut().expect("gossipsub").agent;
+    assert!(agent.handle_event(
+        &SwarmEvent::StreamReady {
+            peer_id: forwarder,
+            conn_id,
+            stream_id,
+            protocol_id: MESHSUB_PROTOCOL_ID_V11.into(),
+            initiated_locally: false,
         },
-        "TcpConfig::pq_auth",
-    );
-    #[cfg(not(feature = "pq"))]
-    refused(
-        TcpConfig {
-            pq_kex: PqKexPolicy::Require,
-            ..TcpConfig::default()
+        0,
+    ));
+    let rpc = Rpc {
+        subscriptions: Vec::new(),
+        publish: vec![
+            RawMessage::build_signed(&classical, TOPIC, b"classical".to_vec(), 1).expect("signs"),
+            RawMessage::build_signed(&hybrid, TOPIC, b"hybrid".to_vec(), 1).expect("signs"),
+        ],
+        control: None,
+    };
+    assert!(agent.handle_event(
+        &SwarmEvent::StreamData {
+            peer_id: forwarder,
+            conn_id,
+            stream_id,
+            data: Bytes::from(encode_frame(&rpc.encode())),
         },
-        "TcpConfig::pq_kex",
-    );
-    #[cfg(feature = "pq")]
-    refused(
-        TcpConfig {
-            pq_kex: PqKexPolicy::Require,
-            pq_auth: PqAuthPolicy::Require,
-            ..TcpConfig::default()
-        },
-        "TcpConfig::pq_auth",
-    );
+        0,
+    ));
+
+    let report = endpoint.close();
+    let delivered: Vec<&[u8]> = report
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            EndpointEvent::Gossipsub(GossipsubEvent::Message { data, .. }) => Some(data.as_slice()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(delivered, [b"hybrid".as_slice()], "{:?}", report.events);
+}
+
+/// A portable build over a caller-supplied transport refuses any non-`Prefer`
+/// policy, which it cannot prove the transport enforces.
+#[test]
+fn a_caller_supplied_transport_refuses_non_prefer_policies() {
+    let identity = ed25519_identity(76);
+    let builder = || PortableEndpointBuilder::new(&identity, ZeroEntropy, ManualClock::default());
+    for rejected in [
+        builder().pq_kex_policy(PqKexPolicy::Require),
+        builder().pq_kex_policy(PqKexPolicy::Classical),
+        builder()
+            .pq_kex_policy(PqKexPolicy::Require)
+            .pq_auth_policy(PqAuthPolicy::Require),
+        builder().pq_auth_policy(PqAuthPolicy::Require),
+    ] {
+        assert!(matches!(
+            rejected.build(NoopTransport).err(),
+            Some(PortableBuildError::PqPolicyUnenforceable)
+        ));
+    }
+    #[cfg(feature = "relay")]
+    for rejected in [
+        builder().pq_kex_policy(PqKexPolicy::Require),
+        builder().pq_kex_policy(PqKexPolicy::Classical),
+    ] {
+        let circuits = CircuitTransport::new(NoopTransport, identity.clone(), ZeroEntropy);
+        assert!(matches!(
+            rejected.build_with_circuits(circuits).err(),
+            Some(PortableBuildError::PqPolicyUnenforceable)
+        ));
+    }
+    builder()
+        .pq_kex_policy(PqKexPolicy::Prefer)
+        .pq_auth_policy(PqAuthPolicy::Prefer)
+        .build(NoopTransport)
+        .expect("Prefer builds over a caller-supplied transport");
 }
 
 /// The mDNS group is joined when the policy is fine, so the test above

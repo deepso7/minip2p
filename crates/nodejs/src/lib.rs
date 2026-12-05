@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use minip2p_ffi_core::{
     ConfigCapability, CongestionController, ConnectTarget, DiscoveryOptions, EndpointConfig,
-    EventDoorbell, FfiError, LimitsOptions, MdnsOptions, P2pEndpoint, P2pEvent, QuicLimitsOptions,
-    TcpLimitsOptions, TimeoutLimit, TimeoutsOptions, WindowLimit, YamuxOptions,
+    EventDoorbell, FfiError, LimitsOptions, MdnsOptions, P2pEndpoint, P2pEvent, PqAuthPolicy,
+    PqKexPolicy, QuicLimitsOptions, TcpLimitsOptions, TimeoutLimit, TimeoutsOptions, WindowLimit,
+    YamuxOptions,
 };
 use napi::bindgen_prelude::{
     BigInt, BufferSlice, Either, JsObjectValue, JsValue, Object, Uint8Array,
@@ -178,6 +179,12 @@ pub struct NodeEndpointConfig {
     pub limits: Option<NodeLimitsOptions>,
     /// Protocol deadline overrides.
     pub timeouts: Option<NodeTimeoutsOptions>,
+    /// Post-quantum key-exchange policy: `"prefer"` (the default),
+    /// `"require"` or `"classical"`.
+    pub pq_kex_policy: Option<String>,
+    /// Post-quantum authentication policy: `"prefer"` (the default) or
+    /// `"require"`.
+    pub pq_auth_policy: Option<String>,
 }
 
 impl TryFrom<NodeEndpointConfig> for EndpointConfig {
@@ -197,6 +204,8 @@ impl TryFrom<NodeEndpointConfig> for EndpointConfig {
             mdns: config.mdns.map(convert_mdns).transpose()?,
             limits: None,
             timeouts: config.timeouts.map(convert_timeouts).transpose()?,
+            pq_kex_policy: None,
+            pq_auth_policy: None,
         })
     }
 }
@@ -290,6 +299,36 @@ fn convert_quic_limits(
         packet_threshold: options.packet_threshold,
         time_threshold: options.time_threshold.map(|threshold| threshold as f32),
     })
+}
+
+/// A post-quantum key-exchange policy from its JavaScript name.
+fn convert_pq_kex_policy(name: &str) -> core::result::Result<PqKexPolicy, FfiError> {
+    match name {
+        "prefer" => Ok(PqKexPolicy::Prefer),
+        "require" => Ok(PqKexPolicy::Require),
+        "classical" => Ok(PqKexPolicy::Classical),
+        _ => Err(invalid_option(
+            r#"pqKexPolicy must be "prefer", "require" or "classical""#,
+        )),
+    }
+}
+
+/// A post-quantum authentication policy from its JavaScript name.
+fn convert_pq_auth_policy(name: &str) -> core::result::Result<PqAuthPolicy, FfiError> {
+    match name {
+        "prefer" => Ok(PqAuthPolicy::Prefer),
+        "require" => Ok(PqAuthPolicy::Require),
+        _ => Err(invalid_option(
+            r#"pqAuthPolicy must be "prefer" or "require""#,
+        )),
+    }
+}
+
+fn invalid_option(detail: &str) -> FfiError {
+    FfiError::InvalidConfig {
+        capability: ConfigCapability::Options,
+        detail: detail.to_owned(),
+    }
 }
 
 /// A congestion controller from its JavaScript name.
@@ -417,8 +456,20 @@ impl NodeEndpoint {
             config.agent_version = Some(format!("minip2p-node/{}", env!("CARGO_PKG_VERSION")));
         }
         let limits = config.limits.take().map(convert_limits).transpose();
+        let pq_kex = config.pq_kex_policy.take();
+        let pq_auth = config.pq_auth_policy.take();
         let mut core = EndpointConfig::try_from(config)?;
         core.limits = limits.map_err(|error| native_error(&env, error))?;
+        core.pq_kex_policy = pq_kex
+            .as_deref()
+            .map(convert_pq_kex_policy)
+            .transpose()
+            .map_err(|error| native_error(&env, error))?;
+        core.pq_auth_policy = pq_auth
+            .as_deref()
+            .map(convert_pq_auth_policy)
+            .transpose()
+            .map_err(|error| native_error(&env, error))?;
         P2pEndpoint::new(secret_key.to_vec(), core)
             .map(Self)
             .map_err(|error| native_error(&env, error))
@@ -701,13 +752,24 @@ impl Drop for NodeEndpoint {
     }
 }
 
-/// Generates a 32-byte Ed25519 secret key.
+/// Generates an Ed25519 secret key, encoded as a canonical libp2p
+/// `PrivateKey` protobuf (68 bytes).
 #[napi]
 pub fn generate_secret_key() -> Uint8Array {
     minip2p_ffi_core::generate_secret_key().into()
 }
 
-/// Derives a peer ID from raw Ed25519 secret key material.
+/// Generates a hybrid (ML-DSA-65 + Ed25519) secret key, encoded as a
+/// canonical libp2p `PrivateKey` protobuf (70 bytes).
+#[napi]
+pub fn generate_hybrid_secret_key(env: Env) -> Result<Uint8Array> {
+    minip2p_ffi_core::generate_hybrid_secret_key()
+        .map(Into::into)
+        .map_err(|error| native_error(&env, error))
+}
+
+/// Derives a peer ID from a secret key: a canonical libp2p `PrivateKey`
+/// protobuf.
 #[napi]
 pub fn peer_id_from_secret_key(env: Env, secret_key: Uint8Array) -> Result<String> {
     minip2p_ffi_core::peer_id_from_secret_key(secret_key.to_vec())

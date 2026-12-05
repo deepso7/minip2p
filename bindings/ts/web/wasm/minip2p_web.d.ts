@@ -157,12 +157,21 @@ export class WebEndpoint {
 export function circuitAddress(relay_address: string, peer_id: string): string;
 
 /**
- * Generates a 32-byte Ed25519 secret key from `crypto.getRandomValues`.
+ * Generates a hybrid (ML-DSA-65 + Ed25519) secret key from
+ * `crypto.getRandomValues`, encoded as a canonical libp2p `PrivateKey`
+ * protobuf (70 bytes). Its peer id is understood only by minip2p peers.
+ */
+export function generateHybridSecretKey(): Uint8Array;
+
+/**
+ * Generates an Ed25519 secret key from `crypto.getRandomValues`, encoded
+ * as a canonical libp2p `PrivateKey` protobuf (68 bytes).
  */
 export function generateSecretKey(): Uint8Array;
 
 /**
- * Derives a peer ID from raw Ed25519 secret key material.
+ * Derives a peer ID from a secret key: a canonical libp2p `PrivateKey`
+ * protobuf.
  */
 export function peerIdFromSecretKey(secret_key: Uint8Array): string;
 
@@ -172,6 +181,7 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_webendpoint_free: (a: number, b: number) => void;
     readonly circuitAddress: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly generateHybridSecretKey: () => [number, number, number, number];
     readonly generateSecretKey: () => [number, number, number, number];
     readonly peerIdFromSecretKey: (a: number, b: number) => [number, number, number, number];
     readonly webendpoint_abandonStream: (a: number, b: bigint, c: bigint) => [number, number];

@@ -228,6 +228,8 @@ impl P2pEndpoint {
             .quic_limits(limits.quic)
             .tcp_config(limits.tcp)
             .circuit_limits(limits.circuit)
+            .pq_kex_policy(config.pq_kex_policy.unwrap_or_default().into())
+            .pq_auth_policy(config.pq_auth_policy.unwrap_or_default().into())
             .write_budget(crate::BINDING_WRITE_BUDGET);
         for protocol in config.protocols {
             builder = builder.manual_ack_protocol(protocol);
@@ -1049,7 +1051,8 @@ fn map_bind_error(error: BindError) -> FfiError {
             QuicBindError::InvalidLimit { .. }
             | QuicBindError::Tls { .. }
             | QuicBindError::Certificate(_)
-            | QuicBindError::AddressFamilies { .. },
+            | QuicBindError::AddressFamilies { .. }
+            | QuicBindError::PqPolicy(_),
         ) => config(ConfigCapability::Transport),
         BindError::Quic(QuicBindError::InvalidAddress { .. })
         | BindError::Listen(TransportError::InvalidAddress { .. }) => {

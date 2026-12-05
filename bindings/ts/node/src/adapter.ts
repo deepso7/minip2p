@@ -36,12 +36,24 @@ export class Minip2p extends Minip2pBase {
   }
 }
 
-/** Generates a new 32-byte Ed25519 secret key. */
+/**
+ * Generates an Ed25519 secret key, encoded as a canonical libp2p
+ * `PrivateKey` protobuf (68 bytes).
+ */
 export function generateSecretKey(): Uint8Array {
   return nativeBinding.generateSecretKey();
 }
 
-/** Derives a peer ID from raw Ed25519 secret key material. */
+/**
+ * Generates a hybrid (ML-DSA-65 + Ed25519) secret key, encoded as a
+ * canonical libp2p `PrivateKey` protobuf (70 bytes). Needed for
+ * `pqAuthPolicy: "require"`; its peer ID is understood only by minip2p peers.
+ */
+export function generateHybridSecretKey(): Uint8Array {
+  return typedNativeCall(() => nativeBinding.generateHybridSecretKey());
+}
+
+/** Derives a peer ID from a secret key (a libp2p `PrivateKey` protobuf). */
 export function peerIdFromSecretKey(secretKey: Bytes): string {
   return typedNativeCall(() =>
     nativeBinding.peerIdFromSecretKey(toUint8Array(secretKey))

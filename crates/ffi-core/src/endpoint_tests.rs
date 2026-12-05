@@ -88,6 +88,8 @@ fn config() -> EndpointConfig {
         mdns: None,
         limits: None,
         timeouts: None,
+        pq_kex_policy: None,
+        pq_auth_policy: None,
     }
 }
 
@@ -402,7 +404,7 @@ fn connect_admits_addresses_and_settles_once() {
 }
 
 fn endpoint(config: EndpointConfig) -> Result<Arc<P2pEndpoint>, FfiError> {
-    P2pEndpoint::new(vec![9; 32], config)
+    P2pEndpoint::new(crate::secret_key_from_seed([9; 32]), config)
 }
 
 #[test]
@@ -430,12 +432,20 @@ fn force_relay_requires_a_relay_before_binding() {
 #[test]
 fn constructor_rejects_bad_key_relay_and_listen_address() {
     let bad_key = config();
-    let mut bad_secret = vec![9; 32];
+    let mut bad_secret = crate::secret_key_from_seed([9; 32]);
     bad_secret.pop();
     assert!(matches!(
-        P2pEndpoint::new(bad_secret, bad_key),
+        P2pEndpoint::new(bad_secret, bad_key.clone()),
         Err(FfiError::InvalidKey { .. })
     ));
+    let Err(FfiError::InvalidKey { detail }) = P2pEndpoint::new(vec![0x7b; 32], bad_key) else {
+        panic!("a bare seed is not a PrivateKey protobuf");
+    };
+    assert!(detail.contains("PrivateKey protobuf"), "{detail}");
+    assert!(
+        !detail.contains("123") && !detail.contains("7b"),
+        "error must not leak raw seed bytes: {detail}"
+    );
 
     let mut bad_relay = config();
     bad_relay.relays.push("not-a-peer-address".into());
@@ -659,8 +669,8 @@ fn constructor_rejects_non_quic_and_circuit_relays() {
 
 #[test]
 fn connected_peers_follows_connect_and_disconnect() {
-    let a = P2pEndpoint::new(vec![1; 32], config()).expect("endpoint a");
-    let b = P2pEndpoint::new(vec![2; 32], config()).expect("endpoint b");
+    let a = P2pEndpoint::new(crate::secret_key_from_seed([1; 32]), config()).expect("endpoint a");
+    let b = P2pEndpoint::new(crate::secret_key_from_seed([2; 32]), config()).expect("endpoint b");
     a.start(Arc::new(NoopDoorbell)).expect("start a");
     b.start(Arc::new(NoopDoorbell)).expect("start b");
     let reaches = |expected: &[String]| {
@@ -1474,4 +1484,78 @@ fn listen_addrs_follow_listen_set_changes_only() {
     endpoint.shared.lock_events().ingest(vec![changed.clone()]);
     assert_eq!(endpoint.listen_addrs(), rotated);
     assert!(endpoint.drain_events(8).contains(&changed));
+}
+
+#[test]
+fn secret_keys_are_canonical_private_key_protobufs() {
+    let ed25519 = crate::generate_secret_key();
+    assert_eq!(ed25519.len(), 68);
+    let peer = crate::peer_id_from_secret_key(ed25519).expect("an Ed25519 key");
+    assert!(peer.starts_with("12D3KooW"), "{peer}");
+    assert_eq!(
+        crate::peer_id_from_secret_key(crate::secret_key_from_seed([9; 32])).expect("a seed"),
+        minip2p::Ed25519Keypair::from_secret_key_bytes([9; 32])
+            .peer_id()
+            .to_base58()
+    );
+    #[cfg(feature = "pq")]
+    {
+        let hybrid = crate::generate_hybrid_secret_key().expect("pq is compiled in");
+        assert_eq!(hybrid.len(), 70);
+        let peer = crate::peer_id_from_secret_key(hybrid).expect("a hybrid key");
+        assert!(!peer.starts_with("12D3KooW"), "{peer}");
+        let from_seed = crate::hybrid_secret_key_from_seed([3; 64]).expect("pq");
+        assert_eq!(
+            crate::keypair_from_bytes(from_seed.clone())
+                .expect("a hybrid key")
+                .to_protobuf_bytes()
+                .as_slice(),
+            from_seed.as_slice()
+        );
+    }
+    #[cfg(not(feature = "pq"))]
+    assert!(matches!(
+        crate::generate_hybrid_secret_key(),
+        Err(FfiError::InvalidKey { .. })
+    ));
+}
+
+#[test]
+fn the_post_quantum_policy_reaches_the_endpoint() {
+    let strict = |mut config: EndpointConfig| {
+        config.pq_kex_policy = Some(crate::PqKexPolicy::Require);
+        config.pq_auth_policy = Some(crate::PqAuthPolicy::Require);
+        config
+    };
+    assert!(matches!(
+        endpoint(strict(config())),
+        Err(FfiError::InvalidConfig {
+            capability: ConfigCapability::Options,
+            ..
+        })
+    ));
+    let mut auth_only = config();
+    auth_only.pq_auth_policy = Some(crate::PqAuthPolicy::Require);
+    assert!(matches!(
+        endpoint(auth_only),
+        Err(FfiError::InvalidConfig {
+            capability: ConfigCapability::Options,
+            ..
+        })
+    ));
+    #[cfg(feature = "pq")]
+    {
+        let hybrid = || crate::hybrid_secret_key_from_seed([4; 64]).expect("pq");
+        let endpoint = P2pEndpoint::new(hybrid(), strict(config())).expect("a strict endpoint");
+        assert!(!endpoint.peer_id().starts_with("12D3KooW"));
+        let mut unsigned = strict(config());
+        unsigned.allow_unsigned = true;
+        assert!(matches!(
+            P2pEndpoint::new(hybrid(), unsigned),
+            Err(FfiError::InvalidConfig {
+                capability: ConfigCapability::Gossipsub,
+                ..
+            })
+        ));
+    }
 }

@@ -326,6 +326,8 @@ extern "C" {
         RustBuffer peer_id,
         RustCallStatus *uniffi_out_err
     );
+    RustBuffer uniffi_minip2p_ffi_fn_func_generate_hybrid_secret_key(RustCallStatus *uniffi_out_err
+    );
     RustBuffer uniffi_minip2p_ffi_fn_func_generate_secret_key(RustCallStatus *uniffi_out_err
     );
     RustBuffer uniffi_minip2p_ffi_fn_func_peer_id_from_secret_key(
@@ -530,6 +532,8 @@ extern "C" {
         RustCallStatus *uniffi_out_err
     );
     uint16_t uniffi_minip2p_ffi_checksum_func_circuit_address(
+    );
+    uint16_t uniffi_minip2p_ffi_checksum_func_generate_hybrid_secret_key(
     );
     uint16_t uniffi_minip2p_ffi_checksum_func_generate_secret_key(
     );
@@ -2816,6 +2820,14 @@ NativeMinip2pFfi::NativeMinip2pFfi(
             return this->cpp_uniffi_minip2p_ffi_fn_func_circuit_address(rt, thisVal, args, count);
         }
     );
+    props["ubrn_uniffi_minip2p_ffi_fn_func_generate_hybrid_secret_key"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_minip2p_ffi_fn_func_generate_hybrid_secret_key"),
+        0,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_minip2p_ffi_fn_func_generate_hybrid_secret_key(rt, thisVal, args, count);
+        }
+    );
     props["ubrn_uniffi_minip2p_ffi_fn_func_generate_secret_key"] = jsi::Function::createFromHostFunction(
         rt,
         jsi::PropNameID::forAscii(rt, "ubrn_uniffi_minip2p_ffi_fn_func_generate_secret_key"),
@@ -2838,6 +2850,14 @@ NativeMinip2pFfi::NativeMinip2pFfi(
         0,
         [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
             return this->cpp_uniffi_minip2p_ffi_checksum_func_circuit_address(rt, thisVal, args, count);
+        }
+    );
+    props["ubrn_uniffi_minip2p_ffi_checksum_func_generate_hybrid_secret_key"] = jsi::Function::createFromHostFunction(
+        rt,
+        jsi::PropNameID::forAscii(rt, "ubrn_uniffi_minip2p_ffi_checksum_func_generate_hybrid_secret_key"),
+        0,
+        [this](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_minip2p_ffi_checksum_func_generate_hybrid_secret_key(rt, thisVal, args, count);
         }
     );
     props["ubrn_uniffi_minip2p_ffi_checksum_func_generate_secret_key"] = jsi::Function::createFromHostFunction(
@@ -3717,6 +3737,15 @@ jsi::Value NativeMinip2pFfi::cpp_uniffi_minip2p_ffi_fn_func_circuit_address(jsi:
 
         return uniffi::minip2p_ffi::Bridging<RustBuffer>::toJs(rt, callInvoker, value);
 }
+jsi::Value NativeMinip2pFfi::cpp_uniffi_minip2p_ffi_fn_func_generate_hybrid_secret_key(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        RustCallStatus status = uniffi::minip2p_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
+        auto value = uniffi_minip2p_ffi_fn_func_generate_hybrid_secret_key(&status
+        );
+        uniffi::minip2p_ffi::Bridging<RustCallStatus>::copyIntoJs(rt, callInvoker, status, args[count - 1]);
+
+
+        return uniffi::minip2p_ffi::Bridging<RustBuffer>::toJs(rt, callInvoker, value);
+}
 jsi::Value NativeMinip2pFfi::cpp_uniffi_minip2p_ffi_fn_func_generate_secret_key(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         RustCallStatus status = uniffi::minip2p_ffi::Bridging<RustCallStatus>::rustSuccess(rt);
         auto value = uniffi_minip2p_ffi_fn_func_generate_secret_key(&status
@@ -3738,6 +3767,13 @@ jsi::Value NativeMinip2pFfi::cpp_uniffi_minip2p_ffi_fn_func_peer_id_from_secret_
 }
 jsi::Value NativeMinip2pFfi::cpp_uniffi_minip2p_ffi_checksum_func_circuit_address(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
         auto value = uniffi_minip2p_ffi_checksum_func_circuit_address(
+        );
+
+
+        return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value NativeMinip2pFfi::cpp_uniffi_minip2p_ffi_checksum_func_generate_hybrid_secret_key(jsi::Runtime& rt, const jsi::Value& thisVal, const jsi::Value* args, size_t count) {
+        auto value = uniffi_minip2p_ffi_checksum_func_generate_hybrid_secret_key(
         );
 
 

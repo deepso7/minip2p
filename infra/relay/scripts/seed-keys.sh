@@ -17,7 +17,7 @@ never overwritten; missing or mismatched public mesh-peer-id parameters are
 repaired from the stored backbone key.
 
 Options:
-  --identity-file PATH   Upload local 64-hex identity.key to SSM
+  --identity-file PATH   Upload local identity.key (64-hex seed or 136-hex PrivateKey) to SSM
   --from-ssh TARGET      Read /var/lib/minip2p-relay/identity.key via ssh TARGET
   --hub-region REGION    SSM hub region (default: ap-south-1)
   --ssm-prefix PREFIX    SSM path prefix (default: /minip2p/relay)
@@ -79,7 +79,7 @@ chmod 700 "$tmp_dir"
 trap 'rm -rf "$tmp_dir"' EXIT
 
 derive_peer_id_from_file() {
-  python3 - "$1" <<'PY'
+  python3 - "$1" "${2:-}" <<'PY'
 import hashlib, sys
 
 P = (1 << 255) - 19
@@ -146,13 +146,24 @@ def base58btc(data):
 with open(sys.argv[1], "r", encoding="utf-8") as handle:
     raw = handle.read().strip()
 seed = bytes.fromhex(raw)
+expected_pub = None
+if len(seed) == 68 and seed[:4] == bytes([0x08, 0x01, 0x12, 0x40]):
+    expected_pub = seed[36:68]
+    seed = seed[4:36]
 if len(seed) != 32:
-    raise SystemExit("expected 32-byte (64-hex) Ed25519 secret")
+    raise SystemExit("expected an Ed25519 key: a 64-hex seed or a 136-hex libp2p PrivateKey protobuf")
 digest = bytearray(hashlib.sha512(seed).digest())
 digest[0] &= 248
 digest[31] = (digest[31] & 63) | 64
 scalar = int.from_bytes(digest[:32], "little")
 pub = encode_point(scalarmult(B, scalar))
+if expected_pub is not None and pub != expected_pub:
+    raise SystemExit("Ed25519 PrivateKey protobuf public key does not match seed")
+if len(sys.argv) > 2 and sys.argv[2]:
+    import os
+    fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(seed.hex())
 multihash = bytes([0x00, 0x24, 0x08, 0x01, 0x12, 0x20]) + pub
 print(base58btc(multihash))
 PY
@@ -223,9 +234,10 @@ seed_identity() {
     exit 1
   fi
 
-  peer_id="$(derive_peer_id_from_file "$secret_file")"
-  ssm_put_secret_file "$param" "$secret_file"
-  rm -f "$secret_file"
+  local normalized_file="$tmp_dir/identity.seed"
+  peer_id="$(derive_peer_id_from_file "$secret_file" "$normalized_file")"
+  ssm_put_secret_file "$param" "$normalized_file"
+  rm -f "$secret_file" "$normalized_file"
   printf 'identity-key: stored in %s (%s)\n' "$param" "$peer_id"
 }
 

@@ -66,6 +66,8 @@ const endpoint = Minip2p.create({
 });
 ```
 
+`secretKey` is a libp2p `PrivateKey` protobuf: `generateSecretKey()` makes an Ed25519 one (68 bytes) and `generateHybridSecretKey()` a hybrid ML-DSA-65 + Ed25519 one (70 bytes), whose peer ID only minip2p peers understand. `pqKexPolicy` (`"prefer"`, the default, `"require"` or `"classical"`) sets the post-quantum key exchange and `pqAuthPolicy` (`"prefer"` or `"require"`) whether peers must prove a post-quantum identity; `"require"` there needs `pqKexPolicy: "require"` and a hybrid key, and refuses `allowUnsigned`. An unknown name throws `RangeError`, and a pair native cannot enforce throws `InvalidConfigError` with capability `Options`. `@minip2p/web` refuses `"require"` for either policy.
+
 `timeouts` overrides the protocol deadlines, in milliseconds: `negotiationMs` (one outbound stream's protocol negotiation), `identifyMs` (the time a connection's first Identify may take, its negotiation included; the connection is closed if it fails or runs out) and `pingMs` (one ping, from opening its stream to the echo). `negotiationMs` and `identifyMs` default to 30 s and `pingMs` to 10 s; omitted fields keep their default. On a slow or loaded link, size them from how long each exchange actually takes there, plus slack for a retransmission. `waitPeerReady`'s default timeout allows a connect plus `identifyMs`. A zero throws `InvalidConfigError` with capability `Options`. Unlike `limits`, `timeouts` applies in `@minip2p/web` too. The `minip2p-rs` README's Deadlines table lists every deadline and how they relate.
 
 ```ts

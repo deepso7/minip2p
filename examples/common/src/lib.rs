@@ -10,7 +10,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path as FsPath;
 use std::process::Child;
 
-use minip2p::{Ed25519Keypair, Multiaddr, NatEvent, Path, PeerAddr, PeerId, Protocol};
+use minip2p::{Ed25519Keypair, Keypair, Multiaddr, NatEvent, Path, PeerAddr, PeerId, Protocol};
 
 /// CLI parse error surfaced back to the examples' `main` so the binary
 /// exits with a readable message rather than a panic.
@@ -60,19 +60,22 @@ impl Drop for KillOnDrop {
     }
 }
 
-/// Raw Ed25519 secret length; `Ed25519Keypair::from_secret_key_bytes`
-/// enforces it at compile time via the array parameter.
-const SECRET_KEY_LENGTH: usize = 32;
+/// The longest key file [`load_keypair`] reads: a hybrid key's 140 hex
+/// characters and a newline. An Ed25519 key is 136 hex characters.
+pub const MAX_KEY_FILE_LEN: usize = 141;
 
 /// Loads a persistent key from `key_path`, or generates one (writing it
-/// back when a path was given). Prints the identity line the examples'
-/// machine-readable output starts with.
+/// back when a path was given): hybrid (ML-DSA-65 + Ed25519) when `hybrid`,
+/// else Ed25519. An existing key of the other type is refused, never
+/// replaced. Prints the identity line the examples' machine-readable output
+/// starts with.
 pub fn load_keypair(
     key_path: Option<&FsPath>,
     role: &str,
-) -> Result<Ed25519Keypair, Box<dyn Error>> {
+    hybrid: bool,
+) -> Result<Keypair, Box<dyn Error>> {
     let Some(path) = key_path else {
-        let keypair = Ed25519Keypair::generate();
+        let keypair = generate_keypair(hybrid)?;
         println!("[{role}] peer={} identity=ephemeral", keypair.peer_id());
         return Ok(keypair);
     };
@@ -81,7 +84,8 @@ pub fn load_keypair(
         #[cfg(unix)]
         let keypair = read_keypair_owned_by(path, rustix::process::geteuid().as_raw())?;
         #[cfg(not(unix))]
-        let keypair = decode_keypair(&read_secret(path)?, path)?;
+        let keypair = decode_key_file(&read_secret(path)?, path)?;
+        check_key_type(&keypair, hybrid, path)?;
         println!(
             "[{role}] peer={} identity={} persisted=loaded",
             keypair.peer_id(),
@@ -90,8 +94,8 @@ pub fn load_keypair(
         return Ok(keypair);
     }
 
-    let keypair = Ed25519Keypair::generate();
-    write_secret(path, &keypair.secret_key_bytes())?;
+    let keypair = generate_keypair(hybrid)?;
+    write_secret(path, &encode_key_file(&keypair))?;
     println!(
         "[{role}] peer={} identity={} persisted=created",
         keypair.peer_id(),
@@ -100,36 +104,87 @@ pub fn load_keypair(
     Ok(keypair)
 }
 
+/// A fresh keypair of the requested type.
+pub fn generate_keypair(hybrid: bool) -> Result<Keypair, Box<dyn Error>> {
+    if !hybrid {
+        return Ok(Keypair::generate_ed25519());
+    }
+    #[cfg(feature = "pq")]
+    return Ok(Keypair::generate_hybrid());
+    #[cfg(not(feature = "pq"))]
+    Err("a hybrid identity needs the `pq` feature".into())
+}
+
+/// Refuses a key whose type is not the one asked for: the key file at
+/// `path` is never replaced or rotated behind the operator's back.
+pub fn check_key_type(keypair: &Keypair, hybrid: bool, path: &FsPath) -> Result<(), String> {
+    match (keypair.is_pq(), hybrid) {
+        (false, true) => Err(format!(
+            "key file {} holds an Ed25519 identity, but a hybrid one was requested \
+             (--hybrid-identity); refusing to replace it: move it aside to create a hybrid key",
+            path.display()
+        )),
+        (true, false) => Err(format!(
+            "key file {} holds a hybrid identity; pass --hybrid-identity to use it",
+            path.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Reads an existing key file without checking its owner or mode: refuses
+/// symlinks, non-regular files (including FIFOs via `O_NONBLOCK`), and files
+/// larger than [`MAX_KEY_FILE_LEN`] bytes.
+pub fn read_regular_keypair(path: &FsPath) -> Result<Keypair, Box<dyn Error>> {
+    let mut file = open_regular_key_file(path)?;
+    decode_key_file(&read_secret_contents(&mut file, path)?, path)
+}
+
 /// Reads an existing key file that `owner_uid` owns with mode 0600, as
 /// [`load_keypair`] requires of the running uid's keys. `minip2p-relay
 /// service install` reads the service user's backbone key with it.
 #[cfg(unix)]
-pub fn read_keypair_owned_by(
-    path: &FsPath,
-    owner_uid: u32,
-) -> Result<Ed25519Keypair, Box<dyn Error>> {
-    decode_keypair(&read_secret(path, owner_uid)?, path)
+pub fn read_keypair_owned_by(path: &FsPath, owner_uid: u32) -> Result<Keypair, Box<dyn Error>> {
+    decode_key_file(&read_secret(path, owner_uid)?, path)
 }
 
 /// The key file contents [`load_keypair`] writes and reads back: the
-/// secret's 64 hex characters and a newline.
-pub fn encode_key_file(keypair: &Ed25519Keypair) -> String {
-    format!("{}\n", encode_hex(&keypair.secret_key_bytes()))
+/// keypair's canonical libp2p `PrivateKey` protobuf in hex (136 characters
+/// for Ed25519, 140 for hybrid) and a newline.
+pub fn encode_key_file(keypair: &Keypair) -> String {
+    format!("{}\n", encode_hex(&keypair.to_protobuf_bytes()))
 }
 
-fn decode_keypair(raw: &str, path: &FsPath) -> Result<Ed25519Keypair, Box<dyn Error>> {
-    let secret = decode_secret(raw.strip_suffix('\n').unwrap_or(raw))
-        .map_err(|e| format!("invalid key file {}: {e}", path.display()))?;
-    Ok(Ed25519Keypair::from_secret_key_bytes(secret))
+/// Decodes [`encode_key_file`]'s contents (an optional trailing newline
+/// and surrounding whitespace allowed), naming `path` in errors.
+///
+/// A bare 32-byte Ed25519 seed (64 hex characters), the format earlier
+/// releases wrote, still reads as that Ed25519 identity, so existing relays
+/// and imported keys keep their peer ids; new key files are always written
+/// in the canonical form.
+pub fn decode_key_file(raw: &str, path: &FsPath) -> Result<Keypair, Box<dyn Error>> {
+    let invalid = |detail: String| {
+        format!(
+            "invalid key file {}: {detail} (expected a hex-encoded libp2p PrivateKey protobuf: \
+             136 hex chars for Ed25519, 140 for hybrid)",
+            path.display()
+        )
+    };
+    let bytes = decode_hex(raw.trim()).map_err(invalid)?;
+    if let Ok(seed) = <[u8; LEGACY_SEED_LEN]>::try_from(bytes.as_slice()) {
+        return Ok(Ed25519Keypair::from_secret_key_bytes(seed).into());
+    }
+    Ok(Keypair::from_protobuf_bytes(&bytes).map_err(|error| invalid(error.to_string()))?)
 }
 
-/// Opens and validates an existing key before reading at most one encoded
-/// secret plus its optional newline. Non-blocking open avoids hanging on a
-/// FIFO substituted for the requested path; metadata from the opened handle
-/// prevents a pathname replacement from bypassing the checks.
+/// The bare Ed25519 seed length earlier releases wrote key files with.
+const LEGACY_SEED_LEN: usize = 32;
+
+/// Opens an existing regular key file without following symlinks or blocking
+/// on a FIFO, checking both the path and the opened handle's metadata.
 #[cfg(unix)]
-fn read_secret(path: &FsPath, expected_uid: u32) -> Result<String, Box<dyn Error>> {
-    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+fn open_regular_key_file(path: &FsPath) -> Result<fs::File, Box<dyn Error>> {
+    use std::os::unix::fs::OpenOptionsExt as _;
 
     let path_metadata = fs::symlink_metadata(path)
         .map_err(|e| format!("failed to inspect key file {}: {e}", path.display()))?;
@@ -137,7 +192,7 @@ fn read_secret(path: &FsPath, expected_uid: u32) -> Result<String, Box<dyn Error
         return Err(format!("refusing key file {}: not a regular file", path.display()).into());
     }
 
-    let mut file = fs::OpenOptions::new()
+    let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
         .open(path)
@@ -148,6 +203,53 @@ fn read_secret(path: &FsPath, expected_uid: u32) -> Result<String, Box<dyn Error
     if !metadata.file_type().is_file() {
         return Err(format!("refusing key file {}: not a regular file", path.display()).into());
     }
+    if metadata.len() > MAX_KEY_FILE_LEN as u64 {
+        return Err(format!(
+            "invalid key file {}: too large (expected at most 140 hex chars and an optional newline)",
+            path.display()
+        )
+        .into());
+    }
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn open_regular_key_file(path: &FsPath) -> Result<fs::File, Box<dyn Error>> {
+    let path_metadata = fs::symlink_metadata(path)
+        .map_err(|e| format!("failed to inspect key file {}: {e}", path.display()))?;
+    if !path_metadata.file_type().is_file() {
+        return Err(format!("refusing key file {}: not a regular file", path.display()).into());
+    }
+    let file = fs::File::open(path)
+        .map_err(|e| format!("failed to open key file {}: {e}", path.display()))?;
+    let metadata = file
+        .metadata()
+        .map_err(|e| format!("failed to inspect key file {}: {e}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("refusing key file {}: not a regular file", path.display()).into());
+    }
+    if metadata.len() > MAX_KEY_FILE_LEN as u64 {
+        return Err(format!(
+            "invalid key file {}: too large (expected at most 140 hex chars and an optional newline)",
+            path.display()
+        )
+        .into());
+    }
+    Ok(file)
+}
+
+/// Opens and validates an existing key before reading at most one encoded
+/// secret plus its optional newline. Non-blocking open avoids hanging on a
+/// FIFO substituted for the requested path; metadata from the opened handle
+/// prevents a pathname replacement from bypassing the checks.
+#[cfg(unix)]
+fn read_secret(path: &FsPath, expected_uid: u32) -> Result<String, Box<dyn Error>> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let mut file = open_regular_key_file(path)?;
+    let metadata = file
+        .metadata()
+        .map_err(|e| format!("failed to inspect key file {}: {e}", path.display()))?;
 
     if metadata.uid() != expected_uid {
         return Err(format!(
@@ -166,19 +268,18 @@ fn read_secret(path: &FsPath, expected_uid: u32) -> Result<String, Box<dyn Error
 
 #[cfg(not(unix))]
 fn read_secret(path: &FsPath) -> Result<String, Box<dyn Error>> {
-    let mut file = fs::File::open(path)
-        .map_err(|e| format!("failed to open key file {}: {e}", path.display()))?;
+    let mut file = open_regular_key_file(path)?;
     read_secret_contents(&mut file, path)
 }
 
 fn read_secret_contents(file: &mut fs::File, path: &FsPath) -> Result<String, Box<dyn Error>> {
-    let mut bytes = Vec::with_capacity(SECRET_KEY_LENGTH * 2 + 2);
-    file.take((SECRET_KEY_LENGTH * 2 + 2) as u64)
+    let mut bytes = Vec::with_capacity(MAX_KEY_FILE_LEN + 1);
+    file.take(MAX_KEY_FILE_LEN as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("failed to read key file {}: {e}", path.display()))?;
-    if bytes.len() > SECRET_KEY_LENGTH * 2 + 1 {
+    if bytes.len() > MAX_KEY_FILE_LEN {
         return Err(format!(
-            "invalid key file {}: too large (expected 64 hex chars and optional newline)",
+            "invalid key file {}: too large (expected at most 140 hex chars and an optional newline)",
             path.display()
         )
         .into());
@@ -186,13 +287,13 @@ fn read_secret_contents(file: &mut fs::File, path: &FsPath) -> Result<String, Bo
     String::from_utf8(bytes).map_err(|e| format!("invalid key file {}: {e}", path.display()).into())
 }
 
-/// Writes the raw secret into a file that is `0o600` from the moment it
+/// Writes the encoded key into a file that is `0o600` from the moment it
 /// exists: creating it world-readable and chmodding afterwards would leave
 /// a window where a permissive umask exposes the key. `create_new` also
 /// closes the check-then-write race — losing that race is an error, never
 /// an overwrite.
 #[cfg(unix)]
-fn write_secret(path: &FsPath, secret: &[u8; SECRET_KEY_LENGTH]) -> Result<(), Box<dyn Error>> {
+fn write_secret(path: &FsPath, encoded: &str) -> Result<(), Box<dyn Error>> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create key directory {}: {e}", parent.display()))?;
@@ -205,7 +306,7 @@ fn write_secret(path: &FsPath, secret: &[u8; SECRET_KEY_LENGTH]) -> Result<(), B
         .mode(0o600)
         .open(path)
         .map_err(|e| format!("failed to create key file {}: {e}", path.display()))?;
-    file.write_all(format!("{}\n", encode_hex(secret)).as_bytes())
+    file.write_all(encoded.as_bytes())
         .map_err(|e| format!("failed to write key file {}: {e}", path.display()))?;
     Ok(())
 }
@@ -213,7 +314,7 @@ fn write_secret(path: &FsPath, secret: &[u8; SECRET_KEY_LENGTH]) -> Result<(), B
 /// Only unix permissions give the owner-only guarantee a raw secret needs;
 /// refusing beats silently writing a key other principals may read.
 #[cfg(not(unix))]
-fn write_secret(path: &FsPath, _secret: &[u8; SECRET_KEY_LENGTH]) -> Result<(), Box<dyn Error>> {
+fn write_secret(path: &FsPath, _encoded: &str) -> Result<(), Box<dyn Error>> {
     Err(format!(
         "refusing to create key file {}: persistent keys require unix file permissions \
          (owner-only access cannot be guaranteed on this platform)",
@@ -237,25 +338,15 @@ fn hex_digit(nibble: u8) -> char {
         .expect("hex digit input is a four-bit nibble") as char
 }
 
-fn decode_secret(input: &str) -> Result<[u8; SECRET_KEY_LENGTH], String> {
-    if input.len() != SECRET_KEY_LENGTH * 2 {
-        return Err(format!(
-            "expected {} hex chars, got {}",
-            SECRET_KEY_LENGTH * 2,
-            input.len()
-        ));
-    }
-
-    let mut out = [0u8; SECRET_KEY_LENGTH];
+fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
     let (pairs, remainder) = input.as_bytes().as_chunks::<2>();
     if !remainder.is_empty() {
-        return Err("hex decoder received a trailing non-pair byte".into());
+        return Err(format!("odd number of hex chars ({})", input.len()));
     }
-    for (pair, slot) in pairs.iter().zip(&mut out) {
-        let [hi, lo] = *pair;
-        *slot = (hex_value(hi)? << 4) | hex_value(lo)?;
-    }
-    Ok(out)
+    pairs
+        .iter()
+        .map(|&[hi, lo]| Ok((hex_value(hi)? << 4) | hex_value(lo)?))
+        .collect()
 }
 
 fn hex_value(byte: u8) -> Result<u8, String> {
@@ -406,10 +497,12 @@ mod tests {
     #[test]
     fn existing_key_must_be_owner_only() {
         let path = temp_path("permissive-key");
-        fs::write(&path, format!("{}\n", "00".repeat(SECRET_KEY_LENGTH))).unwrap();
+        fs::write(&path, encode_key_file(&Keypair::generate_ed25519())).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
 
-        let error = load_keypair(Some(&path), "test").unwrap_err().to_string();
+        let error = load_keypair(Some(&path), "test", false)
+            .unwrap_err()
+            .to_string();
 
         fs::remove_file(path).expect("remove permissive test key");
         assert!(error.contains("0600"), "{error}");
@@ -420,7 +513,9 @@ mod tests {
         let path = temp_path("key-directory");
         fs::create_dir(&path).unwrap();
 
-        let error = load_keypair(Some(&path), "test").unwrap_err().to_string();
+        let error = load_keypair(Some(&path), "test", false)
+            .unwrap_err()
+            .to_string();
 
         fs::remove_dir(path).expect("remove test key directory");
         assert!(error.contains("regular file"), "{error}");
@@ -432,9 +527,86 @@ mod tests {
         fs::write(&path, "00".repeat(1024)).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
 
-        let error = load_keypair(Some(&path), "test").unwrap_err().to_string();
+        let error = load_keypair(Some(&path), "test", false)
+            .unwrap_err()
+            .to_string();
 
         fs::remove_file(path).expect("remove oversized test key");
         assert!(error.contains("too large"), "{error}");
+    }
+
+    #[test]
+    fn a_created_ed25519_key_reloads_as_a_136_char_protobuf() {
+        let path = temp_path("ed25519-key");
+        let created = load_keypair(Some(&path), "test", false).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let reloaded = load_keypair(Some(&path), "test", false).unwrap();
+        let mismatch = load_keypair(Some(&path), "test", true)
+            .unwrap_err()
+            .to_string();
+        let after = fs::read_to_string(&path).unwrap();
+        fs::remove_file(path).expect("remove test key");
+
+        assert_eq!(text.len(), 137, "{text:?}");
+        assert!(text.starts_with("08011240"), "{text:?}");
+        assert!(text.ends_with('\n'));
+        assert_eq!(mode, 0o600);
+        assert_eq!(reloaded.peer_id(), created.peer_id());
+        assert!(mismatch.contains("refusing to replace it"), "{mismatch}");
+        assert_eq!(after, text, "a refused key file is left as it was");
+    }
+
+    #[cfg(feature = "pq")]
+    #[test]
+    fn a_created_hybrid_key_reloads_as_a_140_char_protobuf() {
+        let path = temp_path("hybrid-key");
+        let created = load_keypair(Some(&path), "test", true).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let reloaded = load_keypair(Some(&path), "test", true).unwrap();
+        let mismatch = load_keypair(Some(&path), "test", false)
+            .unwrap_err()
+            .to_string();
+        let after = fs::read_to_string(&path).unwrap();
+        fs::remove_file(path).expect("remove test key");
+
+        assert!(created.is_pq());
+        assert_eq!(text.len(), 141, "{text:?}");
+        assert_eq!(reloaded.peer_id(), created.peer_id());
+        assert!(mismatch.contains("--hybrid-identity"), "{mismatch}");
+        assert_eq!(after, text);
+    }
+
+    #[test]
+    fn a_legacy_raw_seed_file_still_loads_as_its_ed25519_identity() {
+        let path = temp_path("raw-seed");
+        fs::write(&path, format!("{}\n", "07".repeat(32))).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let loaded = load_keypair(Some(&path), "test", false).unwrap();
+        let mismatch = load_keypair(Some(&path), "test", true)
+            .unwrap_err()
+            .to_string();
+
+        fs::remove_file(path).expect("remove raw test key");
+        assert_eq!(
+            loaded.peer_id(),
+            Ed25519Keypair::from_secret_key_bytes([7; 32]).peer_id()
+        );
+        assert!(mismatch.contains("refusing to replace it"), "{mismatch}");
+    }
+
+    #[test]
+    fn a_malformed_key_file_is_refused() {
+        let path = temp_path("malformed");
+        fs::write(&path, format!("{}\n", "00".repeat(40))).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let error = load_keypair(Some(&path), "test", false)
+            .unwrap_err()
+            .to_string();
+
+        fs::remove_file(path).expect("remove malformed test key");
+        assert!(error.contains("PrivateKey protobuf"), "{error}");
     }
 }

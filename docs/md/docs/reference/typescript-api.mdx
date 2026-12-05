@@ -48,7 +48,7 @@ Setup per runtime: [Node.js](/docs/typescript/setup-node), [React Native](/docs/
 
 | `Minip2pConfig` field | Type | Purpose |
 | --- | --- | --- |
-| `secretKey` | `ArrayBuffer \| Uint8Array` | Required 32-byte Ed25519 secret key. |
+| `secretKey` | `ArrayBuffer \| Uint8Array` | Required secret key: a libp2p `PrivateKey` protobuf from `generateSecretKey` or `generateHybridSecretKey`. |
 | `agentVersion` | `string` | Identify agent string. |
 | `listen` | `readonly [string, ...string[]]` | Listen multiaddresses; each address's shape selects QUIC or TCP. Omitted means dual-stack QUIC on ephemeral ports. |
 | `protocols` | `readonly string[]` | Custom protocols accepted on inbound streams. |
@@ -59,6 +59,8 @@ Setup per runtime: [Node.js](/docs/typescript/setup-node), [React Native](/docs/
 | `allowUnsigned` | `boolean` | Accept unsigned inbound application pubsub messages; default `false`. |
 | `discovery` | `Minip2pDiscoveryOptions` | Signed-beacon topic, timing, and auto-dial policy. |
 | `mdns` | `boolean \| Minip2pMdnsOptions` | Enable local-link discovery with defaults or explicit options. |
+| `pqKexPolicy` | `"prefer" \| "require" \| "classical"` | Post-quantum key exchange; default `"prefer"` (hybrid first, classical fallback). `@minip2p/web` accepts `"prefer"` only. |
+| `pqAuthPolicy` | `"prefer" \| "require"` | `"require"` accepts only peers that prove a post-quantum identity; needs `pqKexPolicy: "require"` and a `generateHybridSecretKey()` key, and refuses `allowUnsigned`. `@minip2p/web` accepts `"prefer"` only. |
 
 `discovery.topic` is required when signed discovery is enabled. Both discovery options objects accept `autoDial`; remaining timing and capacity fields are typed in the exported declarations and use defaults when omitted. Signed discovery and mDNS share one automatic-dial policy. If both set `autoDial`, the values must match.
 
@@ -78,7 +80,8 @@ listen: ["/ip4/0.0.0.0/tcp/4001", "/ip6/::/tcp/4001"];
 
 | API | Result |
 | --- | --- |
-| `generateSecretKey()` | New `Uint8Array` containing a 32-byte Ed25519 secret. |
+| `generateSecretKey()` | New `Uint8Array` holding an Ed25519 secret key (a 68-byte libp2p `PrivateKey` protobuf). |
+| `generateHybridSecretKey()` | New `Uint8Array` holding a hybrid ML-DSA-65 + Ed25519 secret key (70 bytes), needed for `pqAuthPolicy: "require"`; its peer ID is understood only by minip2p peers. |
 | `peerIdFromSecretKey(secretKey)` | Base58 peer ID without starting an endpoint. |
 | `Minip2p.create(config)` | Started `Minip2p` endpoint. |
 | `useMinip2p(createConfig)` | <Badge>React Native</Badge> Hook state plus an idempotent `close` callback. |

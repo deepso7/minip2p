@@ -21,7 +21,7 @@ Prerequisites: `tofu` (>= 1.10), `aws` CLI with admin credentials, `jq`, `python
 
 ### 1. Seed keys in SSM Parameter Store
 
-Upload your 64-hex Ed25519 `identity.key` into SSM and generate per-region backbone keys:
+Upload your Ed25519 `identity.key` (a 64-hex seed or the relay's 136-hex `PrivateKey` protobuf) into SSM and generate per-region backbone keys:
 
 ```bash
 infra/relay/scripts/seed-keys.sh --identity-file /path/to/identity.key ap-south-1 eu-central-1 us-east-1

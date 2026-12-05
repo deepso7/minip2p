@@ -3,6 +3,7 @@
 export const memory: WebAssembly.Memory;
 export const __wbg_webendpoint_free: (a: number, b: number) => void;
 export const circuitAddress: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+export const generateHybridSecretKey: () => [number, number, number, number];
 export const generateSecretKey: () => [number, number, number, number];
 export const peerIdFromSecretKey: (a: number, b: number) => [number, number, number, number];
 export const webendpoint_abandonStream: (a: number, b: bigint, c: bigint) => [number, number];

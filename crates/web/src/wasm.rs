@@ -351,19 +351,35 @@ impl WebEndpoint {
     }
 }
 
-/// Generates a 32-byte Ed25519 secret key from `crypto.getRandomValues`.
+/// Generates an Ed25519 secret key from `crypto.getRandomValues`, encoded
+/// as a canonical libp2p `PrivateKey` protobuf (68 bytes).
 #[wasm_bindgen(js_name = generateSecretKey)]
 pub fn generate_secret_key() -> Result<Vec<u8>, JsValue> {
-    let mut key = vec![0; 32];
-    getrandom::fill(&mut key).map_err(|error| {
+    let mut seed = minip2p_ffi_core::Zeroizing::new([0; 32]);
+    random_fill(seed.as_mut_slice())?;
+    Ok(minip2p_ffi_core::secret_key_from_seed(*seed))
+}
+
+/// Generates a hybrid (ML-DSA-65 + Ed25519) secret key from
+/// `crypto.getRandomValues`, encoded as a canonical libp2p `PrivateKey`
+/// protobuf (70 bytes). Its peer id is understood only by minip2p peers.
+#[wasm_bindgen(js_name = generateHybridSecretKey)]
+pub fn generate_hybrid_secret_key() -> Result<Vec<u8>, JsValue> {
+    let mut seed = minip2p_ffi_core::Zeroizing::new([0; 64]);
+    random_fill(seed.as_mut_slice())?;
+    minip2p_ffi_core::hybrid_secret_key_from_seed(*seed).map_err(|error| js_error(&error))
+}
+
+fn random_fill(output: &mut [u8]) -> Result<(), JsValue> {
+    getrandom::fill(output).map_err(|error| {
         js_error(&FfiError::Internal {
             detail: format!("crypto.getRandomValues failed: {error}"),
         })
-    })?;
-    Ok(key)
+    })
 }
 
-/// Derives a peer ID from raw Ed25519 secret key material.
+/// Derives a peer ID from a secret key: a canonical libp2p `PrivateKey`
+/// protobuf.
 #[wasm_bindgen(js_name = peerIdFromSecretKey)]
 pub fn peer_id_from_secret_key(secret_key: Vec<u8>) -> Result<String, JsValue> {
     minip2p_ffi_core::peer_id_from_secret_key(secret_key).map_err(|error| js_error(&error))
@@ -394,6 +410,10 @@ struct WebEndpointConfig {
     /// Read only to be refused: the browser build has no limits to tune.
     limits: Option<serde::de::IgnoredAny>,
     timeouts: Option<WebTimeoutsOptions>,
+    #[serde(default)]
+    pq_kex_policy: Option<minip2p_ffi_core::PqKexPolicy>,
+    #[serde(default)]
+    pq_auth_policy: Option<minip2p_ffi_core::PqAuthPolicy>,
 }
 
 #[derive(Deserialize)]
@@ -457,6 +477,8 @@ impl From<WebEndpointConfig> for EndpointConfig {
                 identify_ms: options.identify_ms,
                 ping_ms: options.ping_ms,
             }),
+            pq_kex_policy: config.pq_kex_policy,
+            pq_auth_policy: config.pq_auth_policy,
         }
     }
 }

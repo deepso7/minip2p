@@ -12,6 +12,8 @@ import {
   ConnectTarget_Tags,
   FfiError,
   PathKind,
+  PqAuthPolicy,
+  PqKexPolicy,
   TimeoutLimit,
   WindowLimit,
 } from "../src/generated/minip2p_ffi_core";
@@ -75,6 +77,23 @@ const neutralLimits = (value: unknown): unknown => {
   );
 };
 
+const PQ_KEX_POLICY_NAMES = {
+  [PqKexPolicy.Classical]: "classical",
+  [PqKexPolicy.Prefer]: "prefer",
+  [PqKexPolicy.Require]: "require",
+} satisfies Record<PqKexPolicy, string>;
+
+const PQ_AUTH_POLICY_NAMES = {
+  [PqAuthPolicy.Prefer]: "prefer",
+  [PqAuthPolicy.Require]: "require",
+} satisfies Record<PqAuthPolicy, string>;
+
+/** A generated UniFFI policy enum back to its runtime-neutral name. */
+const neutralPolicy = <P extends number>(
+  policy: P | undefined,
+  names: Record<P, string>
+): string | undefined => (policy === undefined ? undefined : names[policy]);
+
 afterEach(() => {
   FakeNativeEndpoint.latest = undefined;
 });
@@ -102,6 +121,14 @@ describeAdapterContract("React Native", {
       config: {
         ...(fake.config as object),
         limits: neutralLimits((fake.config as { limits?: unknown }).limits),
+        pqAuthPolicy: neutralPolicy(
+          (fake.config as { pqAuthPolicy?: PqAuthPolicy }).pqAuthPolicy,
+          PQ_AUTH_POLICY_NAMES
+        ),
+        pqKexPolicy: neutralPolicy(
+          (fake.config as { pqKexPolicy?: PqKexPolicy }).pqKexPolicy,
+          PQ_KEX_POLICY_NAMES
+        ),
       },
       connectTargets: fake.connectTargets.map((target) =>
         target.tag === ConnectTarget_Tags.Peer

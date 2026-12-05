@@ -68,6 +68,27 @@ fn service_install_rejects_an_invalid_hostname_before_touching_the_host() {
     assert!(stderr.contains("not a hostname"), "{stderr}");
 }
 
+#[test]
+fn service_install_rejects_an_unenforceable_policy_before_touching_the_host() {
+    let output = Command::new(env!("CARGO_BIN_EXE_minip2p-relay"))
+        .args([
+            "service",
+            "install",
+            "--hostname",
+            "relay.example.com",
+            "--pq-auth-policy",
+            "require",
+            "--hybrid-identity",
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("needs --pq-kex-policy require"), "{stderr}");
+}
+
 /// Runs `minip2p-relay --config PATH` until it is ready and returns its
 /// output lines.
 #[cfg(unix)]
@@ -152,6 +173,50 @@ fn a_config_file_runs_the_relay_with_a_persistent_identity() {
     );
     let second = run_config(&config);
     assert_eq!(peer(&first), peer(&second));
+}
+
+/// A strict relay creates hybrid public and backbone keys, reloads them,
+/// and refuses to start over them without `hybrid_identity`.
+#[cfg(all(unix, feature = "pq"))]
+#[test]
+fn a_strict_config_creates_and_keeps_hybrid_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("relay.toml");
+    let (identity, mesh) = (dir.path().join("identity.key"), dir.path().join("mesh.key"));
+    let strict = format!(
+        "key = {identity:?}\nquic = [\"127.0.0.1:0\"]\ntcp = [\"127.0.0.1:0\"]\npq_kex_policy = \"require\"\npq_auth_policy = \"require\"\nhybrid_identity = true\n\n[mesh]\nkey = {mesh:?}\nlisten = [\"127.0.0.1:0\"]\n"
+    );
+    std::fs::write(&config, &strict).unwrap();
+
+    let first = run_config(&config);
+    let key_text = std::fs::read_to_string(&identity).unwrap();
+    assert_eq!(key_text.len(), 141, "{key_text:?}");
+    assert_eq!(std::fs::read_to_string(&mesh).unwrap().len(), 141);
+    let second = run_config(&config);
+    let peer = |lines: &[String]| {
+        lines
+            .iter()
+            .find_map(|line| line.strip_prefix("[relay] peer=")?.split(' ').next())
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(peer(&first), peer(&second));
+    assert!(!peer(&first).starts_with("12D3KooW"), "{first:?}");
+
+    std::fs::write(
+        &config,
+        format!("key = {identity:?}\nquic = [\"127.0.0.1:0\"]\ntcp = [\"127.0.0.1:0\"]\n"),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_minip2p-relay"))
+        .arg("--config")
+        .arg(&config)
+        .output()
+        .expect("run the relay");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("pass --hybrid-identity"), "{stderr}");
+    assert_eq!(std::fs::read_to_string(&identity).unwrap(), key_text);
 }
 
 #[test]
@@ -333,23 +398,21 @@ fn a_renewed_ca_certificate_is_served_without_a_restart() {
     );
 }
 
-/// Writes `keypair` as a relay key file: hex secret, owner-only.
+/// Writes `keypair` as a relay key file: its hex `PrivateKey` protobuf,
+/// owner-only.
 #[cfg(unix)]
-fn write_key(path: &std::path::Path, keypair: &minip2p::Ed25519Keypair) {
+fn write_key(path: &std::path::Path, keypair: &minip2p::Keypair) {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
 
-    let hex: String = keypair
-        .secret_key_bytes()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)
-        .and_then(|mut file| file.write_all(hex.as_bytes()))
+        .and_then(|mut file| {
+            file.write_all(minip2p_example_common::encode_key_file(keypair).as_bytes())
+        })
         .expect("write a key file");
 }
 
@@ -358,7 +421,7 @@ fn write_key(path: &std::path::Path, keypair: &minip2p::Ed25519Keypair) {
 fn two_mesh_nodes_report_each_other_up_and_synced() {
     let dir = tempfile::tempdir().unwrap();
     let public = dir.path().join("identity.key");
-    write_key(&public, &minip2p::Ed25519Keypair::generate());
+    write_key(&public, &minip2p::Keypair::generate_ed25519());
     let probes: Vec<_> = (0..2)
         .map(|_| std::net::UdpSocket::bind("127.0.0.1:0").unwrap())
         .collect();
@@ -372,7 +435,7 @@ fn two_mesh_nodes_report_each_other_up_and_synced() {
         .enumerate()
         .map(|(index, port)| {
             let key = dir.path().join(format!("mesh-{index}.key"));
-            let keypair = minip2p::Ed25519Keypair::generate();
+            let keypair = minip2p::Keypair::generate_ed25519();
             write_key(&key, &keypair);
             let member = format!(
                 "/ip4/127.0.0.1/udp/{port}/quic-v1/p2p/{}",

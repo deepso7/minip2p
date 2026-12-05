@@ -102,7 +102,16 @@ export declare class NodeEndpoint {
 /** Builds a circuit address through a direct relay address. */
 export declare function circuitAddress(relayAddress: string, peerId: string): string
 
-/** Generates a 32-byte Ed25519 secret key. */
+/**
+ * Generates a hybrid (ML-DSA-65 + Ed25519) secret key, encoded as a
+ * canonical libp2p `PrivateKey` protobuf (70 bytes).
+ */
+export declare function generateHybridSecretKey(): Uint8Array
+
+/**
+ * Generates an Ed25519 secret key, encoded as a canonical libp2p
+ * `PrivateKey` protobuf (68 bytes).
+ */
 export declare function generateSecretKey(): Uint8Array
 
 /** Signed-discovery configuration accepted from Node.js. */
@@ -143,6 +152,16 @@ export interface NodeEndpointConfig {
   limits?: NodeLimitsOptions
   /** Protocol deadline overrides. */
   timeouts?: NodeTimeoutsOptions
+  /**
+   * Post-quantum key-exchange policy: `"prefer"` (the default),
+   * `"require"` or `"classical"`.
+   */
+  pqKexPolicy?: string
+  /**
+   * Post-quantum authentication policy: `"prefer"` (the default) or
+   * `"require"`.
+   */
+  pqAuthPolicy?: string
 }
 
 /** Transport limit overrides accepted from Node.js; see `LimitsOptions`. */
@@ -251,5 +270,8 @@ export interface NodeYamuxOptions {
   maxPendingControl?: bigint
 }
 
-/** Derives a peer ID from raw Ed25519 secret key material. */
+/**
+ * Derives a peer ID from a secret key: a canonical libp2p `PrivateKey`
+ * protobuf.
+ */
 export declare function peerIdFromSecretKey(secretKey: Uint8Array): string

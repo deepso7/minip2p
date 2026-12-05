@@ -272,10 +272,13 @@ export const nativeModuleMock = async () => {
     NatErrorKind: generated.NatErrorKind,
     P2pEndpoint: FakeNativeEndpoint,
     PingFailure: generated.PingFailure,
+    PqAuthPolicy: generated.PqAuthPolicy,
+    PqKexPolicy: generated.PqKexPolicy,
     Reachability: generated.Reachability,
     TimeoutLimit: generated.TimeoutLimit,
     WindowLimit: generated.WindowLimit,
     circuitAddress: vi.fn(),
+    generateHybridSecretKey: vi.fn(),
     generateSecretKey: vi.fn(),
     peerIdFromSecretKey: vi.fn(),
   };

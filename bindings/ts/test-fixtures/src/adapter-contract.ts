@@ -13,6 +13,8 @@ import {
 import type {
   Minip2pBase,
   Minip2pCongestionController,
+  Minip2pPqAuthPolicy,
+  Minip2pPqKexPolicy,
   Minip2pConfig,
 } from "../../core/src/index.js";
 
@@ -813,6 +815,34 @@ export function describeAdapterContract(
         harness.create({
           limits: { tcp: { yamux: { receiveWindow: 2 ** 32 } } },
         })
+      ).toThrow(RangeError);
+    });
+
+    test("native config carries the post-quantum policies the caller set", () => {
+      harness.create().close();
+      expect(harness.native().config).toMatchObject({
+        pqAuthPolicy: undefined,
+        pqKexPolicy: undefined,
+      });
+
+      harness
+        .create({ pqAuthPolicy: "require", pqKexPolicy: "require" })
+        .close();
+      expect(harness.native().config).toMatchObject({
+        pqAuthPolicy: "require",
+        pqKexPolicy: "require",
+      });
+
+      harness.create({ pqKexPolicy: "classical" }).close();
+      expect(harness.native().config).toMatchObject({
+        pqKexPolicy: "classical",
+      });
+
+      expect(() =>
+        harness.create({ pqKexPolicy: "strict" as Minip2pPqKexPolicy })
+      ).toThrow(RangeError);
+      expect(() =>
+        harness.create({ pqAuthPolicy: "classical" as Minip2pPqAuthPolicy })
       ).toThrow(RangeError);
     });
 

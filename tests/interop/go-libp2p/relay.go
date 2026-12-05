@@ -123,7 +123,7 @@ func runRelay(args []string) error {
 		return fmt.Errorf("inbound circuit: %w", err)
 	}
 
-	fmt.Printf("interop ok go-libp2p=v0.48.0 reservation=true identify_hop=true source_ping=true destination_ping=true outbound_limit=true inbound_limit=true duration_limit=%d byte_limit=%d\n", seconds, data)
+	fmt.Printf("interop ok go-libp2p=v0.52.0 reservation=true identify_hop=true source_ping=true destination_ping=true outbound_limit=true inbound_limit=true duration_limit=%d byte_limit=%d\n", seconds, data)
 	return nil
 }
 

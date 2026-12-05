@@ -70,7 +70,7 @@ members = [] # --mesh-member: "/ip4/<ip>/udp/19877/quic-v1/p2p/<backbone id>"
 
 Omitted fields keep the binary's defaults; an unknown field is an error. `hostname` needs the default ports, so it can't be combined with `quic` or `tcp` (list `announce` addresses instead), and announces the hashless WebTransport address `/dns/<hostname>/udp/19876/quic-v1/webtransport` only with a CA certificate. `[mesh]` needs its `key`, so the backbone key is never ephemeral.
 
-`service install (--hostname HOSTNAME | --config FILE) [--import-key PATH]` writes that file. `--hostname` writes a minimal one when none exists, keeps an existing one naming the same hostname, and refuses one naming another. `--config` checks `FILE` and installs it, replacing the existing one. Either way the installed file names the service's keys, `key = "/var/lib/minip2p-relay/identity.key"` and `[mesh] key = "/var/lib/minip2p-relay/mesh.key"`: install adds them when absent and refuses other paths, so a copied config can't bypass `--import-key`. Certificate paths must be absolute. With `[mesh]`, install creates the backbone key if it is missing (service-owned, 0600, never replaced), refuses a backbone listen port of `0`, and prints `mesh_member_candidate=` lines before starting the relay.
+`service install (--hostname HOSTNAME | --config FILE) [--import-key PATH] [--hybrid-identity] [--pq-kex-policy POLICY] [--pq-auth-policy POLICY]` writes that file; the post-quantum flags are written into it as `hybrid_identity`, `pq_kex_policy` and `pq_auth_policy`, and must agree with any value the file already sets. `--hostname` writes a minimal one when none exists, keeps an existing one naming the same hostname, and refuses one naming another. `--config` checks `FILE` and installs it, replacing the existing one. Either way the installed file names the service's keys, `key = "/var/lib/minip2p-relay/identity.key"` and `[mesh] key = "/var/lib/minip2p-relay/mesh.key"`: install adds them when absent and refuses other paths, so a copied config can't bypass `--import-key`. Certificate paths must be absolute. Before it creates the service user or touches a file, install checks the post-quantum settings (see [Post-quantum policy](#post-quantum-policy)) and that the imported key and any `identity.key` or `mesh.key` already installed match `hybrid_identity`; a mismatched key is refused, never replaced. With `[mesh]`, install creates the backbone key if it is missing (service-owned, 0600, never replaced), refuses a backbone listen port of `0`, and prints `mesh_member_candidate=` lines before starting the relay.
 
 The executable expands the same builder when composing all four listeners:
 
@@ -108,6 +108,19 @@ cargo run -p minip2p-relay-server-example -- \
 The key file is created owner-only on Unix and never overwritten. Configuration and address errors are reported before transport binding where possible. Run with `--help` for capacity (overall, per peer, and per IPv4 address or IPv6 /64), duration, byte, pending-control, timeout, and fixed peer/IP token-bucket flags, plus `--max-rate-limit-entries` for the keys each token-bucket map tracks. A rate flag accepts `CAPACITY/REFILL_MS` or `off`. Zero circuit duration/bytes mean unlimited; zero capacities deny new work.
 
 Explicit announce addresses are trusted operator input and take precedence over AutoNAT-confirmed direct addresses and concrete listeners. TCP, QUIC-v1 and WebTransport shapes are accepted. Without `--webtransport-cert`, a WebTransport one must carry its `/certhash` (copy it from the `webtransport=` line); with it, a WebTransport one must not. Wildcards, circuit addresses, other shapes, and conflicting `/p2p` identities are rejected.
+
+## Post-quantum policy
+
+Key files (`--key`, `--mesh-key`, `--import-key`) hold a hex-encoded libp2p `PrivateKey` protobuf and a newline, owner-only (0600): 136 hex characters for Ed25519, 140 for a hybrid (ML-DSA-65 + Ed25519) key. A 64-character Ed25519 seed file from an earlier release still loads as the same identity.
+
+- `--hybrid-identity` (`hybrid_identity = true`) creates the `--key` and `--mesh-key` identities hybrid when missing and refuses an existing Ed25519 one (and, without the flag, an existing hybrid one) rather than replacing it. A hybrid peer ID is understood only by minip2p peers, and a mesh shares one public key, so moving a mesh to hybrid keys is a coordinated key rotation.
+- `--pq-kex-policy prefer|require|classical` (`pq_kex_policy`) sets the key exchange: `prefer` (the default) offers hybrid ML-KEM first and falls back for classical peers; `require` refuses classical key exchange, so `--webtransport` then serves only browsers that negotiate `X25519MLKEM768`.
+- `--pq-auth-policy prefer|require` (`pq_auth_policy`): `require` makes every client and backbone peer prove a post-quantum identity before it connects. It needs `--pq-kex-policy require` and `--hybrid-identity`, and refuses `--webtransport` (browsers cannot prove one).
+
+```bash
+minip2p-relay --key var/relay.key --hybrid-identity \
+  --pq-kex-policy require --pq-auth-policy require
+```
 
 ## Relay mesh
 

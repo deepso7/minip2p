@@ -20,10 +20,10 @@ use minip2p_ffi_core::map_gossipsub_error;
 use minip2p_ffi_core::{
     BINDING_WRITE_BUDGET, CloseOutcome, ConfigCapability, ConnectTarget, ConnectionInfo,
     EndpointConfig, EventCarry, FfiError, IdentifyInfo, KnownPeerInfo, OpenStreamResult, P2pEvent,
-    PUMP_DRAIN_LIMIT, PathKind, Reachability, RelayReservationInfo, UnfinishedConnection,
-    convert_endpoint_event, convert_identify, convert_path, convert_reachability,
-    driver_failure_kind, keypair_from_bytes, map_driver_error, parse_connect_target,
-    parse_direct_peer_addr, parse_peer_id, send_whole, stream_key,
+    PUMP_DRAIN_LIMIT, PathKind, PqAuthPolicy, PqKexPolicy, Reachability, RelayReservationInfo,
+    UnfinishedConnection, convert_endpoint_event, convert_identify, convert_path,
+    convert_reachability, driver_failure_kind, keypair_from_bytes, map_driver_error,
+    parse_connect_target, parse_direct_peer_addr, parse_peer_id, send_whole, stream_key,
 };
 
 use crate::WebEntropy;
@@ -73,7 +73,10 @@ pub struct Host<T: Transport> {
 
 impl<T: Transport> Host<T> {
     /// Validates `config` for a browser, then builds the endpoint over the
-    /// transport `transport` makes for the node's identity. Like
+    /// transport `transport` makes for the node's identity. `secret_key` is
+    /// a canonical libp2p `PrivateKey` protobuf (Ed25519 or hybrid). A
+    /// `Require` post-quantum policy is refused: the browser cannot enforce
+    /// it on its WebTransport connections. Like
     /// `P2pEndpoint`, it starts in the created state: commands work, but
     /// nothing is driven until [`Self::start`].
     pub fn new(
@@ -627,18 +630,31 @@ fn validate_browser_config(config: &EndpointConfig) -> Result<(), FfiError> {
             "browsers cannot be dialed back, so AutoNAT does not apply; omit autonatServers",
         );
     }
+    if matches!(
+        config.pq_kex_policy,
+        Some(PqKexPolicy::Require | PqKexPolicy::Classical)
+    ) || config.pq_auth_policy == Some(PqAuthPolicy::Require)
+    {
+        return reject(
+            ConfigCapability::Options,
+            "the browser only supports the \"prefer\" post-quantum policy: it cannot force or \
+             attest the key exchange or certificates of its WebTransport connections; omit the \
+             policy or use \"prefer\" (relayed circuits negotiate the hybrid Noise handshake)",
+        );
+    }
     Ok(())
 }
 
 fn map_build_error(error: PortableBuildError) -> FfiError {
     let detail = error.to_string();
     match error {
-        PortableBuildError::Swarm(_) | PortableBuildError::NatConfig(_) => {
-            FfiError::InvalidConfig {
-                capability: ConfigCapability::Options,
-                detail,
-            }
-        }
+        PortableBuildError::Swarm(_)
+        | PortableBuildError::NatConfig(_)
+        | PortableBuildError::PqPolicy(_)
+        | PortableBuildError::PqPolicyUnenforceable => FfiError::InvalidConfig {
+            capability: ConfigCapability::Options,
+            detail,
+        },
         #[cfg(feature = "pubsub")]
         PortableBuildError::Gossipsub(_) | PortableBuildError::Topic(_) => {
             FfiError::InvalidConfig {
