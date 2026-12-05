@@ -13,12 +13,7 @@ node)
   pnpm --filter @minip2p/node bench
   ;;
 results)
-  if [[ -f scripts/bench-results.ts ]]; then
-    collector=(bun scripts/bench-results.ts)
-  else
-    collector=(python3 scripts/bench_results.py)
-  fi
-  "${collector[@]}" merge \
+  bun scripts/bench-results.ts merge \
     target/bench-results/rust-micro.json \
     target/bench-results/rust-wall.json \
     target/bench-results/custom.json \
