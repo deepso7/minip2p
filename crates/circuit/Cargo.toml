@@ -27,12 +27,12 @@ std = [
 pq = ["minip2p-identity/pq", "minip2p-secure-mux/pq"]
 
 [dependencies]
-minip2p-core = { path = "../core", version = "0.15.0", default-features = false }
-minip2p-identity = { path = "../identity", version = "0.15.0", default-features = false, features = [
+minip2p-core = { path = "../core", version = "0.16.0", default-features = false }
+minip2p-identity = { path = "../identity", version = "0.16.0", default-features = false, features = [
   "ed25519",
 ] }
-minip2p-secure-mux = { path = "../secure-mux", version = "0.15.0", default-features = false }
-minip2p-transport = { path = "../transport", version = "0.15.0", default-features = false }
+minip2p-secure-mux = { path = "../secure-mux", version = "0.16.0", default-features = false }
+minip2p-transport = { path = "../transport", version = "0.16.0", default-features = false }
 thiserror = { workspace = true }
 
 [dev-dependencies]
