@@ -135,12 +135,27 @@ test("jobs that run the Bun scripts set up Bun and their dependencies first", as
       const setup = steps.findIndex(
         ({ uses }) => uses === "./.github/actions/setup-bun"
       );
+      const setupStep = setup === -1 ? undefined : steps[setup];
+      const bunAlwaysInstalls =
+        setupStep?.with?.install === undefined ||
+        setupStep.with.install === "true" ||
+        setupStep.with.install === true;
+      const nodeInstall = steps.findIndex(
+        ({ uses, with: inputs }) =>
+          uses === "./.github/actions/setup-node" &&
+          inputs?.install !== "false" &&
+          inputs?.install !== false
+      );
       for (const [index, step] of steps.entries()) {
         if (typeof step.run === "string" && runsBunScripts.test(step.run)) {
           checked += 1;
           assert.ok(
             setup !== -1 && setup < index,
             `${path.relative(repoRoot, file)}: job ${name} runs Bun scripts without ./.github/actions/setup-bun first`
+          );
+          assert.ok(
+            bunAlwaysInstalls || (nodeInstall !== -1 && nodeInstall < index),
+            `${path.relative(repoRoot, file)}: job ${name} skips setup-bun install without a preceding ./.github/actions/setup-node`
           );
         }
       }

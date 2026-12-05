@@ -76,7 +76,7 @@ const DIRECTIVE =
 const RUST_RAW_STRING = /^(?:b|c)?r(?<hashes>#*)"/u;
 const RUST_CHAR = /^'(?:\\.[^']*|[^\\'\n])'/u;
 const REGEX_KEYWORD =
-  /\b(?:return|typeof|case|in|of|delete|void|throw|new|yield|await)\s*$/u;
+  /(?<!\.\s*)\b(?:return|typeof|case|in|of|delete|void|throw|new|yield|await)\s*$/u;
 const REGEX_PREV = "(,=:[!&|?{;+-*%<>~^";
 const HEREDOC =
   /<<(?<dash>-?)\s*(?:'(?<single>[^']+)'|"(?<double>[^"]+)"|(?<bare>[^\s'"<>;|&()]+))/uy;
@@ -272,7 +272,7 @@ const startsRegex = (lexer: CLexer): boolean =>
   lexer.prev === "" ||
   REGEX_PREV.includes(lexer.prev) ||
   REGEX_KEYWORD.test(
-    lexer.text.slice(Math.max(0, lexer.index - 12), lexer.index)
+    lexer.text.slice(Math.max(0, lexer.index - 20), lexer.index)
   );
 
 const jsLexeme = (lexer: CLexer, char: string): boolean => {
@@ -411,6 +411,18 @@ const scanShellLine = (
   }
 };
 
+const endsWithLineContinuation = (line: string): boolean => {
+  let backslashes = 0;
+  for (
+    let index = line.length - 1;
+    index >= 0 && line[index] === "\\";
+    index -= 1
+  ) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+};
+
 /**
  * Every `#` comment in shell `text`. Quotes carry across lines, a heredoc body
  * is skipped up to its full delimiter (tabs stripped for `<<-`), and `#`
@@ -430,7 +442,11 @@ export const shellComments = (text: string): CommentLine[] => {
     }
     if (offset > 0 || !raw.startsWith("#!")) {
       scanShellLine(raw, offset + 1, state);
-      if (state.heredocs.length > 0 && !state.quote && !raw.endsWith("\\")) {
+      if (
+        state.heredocs.length > 0 &&
+        !state.quote &&
+        !endsWithLineContinuation(raw)
+      ) {
         bodyOf = state.heredocs.shift();
       }
     }

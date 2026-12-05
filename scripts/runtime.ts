@@ -199,7 +199,7 @@ export const splitLines = (text: string): string[] => {
 export const escapeRegExp = (text: string): string =>
   text.replaceAll(/[.*+?^${}()|[\]\\/]/gu, String.raw`\$&`);
 
-/** Compares strings by code point, like Python's default string ordering. */
+/** Compares strings by UTF-16 code unit (matches Python for ASCII/BMP names). */
 export const compareStrings = (left: string, right: string): number => {
   if (left === right) {
     return 0;
@@ -207,7 +207,7 @@ export const compareStrings = (left: string, right: string): number => {
   return left < right ? -1 : 1;
 };
 
-/** `values` sorted by code point, as a new array. */
+/** `values` sorted by UTF-16 code unit, as a new array. */
 export const sortedStrings = (values: Iterable<string>): string[] =>
   [...values].toSorted(compareStrings);
 
