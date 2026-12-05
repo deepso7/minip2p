@@ -62,6 +62,9 @@ class StripRustTest(unittest.TestCase):
         self.assertTrue(inv.is_gate("test", inv.GATE_TEST))
         self.assertTrue(inv.is_gate('feature = "std"', inv.GATE_STD))
         self.assertTrue(inv.is_gate('all(feature = "std", unix)', inv.GATE_STD))
+        self.assertTrue(inv.is_gate('any(test, feature = "std")', inv.GATE_STD))
+        self.assertTrue(inv.is_gate('all(any(test, feature = "std"), not(windows))', inv.GATE_STD))
+        self.assertFalse(inv.is_gate('any(test, feature = "std")', inv.GATE_TEST))
         self.assertFalse(inv.is_gate('feature = "std"', inv.GATE_TEST))
         self.assertFalse(inv.is_gate('not(feature = "std")', inv.GATE_STD))
         self.assertFalse(inv.is_gate('any(feature = "std", feature = "x")', inv.GATE_STD))
@@ -157,11 +160,20 @@ class SansIoTest(FixtureTest):
         self.assertEqual(inv.check_sans_io(self.root, self.pkgs), [])
 
     def test_ungated_io_fails(self) -> None:
-        self.write("core/src/proto.rs", "use std::time::{Duration, Instant};\nfn r() { getrandom::fill(); }\n")
+        self.write(
+            "core/src/proto.rs",
+            "use std::time::{Duration, Instant};\n"
+            "use std::{fs, io, time::{Duration as D, SystemTime}};\n"
+            "#[cfg(any(test, feature = \"std\"))]\n"
+            "fn ok() { std::thread::yield_now(); }\n"
+            "fn r() { getrandom::fill(); }\n",
+        )
         errors = inv.check_sans_io(self.root, self.pkgs)
-        self.assertEqual(len(errors), 2, errors)
+        self.assertEqual(len(errors), 4, errors)
         self.assertTrue(errors[0].startswith("sans-io: core/src/proto.rs:1:"))
-        self.assertIn("getrandom::", errors[1])
+        self.assertIn("std::{fs}", errors[1])
+        self.assertIn("SystemTime", errors[2])
+        self.assertIn("getrandom::", errors[3])
 
 
 class AsyncAndUnsafeTest(FixtureTest):
@@ -200,9 +212,13 @@ class AsyncAndUnsafeTest(FixtureTest):
         self.assertEqual(inv.check_unsafe(self.root, self.pkgs, self.files), [])
 
     def test_async_and_await_fail(self) -> None:
-        self.write("crates/a/src/lib.rs", "async fn f() { g().await; let h = async move {}; }\nfn async_ok() {}\n")
+        self.write(
+            "crates/a/src/lib.rs",
+            "async fn f() { g().await; let h = async move {}; let c = async || {}; let d = async |x| {}; }\n"
+            "fn async_ok() {}\n",
+        )
         errors = inv.check_async(self.root, self.files)
-        self.assertEqual(len(errors), 3, errors)
+        self.assertEqual(len(errors), 5, errors)
 
     def test_unsafe_outside_budget_fails(self) -> None:
         self.write("crates/a/src/lib.rs", "#[allow(unsafe_code)]\nunsafe fn f() {}\n")
@@ -253,10 +269,24 @@ class SyncTest(FixtureTest):
             )
             """,
         )
-        features = ["default", "std", "quic", "_peer-book", "tcp", "bench", *inv.PORTABLE_FEATURES]
+        features = {
+            "default": ["std", "quic"],
+            "std": [],
+            "quic": ["std"],
+            "bench": ["std"],
+            "_peer-book": [],
+            "tcp": [],
+            "smoltcp": ["tcp", "mdns"],
+            "autonat": [],
+            "relay": ["autonat"],
+            "relay-server": [],
+            "pubsub": [],
+            "discovery": [],
+            "mdns": [],
+        }
         self.write(
             "crates/minip2p/Cargo.toml",
-            "[features]\n" + "".join(f'"{f}" = []\n' for f in features),
+            "[features]\n" + "".join(f'"{f}" = {deps!r}\n'.replace("'", '"') for f, deps in features.items()),
         )
         self.write("crates/core/src/lib.rs", '#![cfg_attr(not(feature = "std"), no_std)]\n')
         self.write("crates/minip2p/src/lib.rs", "#![no_std]\n")
@@ -280,14 +310,17 @@ class SyncTest(FixtureTest):
     def test_unmatrixed_and_non_portable_features_fail(self) -> None:
         manifest = self.root / "crates/minip2p/Cargo.toml"
         manifest.write_text(manifest.read_text() + '"webrtc" = []\n')
+        matrix = self.root / "scripts/run-feature-matrix.sh"
+        matrix.write_text(matrix.read_text().replace("relay,tcp", "relay,tcp,webrtc"))
+        manifest.write_text(manifest.read_text() + '"unmatrixed" = []\n')
         self.write(
             "scripts/check-targets.sh",
             "nostd() {\n  for features in smoltcp autonat relay relay-server mdns,discovery; do\n  done\n}\n",
         )
         errors = inv.check_features(self.root)
-        self.assertEqual(len(errors), 2, errors)
-        self.assertIn("`webrtc` has no row", errors[0])
-        self.assertIn("portable `pubsub`", errors[1])
+        self.assertIn("features: `unmatrixed` has no row in scripts/run-feature-matrix.sh", errors)
+        self.assertIn("features: portable `pubsub` is missing from nostd() in scripts/check-targets.sh", errors)
+        self.assertIn("features: portable `webrtc` is missing from nostd() in scripts/check-targets.sh", errors)
 
 
 class EventsTest(FixtureTest):
@@ -315,12 +348,12 @@ class EventsTest(FixtureTest):
                 #[cfg(feature = "driver")]
                 EndpointError { detail: String },
             }
-            fn convert(event: EndpointEvent) -> Option<P2pEvent> {
-                Some(match event {
-                    EndpointEvent::PeerReady { peer_id, .. } => todo!(),
-                    EndpointEvent::Error(e) => todo!(),
-                    _ => return None,
-                })
+            fn convert_endpoint_event(event: EndpointEvent) -> Option<P2pEvent> {
+                match event {
+                    EndpointEvent::PeerReady { peer_id, .. } => Some(todo!()),
+                    EndpointEvent::Error(e) => Some(todo!()),
+                    _ => None,
+                }
             }
             """,
         )
@@ -347,14 +380,26 @@ class EventsTest(FixtureTest):
 
     def test_test_only_matches_do_not_count(self) -> None:
         events = self.root / inv.FFI_EVENTS_FILE
-        text = events.read_text().replace("EndpointEvent::Error(e) => todo!(),", "")
+        text = events.read_text().replace("EndpointEvent::Error(e) => Some(todo!()),", "")
         events.write_text(text + "#[cfg(test)]\nmod tests { fn t() { EndpointEvent::Error(e); } }\n")
         self.assertEqual(len(inv.check_events(self.root)), 1)
 
-    def test_tag_drift_fails(self) -> None:
-        self.write(inv.TS_TYPES_FILE, 'export const P2pEvent_Tags = {\n  PeerReady: "PeerReady",\n  Extra: "Extra",\n};\n')
+    def test_none_arm_must_be_listed_in_dropped_events(self) -> None:
+        events = self.root / inv.FFI_EVENTS_FILE
+        text = events.read_text().replace("EndpointEvent::Error(e) => Some(todo!()),", "EndpointEvent::Error(_) => None,")
+        events.write_text(text)
         errors = inv.check_events(self.root)
-        self.assertEqual(len(errors), 2, errors)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("EndpointEvent::Error is neither converted", errors[0])
+
+    def test_tag_drift_and_value_mismatch_fail(self) -> None:
+        self.write(
+            inv.TS_TYPES_FILE,
+            'export const P2pEvent_Tags = {\n  PeerReady: "PeerRedy",\n  Extra: "Extra",\n};\n',
+        )
+        errors = inv.check_events(self.root)
+        self.assertEqual(len(errors), 3, errors)
+        self.assertTrue(any("has value 'PeerRedy', expected 'PeerReady'" in e for e in errors))
 
 
 class FuzzTest(FixtureTest):
@@ -380,6 +425,9 @@ class FuzzTest(FixtureTest):
         self.write(
             inv.FUZZ_WIRE_TARGET,
             """
+            fuzz_target!(|data: &[u8]| {
+                f(data);
+            });
             fn f(data: &[u8]) {
                 if let Frame::Complete { payload } = minip2p_relay::decode_frame(data) {
                     let _ = HopMessage::decode(payload);
@@ -412,34 +460,41 @@ class FuzzTest(FixtureTest):
         self.assertTrue(inv.is_fuzzed("minip2p_core::decode_frame", "minip2p_core::frame::decode_frame(x)"))
         self.assertFalse(inv.is_fuzzed("Peer::decode", "HopPeer::decode(x)"))
 
+    def test_disconnected_helper_and_use_import_do_not_count(self) -> None:
+        self.write(
+            inv.FUZZ_WIRE_TARGET,
+            """
+            use minip2p_relay::decode_frame;
+            fuzz_target!(|data: &[u8]| {
+                let _ = data;
+            });
+            fn unused(data: &[u8]) {
+                let _ = HopMessage::decode(data);
+            }
+            """,
+        )
+        with mock.patch.object(inv, "FUZZED_VIA_PARENT", {"Peer::decode": "HopMessage::decode"}):
+            errors = inv.check_fuzz(self.root, self.pkgs)
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(any("HopMessage::decode is not exercised" in e for e in errors))
+        self.assertTrue(any("minip2p_relay::decode_frame is not exercised" in e for e in errors))
 
-class HygieneTest(FixtureTest):
-    def test_clean_and_missing_dirs_pass(self) -> None:
-        self.assertEqual(inv.check_hygiene(self.root), [])
-        self.write("docs/adr/README.md", "")
-        self.write("docs/adr/0001-first.md", "")
-        (self.root / ".claude/skills").mkdir(parents=True)
-        (self.root / ".claude/skills/ok").symlink_to(self.root / "docs/adr")
-        self.assertEqual(inv.check_hygiene(self.root), [])
 
-    def test_broken_links_and_bad_adrs_fail(self) -> None:
-        (self.root / "docs/.claude/skills").mkdir(parents=True)
-        (self.root / "docs/.claude/skills/gone").symlink_to(self.root / "missing")
-        self.write("docs/adr/0001-first.md", "")
-        self.write("docs/adr/0001-again.md", "")
-        self.write("docs/adr/2-Bad_Name.md", "")
-        errors = inv.check_hygiene(self.root)
-        self.assertEqual(len(errors), 3, errors)
-        self.assertIn("broken symlink docs/.claude/skills/gone", errors[0])
-
+class MarkdownLinksTest(FixtureTest):
     def test_markdown_links_pass_and_fail(self) -> None:
-        self.write("crates/demo/README.md", "See [root](../../README.md) and `inline [x](missing.md)`.\n```md\n[fenced](missing.md)\n```\n")
+        self.write(
+            "crates/demo/README.md",
+            "See [root](../../README.md) and `inline [x](missing.md)`.\n```md\n[fenced](missing.md)\n```\n",
+        )
         self.write("README.md", "External [site](https://example.com) and [anchor](#top).\n")
+        self.write("CHANGELOG.md", "See [readme](README.md).\n")
         self.assertEqual(inv.check_markdown_links(self.root), [])
+        self.write("CHANGELOG.md", "Broken [doc](docs/adr/0001-gone.md).\n")
         self.write("AGENTS.md", "Broken [doc](docs/missing.md#sec).\n")
         errors = inv.check_markdown_links(self.root)
-        self.assertEqual(len(errors), 1, errors)
+        self.assertEqual(len(errors), 2, errors)
         self.assertIn("AGENTS.md:1 broken link `docs/missing.md#sec`", errors[0])
+        self.assertIn("CHANGELOG.md:1 broken link `docs/adr/0001-gone.md`", errors[1])
 
 
 if __name__ == "__main__":

@@ -37,7 +37,7 @@ wasm() {
 }
 
 docs() {
-  RUSTDOCFLAGS="-D warnings" run cargo doc --workspace --lib --no-deps
+  RUSTDOCFLAGS="-D warnings" run cargo doc --workspace --no-deps
   RUSTDOCFLAGS="-D warnings" run cargo doc -p minip2p-relay-server --no-deps
   RUSTDOCFLAGS="-D warnings" run cargo doc -p minip2p-rs --features relay,discovery,mdns,tcp,relay-server --no-deps
   RUSTDOCFLAGS="-D warnings" run cargo doc -p minip2p-tcp --features smoltcp --no-deps

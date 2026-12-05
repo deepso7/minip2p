@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
 """Mechanically enforce minip2p's repository invariants.
 
-Each check turns a prose rule from AGENTS.md or docs/agents/change-recipes.md
-into a CI failure:
+Each check turns an architectural or release rule into a CI failure:
 
 - the four-layer dependency DAG, with every workspace crate classified;
 - sans-I/O purity of layer 1 and 2 sources outside `std`/test gates;
 - no `async` or `.await` in Rust;
-- the exact `unsafe_code` budget (ADR 0019 and napi-rs only);
+- the exact `unsafe_code` budget (one socket-buffer site and napi-rs only);
 - `no_std` crates listed in check-targets.sh and affected.py;
-- minip2p-rs features covered by the feature matrix and the `no_std` loop;
+- minip2p-rs features covered by the feature matrix and the `no_std` checks;
 - `EndpointEvent`, `P2pEvent`, and TypeScript `P2pEvent_Tags` in step;
-- fuzz coverage of every public layer 1 wire decoder;
-- no broken skill symlinks and well-formed, unique ADR file names.
+- fuzz coverage of every public layer 1 wire decoder from `fuzz_target!`;
+- relative markdown links in root docs and READMEs resolve on disk.
 
 Run from anywhere; exits non-zero and lists every violation found.
 """
@@ -21,7 +20,6 @@ from __future__ import annotations
 
 import ast
 import json
-import os
 import re
 import subprocess
 import sys
@@ -80,12 +78,18 @@ SANS_IO_FORBIDDEN = re.compile(
     r"\bstd::(?:net|thread|fs)\b"
     r"|\bstd::time::(?:Instant|SystemTime)\b"
     r"|\bstd::time::\{[^}]*\b(?:Instant|SystemTime)\b"
-    r"|\bgetrandom::"
+    r"|\bgetrandom(?:::|\s*;|\s+as\b)"
+)
+SANS_IO_GROUPED_STD = re.compile(r"\bstd::\{")
+SANS_IO_GROUPED_ITEM = re.compile(
+    r"\b(?:net|thread|fs)\b"
+    r"|\btime::(?:Instant|SystemTime)\b"
+    r"|\btime::\{[^}]*\b(?:Instant|SystemTime)\b"
 )
 
 RUST_ROOTS = ("crates/", "transports/", "examples/", "fuzz/")
 
-ASYNC_PATTERN = re.compile(r"\basync\s+(?:fn|move|\{)|\.await\b")
+ASYNC_PATTERN = re.compile(r"\basync\s+(?:fn|move|\{|\|)|\.await\b")
 
 UNSAFE_FILE = "transports/quic/src/socket.rs"
 UNSAFE_LINT_EXCEPTIONS = frozenset({"minip2p-quic", "minip2p-nodejs"})
@@ -96,7 +100,7 @@ NO_STD_ATTR = re.compile(r'#!\[(?:cfg_attr\(\s*not\(\s*feature\s*=\s*"std"\s*\)\
 
 ENDPOINT_PACKAGE = "minip2p-rs"
 UNMATRIXED_FEATURES = frozenset({"default", "std", "_peer-book", "quic"})
-PORTABLE_FEATURES = ("autonat", "discovery", "mdns", "pubsub", "relay", "relay-server", "smoltcp")
+NON_PORTABLE_FEATURES = frozenset({"default", "std", "quic", "bench", "_peer-book"})
 
 ENDPOINT_EVENT_FILE = "crates/minip2p/src/portable/event_stream.rs"
 FFI_EVENTS_FILE = "crates/ffi-core/src/events.rs"
@@ -115,11 +119,19 @@ FUZZED_VIA_PARENT: dict[str, str] = {
     "Limit::decode": "HopMessage::decode and StopMessage::decode",
 }
 
-SKILL_DIRS = (".claude/skills", "docs/.claude/skills")
-ADR_DIR = "docs/adr"
-ADR_NAME = re.compile(r"^(\d{4})-[a-z0-9-]+\.md$")
 MD_LINK = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
-MD_LINK_ROOTS = ("AGENTS.md", "README.md", "crates", "transports", "examples", "infra", "bindings/ts", "tests", "scripts")
+MD_LINK_ROOTS = (
+    "AGENTS.md",
+    "CHANGELOG.md",
+    "README.md",
+    "crates",
+    "transports",
+    "examples",
+    "infra",
+    "bindings/ts",
+    "tests",
+    "scripts",
+)
 
 GATE_TEST = frozenset({"test"})
 GATE_STD = frozenset({"test", 'feature = "std"'})
@@ -224,13 +236,51 @@ def strip_rust(src: str, keep_strings: bool = False) -> str:
     return "".join(out)
 
 
+def matching_delim(text: str, open_idx: int, open_ch: str, close_ch: str) -> int:
+    """Index of the delimiter matching `text[open_idx]`, or `-1` if unbalanced."""
+    depth = 0
+    for i in range(open_idx, len(text)):
+        c = text[i]
+        if c == open_ch:
+            depth += 1
+        elif c == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def split_top_level(text: str) -> list[str]:
+    """Split comma-separated cfg arguments at parenthesis depth 0."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for i, c in enumerate(text):
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        elif c == "," and depth == 0:
+            part = text[start:i].strip()
+            if part:
+                parts.append(part)
+            start = i + 1
+    tail = text[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
 def is_gate(condition: str, atoms: frozenset[str]) -> bool:
     """Whether `cfg(condition)` only compiles when one of `atoms` holds."""
     cond = re.sub(r"\s+", " ", condition.strip()).replace("( ", "(").replace(" )", ")")
     if cond in atoms:
         return True
-    if cond.startswith("all(") and "not(" not in cond:
-        return any(arg.strip() in atoms for arg in cond[4:-1].split(","))
+    if cond.startswith("all(") and matching_delim(cond, 3, "(", ")") == len(cond) - 1:
+        return any(is_gate(part, atoms) for part in split_top_level(cond[4:-1]))
+    if cond.startswith("any(") and matching_delim(cond, 3, "(", ")") == len(cond) - 1:
+        parts = split_top_level(cond[4:-1])
+        return bool(parts) and all(is_gate(part, atoms) for part in parts)
     return False
 
 
@@ -349,6 +399,20 @@ def check_layers(packages: list[Package]) -> list[str]:
     return errors
 
 
+def find_sans_io_violations(bare: str) -> list[tuple[int, str]]:
+    """Return `(offset, snippet)` for forbidden I/O, time, or entropy uses in `bare`."""
+    hits: list[tuple[int, str]] = [(m.start(), m.group(0)) for m in SANS_IO_FORBIDDEN.finditer(bare)]
+    for group in SANS_IO_GROUPED_STD.finditer(bare):
+        close = matching_delim(bare, group.end() - 1, "{", "}")
+        if close == -1:
+            continue
+        inner = bare[group.end() : close]
+        for match in SANS_IO_GROUPED_ITEM.finditer(inner):
+            hits.append((group.end() + match.start(), f"std::{{{match.group(0)}}}"))
+    hits.sort(key=lambda item: item[0])
+    return hits
+
+
 def check_sans_io(root: Path, packages: list[Package]) -> list[str]:
     """Layer 1 and 2 sources outside `std`/test gates do no I/O, time, or entropy."""
     errors = []
@@ -358,10 +422,10 @@ def check_sans_io(root: Path, packages: list[Package]) -> list[str]:
         src_dir = root / pkg.dir / "src"
         for file in ungated_sources(src_dir, GATE_STD):
             bare = remove_gated_items(file.read_text(encoding="utf-8"), GATE_STD)
-            for match in SANS_IO_FORBIDDEN.finditer(bare):
+            for offset, snippet in find_sans_io_violations(bare):
                 rel = file.relative_to(root).as_posix()
                 errors.append(
-                    f"sans-io: {rel}:{line_of(bare, match.start())}: `{match.group(0)}` outside a std/test gate"
+                    f"sans-io: {rel}:{line_of(bare, offset)}: `{snippet}` outside a std/test gate"
                 )
     return errors
 
@@ -466,24 +530,45 @@ def matrix_features(text: str, package: str) -> set[str]:
     return features
 
 
+def nostd_endpoint_features(nostd_body: str, feature_table: dict[str, list[str]]) -> set[str]:
+    """Features of `minip2p-rs` enabled (directly or transitively) in `nostd()`."""
+    direct: set[str] = set()
+    loop = re.search(r"for features in (.*?); do", nostd_body)
+    if loop:
+        for combo in loop.group(1).split():
+            direct.update(f for f in combo.split(",") if f)
+    for line in nostd_body.splitlines():
+        if f"-p {ENDPOINT_PACKAGE}" in line:
+            for match in re.finditer(r"--features\s+([^\s\"']+)", line):
+                direct.update(f for f in match.group(1).split(",") if f and not f.startswith("$"))
+    covered = set(direct)
+    queue = list(direct)
+    while queue:
+        feat = queue.pop()
+        for implied in feature_table.get(feat, ()):
+            if implied in feature_table and implied not in covered:
+                covered.add(implied)
+                queue.append(implied)
+    return covered
+
+
 def check_features(root: Path) -> list[str]:
-    """minip2p-rs features are exercised by the feature matrix and `no_std` loop."""
+    """minip2p-rs features are exercised by the feature matrix and `no_std` checks."""
     manifest = tomllib.loads((root / "crates/minip2p/Cargo.toml").read_text(encoding="utf-8"))
-    features = set(manifest.get("features", {}))
+    feature_table: dict[str, list[str]] = manifest.get("features", {})
+    features = set(feature_table)
     matrix = matrix_features((root / "scripts/run-feature-matrix.sh").read_text(encoding="utf-8"), ENDPOINT_PACKAGE)
     nostd = shell_function((root / "scripts/check-targets.sh").read_text(encoding="utf-8"), "nostd")
-    loop = re.search(r"for features in (.*?); do", nostd)
-    loop_features = {f for combo in (loop.group(1).split() if loop else ()) for f in combo.split(",")}
+    nostd_covered = nostd_endpoint_features(nostd, feature_table)
     errors = []
     for feature in sorted(UNMATRIXED_FEATURES - features):
         errors.append(f"features: exempt feature `{feature}` no longer exists in crates/minip2p/Cargo.toml")
+    for feature in sorted(NON_PORTABLE_FEATURES - features):
+        errors.append(f"features: non-portable feature `{feature}` no longer exists in crates/minip2p/Cargo.toml")
     for feature in sorted(features - UNMATRIXED_FEATURES - matrix):
         errors.append(f"features: `{feature}` has no row in scripts/run-feature-matrix.sh")
-    for feature in PORTABLE_FEATURES:
-        if feature not in features:
-            errors.append(f"features: portable feature `{feature}` no longer exists in crates/minip2p/Cargo.toml")
-        elif feature not in loop_features:
-            errors.append(f"features: portable `{feature}` is missing from nostd()'s feature loop in check-targets.sh")
+    for feature in sorted(features - NON_PORTABLE_FEATURES - nostd_covered):
+        errors.append(f"features: portable `{feature}` is missing from nostd() in scripts/check-targets.sh")
     return errors
 
 
@@ -517,12 +602,125 @@ def enum_variants(bare: str, name: str) -> list[str]:
     raise RuntimeError(f"unterminated enum {name}")
 
 
-def ts_object_keys(text: str, name: str) -> set[str]:
-    """Keys of `export const name = { ... }` in TypeScript `text`."""
+def ts_object_entries(text: str, name: str) -> dict[str, str | None]:
+    """Key -> string-literal value (or `None` if non-literal) of `export const name = { ... }`."""
     match = re.search(rf"export const {re.escape(name)} = \{{(.*?)\}}", text, re.DOTALL)
     if not match:
         raise RuntimeError(f"could not find {name}")
-    return set(re.findall(r"^\s*(\w+)\s*:", match.group(1), re.MULTILINE))
+    entries: dict[str, str | None] = {}
+    for line in match.group(1).splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("//"):
+            continue
+        item = re.match(r'^(\w+)\s*:\s*(?:"([^"]*)"|\'([^\']*)\')?,?', stripped)
+        if item:
+            entries[item.group(1)] = item.group(2) if item.group(2) is not None else item.group(3)
+    return entries
+
+
+def fn_body(bare: str, name: str) -> str | None:
+    """Body `{ ... }` of `fn name(...)` in comment- and literal-stripped Rust, or `None`."""
+    match = re.search(rf"\bfn\s+{re.escape(name)}\b", bare)
+    if not match:
+        return None
+    brace = bare.find("{", match.end())
+    if brace == -1:
+        return None
+    close = matching_delim(bare, brace, "{", "}")
+    if close == -1:
+        raise RuntimeError(f"unterminated fn {name}")
+    return bare[brace + 1 : close]
+
+
+def match_arms(body: str) -> list[tuple[str, str]]:
+    """Top-level `(pattern, expr)` arms of every `match ... { ... }` inside `body`."""
+    arms: list[tuple[str, str]] = []
+    for match in re.finditer(r"\bmatch\b[^{;]*\{", body):
+        open_brace = match.end() - 1
+        close_brace = matching_delim(body, open_brace, "{", "}")
+        if close_brace == -1:
+            raise RuntimeError("unterminated match expression")
+        block = body[open_brace + 1 : close_brace]
+        i = 0
+        n = len(block)
+        while i < n:
+            while i < n and block[i].isspace():
+                i += 1
+            if i >= n:
+                break
+            depth = 0
+            pat_start = i
+            arrow = -1
+            while i < n:
+                c = block[i]
+                if c in "([{":
+                    depth += 1
+                elif c in ")]}":
+                    depth -= 1
+                elif depth == 0 and block.startswith("=>", i):
+                    arrow = i
+                    break
+                i += 1
+            if arrow == -1:
+                break
+            pat = block[pat_start:arrow].strip()
+            i = arrow + 2
+            while i < n and block[i].isspace():
+                i += 1
+            expr_start = i
+            if i < n and block[i] == "{":
+                end = matching_delim(block, i, "{", "}")
+                if end == -1:
+                    raise RuntimeError("unterminated match arm block")
+                expr = block[expr_start : end + 1].strip()
+                i = end + 1
+                while i < n and block[i].isspace():
+                    i += 1
+                if i < n and block[i] == ",":
+                    i += 1
+            else:
+                depth = 0
+                while i < n:
+                    c = block[i]
+                    if c in "([{":
+                        depth += 1
+                    elif c in ")]}":
+                        depth -= 1
+                    elif depth == 0 and c == ",":
+                        break
+                    i += 1
+                expr = block[expr_start:i].strip()
+                if i < n and block[i] == ",":
+                    i += 1
+            arms.append((pat, expr))
+    return arms
+
+
+def is_none_arm(expr: str) -> bool:
+    """Whether a match-arm expression unconditionally returns `None`."""
+    compact = re.sub(r"\s+", " ", expr.strip())
+    while True:
+        if compact.startswith("{") and compact.endswith("}"):
+            compact = compact[1:-1].strip()
+        elif compact.endswith(";"):
+            compact = compact[:-1].strip()
+        else:
+            break
+    return compact in {"None", "return None"}
+
+
+def converted_endpoint_variants(live: str) -> set[str]:
+    """`EndpointEvent` variants converted to a `P2pEvent` in `convert_endpoint_event`/`convert_swarm`."""
+    bodies = [body for name in ("convert_endpoint_event", "convert_swarm") if (body := fn_body(live, name)) is not None]
+    if not bodies:
+        raise RuntimeError(f"could not find convert_endpoint_event in {FFI_EVENTS_FILE}")
+    converted: set[str] = set()
+    for body in bodies:
+        for pat, expr in match_arms(body):
+            if is_none_arm(expr):
+                continue
+            converted.update(re.findall(r"\bEndpointEvent::(\w+)", pat))
+    return converted
 
 
 def check_events(root: Path) -> list[str]:
@@ -530,7 +728,7 @@ def check_events(root: Path) -> list[str]:
     endpoint = enum_variants(strip_rust((root / ENDPOINT_EVENT_FILE).read_text(encoding="utf-8")), "EndpointEvent")
     events_src = (root / FFI_EVENTS_FILE).read_text(encoding="utf-8")
     live = remove_gated_items(events_src, GATE_TEST)
-    matched = set(re.findall(r"\bEndpointEvent::(\w+)", live))
+    matched = converted_endpoint_variants(live)
     dropped_decl = re.search(
         r"DROPPED_ENDPOINT_EVENTS\s*:\s*&\[&str\]\s*=\s*&\[(.*?)\]", strip_rust(events_src, keep_strings=True), re.DOTALL
     )
@@ -551,11 +749,14 @@ def check_events(root: Path) -> list[str]:
     for variant in sorted(dropped & matched):
         errors.append(f"events: EndpointEvent::{variant} is both converted and listed in DROPPED_ENDPOINT_EVENTS")
     p2p = set(enum_variants(strip_rust(events_src), "P2pEvent"))
-    tags = ts_object_keys((root / TS_TYPES_FILE).read_text(encoding="utf-8"), "P2pEvent_Tags")
-    for variant in sorted(p2p - tags):
+    tags = ts_object_entries((root / TS_TYPES_FILE).read_text(encoding="utf-8"), "P2pEvent_Tags")
+    for variant in sorted(p2p - tags.keys()):
         errors.append(f"events: P2pEvent::{variant} is missing from P2pEvent_Tags in {TS_TYPES_FILE}")
-    for tag in sorted(tags - p2p):
+    for tag in sorted(tags.keys() - p2p):
         errors.append(f"events: P2pEvent_Tags.{tag} in {TS_TYPES_FILE} is not a P2pEvent variant")
+    for tag, value in sorted(tags.items()):
+        if tag in p2p and value != tag:
+            errors.append(f"events: P2pEvent_Tags.{tag} in {TS_TYPES_FILE} has value {value!r}, expected {tag!r}")
     return errors
 
 
@@ -585,12 +786,60 @@ def wire_decoders(bare: str, crate: str) -> list[str]:
     return keys
 
 
-def is_fuzzed(key: str, fuzz_bare: str) -> bool:
-    """Whether the fuzz target calls decoder `key` directly."""
+USE_STMT = re.compile(r"\buse\s+[^;]+;")
+
+
+def reachable_fuzz_code(fuzz_bare: str) -> str:
+    """Code executed from `fuzz_target!` and transitively reachable local helpers, minus `use` statements."""
+    entry = re.search(r"\bfuzz_target!\s*\(", fuzz_bare)
+    if not entry:
+        raise RuntimeError(f"could not find fuzz_target! in {FUZZ_WIRE_TARGET}")
+    close = matching_delim(fuzz_bare, entry.end() - 1, "(", ")")
+    if close == -1:
+        raise RuntimeError(f"unterminated fuzz_target! in {FUZZ_WIRE_TARGET}")
+    entry_body = USE_STMT.sub("", fuzz_bare[entry.end() : close])
+
+    helpers: dict[str, str] = {}
+    depth = 0
+    i = 0
+    n = len(fuzz_bare)
+    while i < n:
+        c = fuzz_bare[i]
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            fn_match = re.match(r"fn\s+(\w+)\b", fuzz_bare[i:])
+            if fn_match and (i == 0 or not (fuzz_bare[i - 1].isalnum() or fuzz_bare[i - 1] == "_")):
+                brace = fuzz_bare.find("{", i + fn_match.end())
+                if brace != -1:
+                    end = matching_delim(fuzz_bare, brace, "{", "}")
+                    if end != -1:
+                        helpers[fn_match.group(1)] = USE_STMT.sub("", fuzz_bare[brace + 1 : end])
+                        i = end + 1
+                        continue
+        i += 1
+
+    seen: set[str] = set()
+    bodies = [entry_body]
+    queue = [entry_body]
+    while queue:
+        current = queue.pop()
+        for name, body in helpers.items():
+            if name not in seen and re.search(rf"\b{re.escape(name)}\b", current):
+                seen.add(name)
+                bodies.append(body)
+                queue.append(body)
+    return "\n".join(bodies)
+
+
+def is_fuzzed(key: str, fuzz_code: str) -> bool:
+    """Whether reachable fuzz code calls or references decoder `key` directly."""
     owner, name = key.rsplit("::", 1)
     if owner.startswith("minip2p_"):
-        return re.search(rf"\b{owner}(?:::\w+)*::{name}\b", fuzz_bare) is not None
-    return re.search(rf"\b{owner}::{name}\b", fuzz_bare) is not None
+        return re.search(rf"\b{owner}(?:::\w+)*::{name}\b", fuzz_code) is not None
+    return re.search(rf"\b{owner}::{name}\b", fuzz_code) is not None
 
 
 def check_fuzz(root: Path, packages: list[Package]) -> list[str]:
@@ -602,15 +851,15 @@ def check_fuzz(root: Path, packages: list[Package]) -> list[str]:
         crate = pkg.name.replace("-", "_")
         for file in ungated_sources(root / pkg.dir / "src", GATE_TEST):
             decoders.update(wire_decoders(remove_gated_items(file.read_text(encoding="utf-8"), GATE_TEST), crate))
-    fuzz_bare = strip_rust((root / FUZZ_WIRE_TARGET).read_text(encoding="utf-8"))
+    fuzz_code = reachable_fuzz_code(strip_rust((root / FUZZ_WIRE_TARGET).read_text(encoding="utf-8")))
     errors = []
     for key in sorted(decoders):
-        if key not in FUZZED_VIA_PARENT and not is_fuzzed(key, fuzz_bare):
+        if key not in FUZZED_VIA_PARENT and not is_fuzzed(key, fuzz_code):
             errors.append(f"fuzz: wire decoder {key} is not exercised by {FUZZ_WIRE_TARGET}")
     for key in sorted(FUZZED_VIA_PARENT):
         if key not in decoders:
             errors.append(f"fuzz: FUZZED_VIA_PARENT lists {key}, which is not a public layer 1 decoder")
-        elif is_fuzzed(key, fuzz_bare):
+        elif is_fuzzed(key, fuzz_code):
             errors.append(f"fuzz: {key} is fuzzed directly; drop it from FUZZED_VIA_PARENT")
     return errors
 
@@ -661,35 +910,6 @@ def check_markdown_links(root: Path) -> list[str]:
     return errors
 
 
-def check_hygiene(root: Path) -> list[str]:
-    """Skill symlinks resolve, and ADR file names are well formed and unique."""
-    errors = []
-    for skills in SKILL_DIRS:
-        base = root / skills
-        if not base.is_dir():
-            continue
-        for dirpath, dirnames, filenames in os.walk(base):
-            for entry in (*dirnames, *filenames):
-                path = Path(dirpath) / entry
-                if path.is_symlink() and not path.exists():
-                    errors.append(f"hygiene: broken symlink {path.relative_to(root).as_posix()}")
-    adr_dir = root / ADR_DIR
-    if adr_dir.is_dir():
-        seen: dict[str, str] = {}
-        for adr in sorted(adr_dir.glob("*.md")):
-            if adr.name == "README.md":
-                continue
-            match = ADR_NAME.match(adr.name)
-            if not match:
-                errors.append(f"hygiene: {ADR_DIR}/{adr.name} must match NNNN-kebab-title.md")
-                continue
-            number = match.group(1)
-            if number in seen:
-                errors.append(f"hygiene: ADR {number} is used by both {seen[number]} and {adr.name}")
-            seen[number] = adr.name
-    return errors
-
-
 def run_checks(root: Path = ROOT) -> list[str]:
     """Every invariant violation in the repository at `root`."""
     packages = load_packages(root)
@@ -703,7 +923,6 @@ def run_checks(root: Path = ROOT) -> list[str]:
         *check_features(root),
         *check_events(root),
         *check_fuzz(root, packages),
-        *check_hygiene(root),
         *check_markdown_links(root),
     ]
 
