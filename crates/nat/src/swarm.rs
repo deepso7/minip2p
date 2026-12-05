@@ -86,8 +86,8 @@ pub enum NatSwarmError {
 /// [`DriverError::Full`] need no host help: the agent holds and resends
 /// them.
 ///
-/// Reads may be ahead of the event the agent is handling (see the
-/// "State snapshot" entry in `GLOSSARY.md`). The agent uses them only to
+/// Reads may be ahead of the event the agent is handling (state changes
+/// before its event is queued). The agent uses them only to
 /// decide whether a new command may start; ownership records follow the
 /// exact connection ids carried by events.
 pub trait NatSwarm {

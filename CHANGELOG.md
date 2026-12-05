@@ -14,11 +14,11 @@ Every received chunk moves through `TransportEvent` as a `StreamData`, and the e
 
 ### TCP close waits for the peer's close
 
-A gracefully closed TCP connection now keeps its socket until the peer closes its side (at most 10 s), and `has_pending_writes` stays `true` until then, so `close_within` waits for it within its deadline. Dropping the socket sooner could reset the stream and lose the tail of what was sent ([ADR 0032](docs/adr/0032-flush-and-flush-before-close.md)). A `flush` after disconnecting a TCP peer may now wait for that peer's close; over TCP, give the close a deadline rather than `Duration::ZERO` when the last bytes must arrive.
+A gracefully closed TCP connection now keeps its socket until the peer closes its side (at most 10 s), and `has_pending_writes` stays `true` until then, so `close_within` waits for it within its deadline. Dropping the socket sooner could reset the stream and lose the tail of what was sent. A `flush` after disconnecting a TCP peer may now wait for that peer's close; over TCP, give the close a deadline rather than `Duration::ZERO` when the last bytes must arrive.
 
 ### `flush`, and close flushes first
 
-A short-lived sender can now wait for its last bytes and FIN to leave before it closes ([ADR 0032](docs/adr/0032-flush-and-flush-before-close.md)).
+A short-lived sender can now wait for its last bytes and FIN to leave before it closes.
 
 - **New `Endpoint::flush(deadline) -> Result<bool, Error>` (std)** drives the endpoint until every accepted write and FIN has gone out, or the deadline passes, and returns whether it drained; **`flush() -> Result<bool, DriverError>` on a portable endpoint** drives one batch and returns the same, for the host to repeat. **`has_pending_writes()`** reports it without driving. Replace a `for _ in 0..16 { endpoint.wait(Duration::ZERO)?; }` loop before exit with `endpoint.flush(Duration::from_secs(2))?`, or just `close()`.
 - **What a flush guarantees:** every byte and FIN the endpoint accepted has been handed to the transport, and every FIN on a direct QUIC or TCP stream has been sent (over QUIC, acknowledged by the peer). Bytes on a stream left open are best effort (QUIC may still hold them for congestion control), and over a relayed connection the FIN is handed to the relay without waiting for its acknowledgement. To deliver everything, close the write side before flushing.
@@ -27,7 +27,7 @@ A short-lived sender can now wait for its last bytes and FIN to leave before it 
 
 ### Protocol handles
 
-Each registered application protocol now has a `ProtocolId`, a `Copy` handle numbered by the endpoint ([ADR 0031](docs/adr/0031-interned-protocol-handles.md)). The TypeScript SDKs and the binding events are unchanged.
+Each registered application protocol now has a `ProtocolId`, a `Copy` handle numbered by the endpoint. The TypeScript SDKs and the binding events are unchanged.
 
 - **`StreamReady` gains `protocol: ProtocolId`**, beside the unchanged `protocol_id: String`. Patterns that list its fields without `..` add `protocol` or `..`. Compare it with a handle from the new `protocol_id(&str) -> Option<ProtocolId>`; `protocol_name(id) -> Option<&str>` gives the string back.
 - **`add_protocol` and `add_manual_ack_protocol` return `Result<ProtocolId, DriverError>`** instead of `Result<(), _>`; `?` and `.expect(..)` callers are unaffected.
@@ -40,7 +40,7 @@ A portable endpoint (the browser's, through `@minip2p/web`) refused relay and Au
 
 ### Stream keys, safe partial writes, and an Endpoint-owned write queue
 
-Endpoint streams are named by one `StreamKey`, a partial write can no longer be dropped by `?`, and the Endpoint holds unsent tails itself, so `StreamWriter` is gone ([ADR 0030](docs/adr/0030-stream-keys-and-an-endpoint-owned-write-queue.md)). The TypeScript SDKs and the binding events are unchanged.
+Endpoint streams are named by one `StreamKey`, a partial write can no longer be dropped by `?`, and the Endpoint holds unsent tails itself, so `StreamWriter` is gone. The TypeScript SDKs and the binding events are unchanged.
 
 - **`StreamKey` replaces `(ConnectionId, StreamId)` on the Endpoint.** `open_stream` returns a `StreamKey` (`minip2p::StreamKey`, from `minip2p-transport`; `.conn_id()`, `.stream_id()`, `Copy`, `Ord`, `Hash`, `Display`). `send_stream`, `close_stream_write`, `reset_stream`, `abandon_stream` and `stream_consumed` take it in place of the two ids: `endpoint.send_stream(conn_id, stream_id, data)` becomes `endpoint.send_stream(stream, data)` (build one with `StreamKey::new(conn_id, stream_id)`). `EndpointEvent::StreamReady`, `StreamData`, `StreamWritable`, `StreamRemoteWriteClosed`, `StreamWriteStopped` and `StreamClosed` carry `stream: StreamKey` instead of `conn_id` and `stream_id` (they keep `peer_id`): match `StreamData { stream, data, .. }` and read `stream.conn_id()` where you need the connection. `EndpointEvent::matches_stream(peer, stream)` takes the key, and `EndpointEvent::stream()` returns the peer and key of any stream event. The swarm and transport APIs keep their separate ids.
 - **`send_stream` now queues instead of returning `Full`.** It is `send_stream(stream, data) -> Result<(), SendError>`: what the stream cannot take yet waits in the Endpoint's write queue, is resent on its own, and is reported by the new `EndpointEvent::StreamWriteAccepted { peer_id, stream }` once accepted, or `StreamWriteAborted { peer_id, stream, unsent }` when the stream or its connection ends first (or it is reset). `close_stream_write` defers its FIN behind queued bytes. The queue is bounded by the new `write_budget(bytes)` on `EndpointBuilder`, `PortableEndpointBuilder` and `SmoltcpEndpointBuilder` (default `DEFAULT_WRITE_BUDGET`, 8 MiB across all streams): a payload that does not fit is refused whole and handed back in `SendError::OverBudget` (retryable) or `SendError::TooLarge`, and a write after a deferred close in `SendError::Closing`. `is_write_pending(stream)`, `is_write_closing(stream)` and `queued_write_bytes()` report what is held. Closing the endpoint reports a `StreamWriteAborted` in its `CloseReport` for every write still held. Add arms for the two new events if you match `EndpointEvent` exhaustively.
@@ -50,7 +50,7 @@ Endpoint streams are named by one `StreamKey`, a partial write can no longer be 
 
 ### One `Endpoint<P>` for std and portable hosts
 
-The std `Endpoint` and `PortableEndpoint` are now one type, `Endpoint<P>`, generic over its platform ([ADR 0029](docs/adr/0029-one-endpoint-generic-over-its-platform.md)): `Endpoint` (`Endpoint<StdPlatform>`) is unchanged for std callers apart from the renames below, and `PortableEndpoint<T, E, C>` is `Endpoint<Portable<T, E, C>>`. Every shared method is the same method on both.
+The std `Endpoint` and `PortableEndpoint` are now one type, `Endpoint<P>`, generic over its platform: `Endpoint` (`Endpoint<StdPlatform>`) is unchanged for std callers apart from the renames below, and `PortableEndpoint<T, E, C>` is `Endpoint<Portable<T, E, C>>`. Every shared method is the same method on both.
 
 - **Portable endpoints sample a `Clock` instead of taking `now` per call.** `PortableEndpointBuilder::new(&identity, entropy)` becomes `new(&identity, entropy, clock)`, and `Endpoint::portable(..)` is removed: use `PortableEndpointBuilder::new`. Methods drop their `now` argument (`poll()`, `connect(target)`, `send_stream(conn, stream, data)`, `next_deadline()`, ...). To keep supplying samples yourself, pass `ManualClock::default()` and call through `at`: `endpoint.poll(now)` becomes `endpoint.at(now).poll()`. `PortableEndpoint` and `SmoltcpEndpointBuilder` gain the clock type parameter; `SmoltcpEndpoint<D, E, C>` names the smoltcp build.
 - **Portable `listen(&addr)` is `listen_on(&addr)`**; std `listen()` still reports the first bound address.
@@ -67,7 +67,7 @@ The std `Endpoint` and `PortableEndpoint` are now one type, `Endpoint<P>`, gener
 
 ### Relay-mesh membership is signed, not listed
 
-The public identity now vouches for each node's backbone key ([ADR 0028](docs/adr/0028-relay-mesh-identity-signed-membership.md)), so a mesh has no allowlist and a new node joins by listing the existing ones, with no change on them. The mesh wire gains `/minip2p/relay-mesh/member/1.0.0`, so every node of a mesh must upgrade together.
+The public identity now vouches for each node's backbone key, so a mesh has no allowlist and a new node joins by listing the existing ones, with no change on them. The mesh wire gains `/minip2p/relay-mesh/member/1.0.0`, so every node of a mesh must upgrade together.
 
 - **`mesh::MeshConfig` drops `members`** and gains `public_key` and `proof`; build it with `MeshConfig::new(&public_identity, &backbone_peer_id)`, which signs the proof. `Default` is gone. `RelayServerAgent::new` refuses a `public_key` that isn't the agent's own identity (`RelayServerConfigErrorKind::NotOwnIdentity`).
 - **`RelaySwarm` gains `connection_peer`**: implement it on a custom swarm by returning the peer whose current connection `conn_id` is (`SwarmCore::connection_peer`).

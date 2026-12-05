@@ -378,7 +378,7 @@ pub fn circuit_address(relay_address: String, peer_id: String) -> Result<String,
 /// The SDK's resolved endpoint config (`BackendEndpointConfig`), with
 /// `bigint` `u64` fields.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WebEndpointConfig {
     agent_version: Option<String>,
     relays: Vec<String>,
@@ -397,7 +397,7 @@ struct WebEndpointConfig {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WebTimeoutsOptions {
     negotiation_ms: Option<u64>,
     identify_ms: Option<u64>,
@@ -405,7 +405,7 @@ struct WebTimeoutsOptions {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WebDiscoveryOptions {
     topic: String,
     beacon_interval_ms: u64,
@@ -414,7 +414,7 @@ struct WebDiscoveryOptions {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WebMdnsOptions {
     enable_ipv6: bool,
     ttl_ms: u64,

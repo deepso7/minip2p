@@ -1,0 +1,12 @@
+{
+  "extends": "../.config/tsconfig.base.json",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "lib": ["ESNext"],
+    "module": "Preserve",
+    "moduleResolution": "bundler",
+    "target": "ESNext",
+    "types": ["bun"]
+  },
+  "include": ["*.ts", "../bench/*.ts", "../docs/scripts/*.ts"]
+}

@@ -5,6 +5,10 @@ inputs:
     description: Run pnpm install --frozen-lockfile
     required: false
     default: "true"
+  filter:
+    description: Optional pnpm --filter selector to install only part of the workspace
+    required: false
+    default: ""
   working-directory:
     description: Directory to run pnpm install in
     required: false
@@ -47,11 +51,17 @@ runs:
       name: Normalize pnpm patches on Windows
       shell: bash
       run: sed -i 's/\r$//' bindings/ts/react-native/patches/*.patch
-    - if: inputs.install == 'true'
+    - if: inputs.install == 'true' && inputs.filter == ''
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       run: pnpm install --frozen-lockfile
-    - if: inputs.install == 'true' && steps.pnpm-cache.outputs.cache-hit != 'true' && (inputs.save-cache == 'always' || (inputs.save-cache == 'main' && github.ref == 'refs/heads/main'))
+    - if: inputs.install == 'true' && inputs.filter != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        FILTER: ${{ inputs.filter }}
+      run: pnpm install --frozen-lockfile --filter "$FILTER"
+    - if: inputs.install == 'true' && inputs.filter == '' && steps.pnpm-cache.outputs.cache-hit != 'true' && (inputs.save-cache == 'always' || (inputs.save-cache == 'main' && github.ref == 'refs/heads/main'))
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.pnpm-store.outputs.dir }}

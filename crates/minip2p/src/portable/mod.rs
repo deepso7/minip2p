@@ -296,8 +296,8 @@ pub enum PortableBuildError {
     #[cfg(feature = "relay-server")]
     #[error("relay-server announce address: {0}")]
     RelayServerAnnounce(alloc::boxed::Box<RelayServerAddressError>),
-    /// A transport limit cannot work ([`TcpConfig::validate`], or
-    /// [`CircuitLimits::validate`] with the `relay` feature).
+    /// A transport limit cannot work (`TcpConfig::validate`, or
+    /// `CircuitLimits::validate` with the `relay` feature).
     #[error(transparent)]
     InvalidLimit(#[from] InvalidLimit),
 }

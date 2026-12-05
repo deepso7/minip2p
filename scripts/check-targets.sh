@@ -37,14 +37,14 @@ wasm() {
 }
 
 docs() {
-  run cargo doc --workspace --no-deps
+  RUSTDOCFLAGS="-D warnings" run cargo doc --workspace --no-deps
   RUSTDOCFLAGS="-D warnings" run cargo doc -p minip2p-relay-server --no-deps
   RUSTDOCFLAGS="-D warnings" run cargo doc -p minip2p-rs --features relay,discovery,mdns,tcp,relay-server --no-deps
-  run cargo doc -p minip2p-tcp --features smoltcp --no-deps
-  run cargo doc -p minip2p-mdns --features smoltcp --no-deps
+  RUSTDOCFLAGS="-D warnings" run cargo doc -p minip2p-tcp --features smoltcp --no-deps
+  RUSTDOCFLAGS="-D warnings" run cargo doc -p minip2p-mdns --features smoltcp --no-deps
   local features
   for features in smoltcp smoltcp,pubsub autonat relay smoltcp,relay,discovery,relay-server; do
-    run cargo doc -p minip2p-rs --no-default-features --features "$features" --no-deps
+    RUSTDOCFLAGS="-D warnings" run cargo doc -p minip2p-rs --no-default-features --features "$features" --no-deps
   done
 }
 
@@ -63,7 +63,7 @@ package_check() {
       exit 1
     fi
   done
-  scripts/publish-order.py >/dev/null
+  bun scripts/publish-order.ts >/dev/null
 }
 
 case "$operation" in

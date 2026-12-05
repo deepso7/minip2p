@@ -11,7 +11,7 @@
 //! The agent is deterministic, so each N is measured twice on fresh fixtures
 //! and the counts must match. Rows go to
 //! `target/bench-results/custom/gossipsub_forward_allocs.json` for the
-//! `custom` collector in `scripts/bench_results.py`.
+//! `custom` collector in `scripts/bench-results.ts`.
 
 use std::alloc::System;
 

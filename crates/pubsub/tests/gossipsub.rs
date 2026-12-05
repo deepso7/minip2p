@@ -1390,6 +1390,103 @@ fn valid_message_delivers_once_and_invalid_signature_never_delivers() {
     );
 }
 
+/// A message claiming `victim` as `from`, validly signed by `signer` over
+/// its StrictSign bytes, carrying `key` in the key field.
+fn impersonating_message(
+    victim: &PeerId,
+    signer: &Ed25519Keypair,
+    key: Option<Vec<u8>>,
+    seqno: u64,
+) -> RawMessage {
+    let mut message = RawMessage {
+        from: Some(victim.to_bytes()),
+        data: Some(b"impersonated".to_vec()),
+        seqno: Some(seqno.to_be_bytes().to_vec()),
+        topic_ids: vec!["room".to_string()],
+        ..RawMessage::default()
+    };
+    let sign_bytes = [&b"libp2p-pubsub:"[..], &message.to_wire()].concat();
+    message.signature = Some(signer.sign(&sign_bytes).to_vec());
+    message.key = key;
+    message
+}
+
+#[test]
+fn signature_by_a_key_other_than_from_is_never_delivered() {
+    let mut agent = agent();
+    agent.subscribe("room", 0).unwrap();
+    let remote = peer(2);
+    connect(&mut agent, &remote, &[MESHSUB_PROTOCOL_ID_V11], 0);
+    let subscription = make_ready(
+        &mut agent,
+        &remote,
+        StreamId::new(4),
+        MESHSUB_PROTOCOL_ID_V11,
+        0,
+    );
+    ack(&mut agent, &remote, &subscription, 0);
+    drain_actions(&mut agent);
+    inbound_open(&mut agent, &remote, StreamId::new(5), 0);
+
+    let victim = keypair(9);
+    let attacker = keypair(3);
+    impersonating_message(
+        &attacker.peer_id(),
+        &attacker,
+        Some(attacker.public_key().encode_protobuf()),
+        1,
+    )
+    .verify(false)
+    .expect("the attacker's signature is valid for its own peer id");
+
+    let forgeries = [
+        impersonating_message(
+            &victim.peer_id(),
+            &attacker,
+            Some(attacker.public_key().encode_protobuf()),
+            1,
+        ),
+        impersonating_message(
+            &victim.peer_id(),
+            &attacker,
+            Some(victim.public_key().encode_protobuf()),
+            2,
+        ),
+        impersonating_message(&victim.peer_id(), &attacker, None, 3),
+    ];
+    let count = forgeries.len();
+    for (index, forged) in forgeries.into_iter().enumerate() {
+        forged
+            .verify(false)
+            .expect_err("a signature by a key other than from's is rejected");
+        inbound_rpc(
+            &mut agent,
+            &remote,
+            StreamId::new(5),
+            Rpc {
+                publish: vec![forged],
+                ..Rpc::default()
+            },
+            1 + index as u64,
+        );
+    }
+
+    let events = drain_events(&mut agent);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, GossipsubEvent::ProtocolViolation { .. }))
+            .count(),
+        count
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, GossipsubEvent::Message { .. })),
+        "{events:?}"
+    );
+}
+
 #[test]
 fn unsigned_message_cannot_suppress_later_signed_message_with_same_id() {
     let mut agent = agent_with(GossipsubConfig {

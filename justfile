@@ -12,7 +12,8 @@ clean:
 # Fast workspace-only loop: format check, lint, and tests at default features.
 dev:
     cargo fmt --all -- --check
-    python3 scripts/check-comments.py
+    bun scripts/check-comments.ts
+    bun scripts/check-invariants.ts
     cargo clippy --workspace --all-targets -- -D warnings
     cargo nextest run --workspace
 
@@ -46,7 +47,11 @@ matrix operation tier="ci":
 
 # Comment ratchet: `check`, `update` (lock in deletions), or `list [paths]`.
 comments operation="check" *paths:
-    python3 scripts/check-comments.py {{ if operation == "check" { "" } else { "--" + operation } }} {{paths}}
+    bun scripts/check-comments.ts {{ if operation == "check" { "" } else { "--" + operation } }} {{paths}}
+
+# Layer DAG, sans-I/O, unsafe budget, and binding/matrix/fuzz sync checks.
+invariants:
+    bun scripts/check-invariants.ts
 
 check-nostd:
     rustup target add thumbv7em-none-eabi
@@ -112,14 +117,19 @@ bench-ir:
 
 # Mirrors CI's bench-build job: build every bench in bench/targets, check IR ids.
 bench-build:
-    python3 scripts/check-bench-ids.py
+    bun scripts/check-bench-ids.ts
     scripts/build-benches.sh
 
 bench-node:
     pnpm --filter @minip2p/node bench
 
 bench-results-test:
-    python3 -m unittest discover -s bench -p 'test_*.py'
+    bun test ./bench
+
+# Unit tests and strict typecheck for the Bun + Effect scripts.
+scripts-test:
+    pnpm test:scripts
+    pnpm typecheck:scripts
 
 fuzz seconds="30":
     cargo +nightly fuzz run wire_inputs -- -max_total_time={{seconds}}

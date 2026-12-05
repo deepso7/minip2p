@@ -1779,6 +1779,151 @@ mod tests {
         }
     }
 
+    /// Every value that would silently disable a limit is refused, each
+    /// naming its own field, while the defaults are accepted.
+    #[test]
+    fn each_limit_disabling_value_is_rejected_by_its_field() {
+        let defaults = QuicLimits::default();
+        transport_config(&defaults).expect("default limits are valid");
+        let rejected_field = |limits: QuicLimits| match transport_config(&limits) {
+            Err(QuicBindError::InvalidLimit { field, .. }) => Some(field),
+            _ => None,
+        };
+        let cases = [
+            (
+                "max_pending_datagrams",
+                QuicLimits {
+                    max_pending_datagrams: 0,
+                    ..QuicLimits::default()
+                },
+            ),
+            (
+                "max_pending_bytes_per_stream",
+                QuicLimits {
+                    max_pending_bytes_per_stream: 0,
+                    ..QuicLimits::default()
+                },
+            ),
+            (
+                "control_stream_reserve_bytes",
+                QuicLimits {
+                    control_stream_reserve_bytes: defaults.max_pending_connection_bytes,
+                    ..QuicLimits::default()
+                },
+            ),
+            (
+                "control_stream_reserve_bytes",
+                QuicLimits {
+                    max_pending_connection_bytes: 0,
+                    ..QuicLimits::default()
+                },
+            ),
+            (
+                "idle_timeout_ms",
+                QuicLimits {
+                    idle_timeout_ms: 0,
+                    ..QuicLimits::default()
+                },
+            ),
+            (
+                "webtransport_handshake_timeout_ms",
+                QuicLimits {
+                    webtransport_handshake_timeout_ms: 0,
+                    ..QuicLimits::default()
+                },
+            ),
+            (
+                "stream_receive_window",
+                QuicLimits {
+                    stream_receive_window: 0,
+                    ..QuicLimits::default()
+                },
+            ),
+            (
+                "connection_receive_window",
+                QuicLimits {
+                    connection_receive_window: 0,
+                    ..QuicLimits::default()
+                },
+            ),
+            (
+                "send_window",
+                QuicLimits {
+                    send_window: 0,
+                    ..QuicLimits::default()
+                },
+            ),
+            (
+                "packet_threshold",
+                QuicLimits {
+                    packet_threshold: 2,
+                    ..QuicLimits::default()
+                },
+            ),
+            (
+                "time_threshold",
+                QuicLimits {
+                    time_threshold: 0.99,
+                    ..QuicLimits::default()
+                },
+            ),
+            (
+                "time_threshold",
+                QuicLimits {
+                    time_threshold: 10.01,
+                    ..QuicLimits::default()
+                },
+            ),
+            (
+                "time_threshold",
+                QuicLimits {
+                    time_threshold: f32::NAN,
+                    ..QuicLimits::default()
+                },
+            ),
+            (
+                "time_threshold",
+                QuicLimits {
+                    time_threshold: f32::INFINITY,
+                    ..QuicLimits::default()
+                },
+            ),
+        ];
+        for (field, limits) in cases {
+            assert_eq!(rejected_field(limits), Some(field), "{field}");
+        }
+    }
+
+    /// Minimum and maximum allowed limit boundaries are themselves accepted.
+    #[test]
+    fn limit_boundaries_are_accepted() {
+        let defaults = QuicLimits::default();
+        for limits in [
+            QuicLimits {
+                packet_threshold: 3,
+                time_threshold: 1.0,
+                ..QuicLimits::default()
+            },
+            QuicLimits {
+                time_threshold: 10.0,
+                ..QuicLimits::default()
+            },
+            QuicLimits {
+                control_stream_reserve_bytes: defaults.max_pending_connection_bytes - 1,
+                max_pending_bytes_per_stream: 1,
+                max_pending_datagrams: 1,
+                idle_timeout_ms: 1,
+                webtransport_handshake_timeout_ms: 1,
+                stream_receive_window: 1,
+                connection_receive_window: 1,
+                send_window: 1,
+                ..QuicLimits::default()
+            },
+        ] {
+            transport_config(&limits).expect("boundary limits are valid");
+        }
+    }
+
     #[test]
     fn poll_drains_a_bounded_number_of_datagrams_per_call() {
         let mut transport = loopback(QuicNodeConfig::generate());

@@ -56,14 +56,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+      - uses: ./.github/actions/setup-bun
       - id: affected
         env:
           EVENT: ${{ github.event_name }}
         run: |
           if [ "$EVENT" = pull_request ]; then
-            python3 scripts/affected.py --base HEAD^1 --github-output "$GITHUB_OUTPUT"
+            bun scripts/affected.ts --base HEAD^1 --github-output "$GITHUB_OUTPUT"
           else
-            python3 scripts/affected.py --all --github-output "$GITHUB_OUTPUT"
+            bun scripts/affected.ts --all --github-output "$GITHUB_OUTPUT"
           fi
 
   checks:
@@ -73,22 +74,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+      - if: needs.plan.outputs.ts_lint == 'true' || needs.plan.outputs.workflow_tests == 'true'
+        uses: ./.github/actions/setup-node
+      - uses: ./.github/actions/setup-bun
+        with:
+          install: ${{ needs.plan.outputs.ts_lint != 'true' && needs.plan.outputs.workflow_tests != 'true' }}
       - name: Comment ratchet
         env:
           EVENT: ${{ github.event_name }}
         run: |
           if [ "$EVENT" = pull_request ]; then
-            python3 scripts/check-comments.py --base HEAD^1
+            bun scripts/check-comments.ts --base HEAD^1
           else
-            python3 scripts/check-comments.py
+            bun scripts/check-comments.ts
           fi
-      - name: Python script tests
+      - name: Repository invariants
+        run: bun scripts/check-invariants.ts
+      - name: Script tests and typecheck
         if: needs.plan.outputs.script_tests == 'true'
         run: |
-          python3 -m unittest discover -s scripts -p 'test_*.py'
-          python3 -m unittest discover -s bench -p 'test_*.py'
-      - if: needs.plan.outputs.ts_lint == 'true' || needs.plan.outputs.workflow_tests == 'true'
-        uses: ./.github/actions/setup-node
+          pnpm test:scripts
+          pnpm typecheck:scripts
       - name: Lint and format check
         if: needs.plan.outputs.ts_lint == 'true'
         run: pnpm lint
@@ -109,6 +115,8 @@ jobs:
           components: clippy,rustfmt
           targets: thumbv7em-none-eabi,wasm32-unknown-unknown
           shared-key: lint
+      - if: needs.plan.outputs.package_check == 'true'
+        uses: ./.github/actions/setup-bun
       - if: needs.plan.outputs.rust_fmt == 'true'
         run: cargo fmt --all -- --check
       - if: needs.plan.outputs.fuzz_fmt == 'true'
@@ -221,7 +229,8 @@ jobs:
         with:
           toolchain: stable
           shared-key: bench-build
-      - run: python3 scripts/check-bench-ids.py
+      - uses: ./.github/actions/setup-bun
+      - run: bun scripts/check-bench-ids.ts
       - name: Build reachable benchmarks
         env:
           TARGETS: ${{ needs.plan.outputs.bench_targets }}

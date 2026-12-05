@@ -7,7 +7,7 @@
 # time in its `ir` pass, so the longest `ir` bench goes first. The bench image
 # (infra/bench/Dockerfile) and CI's bench-build job compile exactly these with
 # `scripts/build-benches.sh`, so a renamed feature or bench fails CI first.
-# `ir` ids must match `GUNGRAUN_NAMES` (`scripts/check-bench-ids.py`).
+# `ir` ids must match `GUNGRAUN_NAMES` (`scripts/check-bench-ids.ts`).
 ir        minip2p-relay-server  -                                 relay_server_event_ir
 ir        minip2p-core          -                                 multiaddr_ir
 ir        minip2p-secure-mux    -                                 data_path_ir

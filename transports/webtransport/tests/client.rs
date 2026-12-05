@@ -1,5 +1,5 @@
 //! `WebTransportClient`'s transport contract over a fake `WebTransportIo`:
-//! the limits and byte ownership of Decision 10 in docs/plans/webtransport.md.
+//! stream/session limits and byte ownership.
 
 use std::collections::{BTreeMap, VecDeque};
 

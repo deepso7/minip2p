@@ -118,6 +118,52 @@ test("publish package-typescript matches ci ts-bindings rust-cache env and step 
   }
 });
 
+test("jobs that run the Bun scripts set up Bun and their dependencies first", async () => {
+  const runsBunScripts =
+    /\bbun (?:test|scripts\/)|pnpm (?:test|typecheck):scripts|check-targets\.sh package-check|publish-crates\.sh/u;
+  const files = await yamlFiles(path.join(repoRoot, ".github/workflows"));
+  const docs = await Promise.all(
+    files.map(async (file) => ({
+      doc: parse(await readFile(file, "utf-8")),
+      file,
+    }))
+  );
+  let checked = 0;
+  for (const { doc, file } of docs) {
+    for (const [name, job] of Object.entries(doc.jobs ?? {})) {
+      const steps = job.steps ?? [];
+      const setup = steps.findIndex(
+        ({ uses }) => uses === "./.github/actions/setup-bun"
+      );
+      const setupStep = setup === -1 ? undefined : steps[setup];
+      const bunAlwaysInstalls =
+        setupStep?.with?.install === undefined ||
+        setupStep.with.install === "true" ||
+        setupStep.with.install === true;
+      const nodeInstall = steps.findIndex(
+        ({ uses, with: inputs }) =>
+          uses === "./.github/actions/setup-node" &&
+          inputs?.install !== "false" &&
+          inputs?.install !== false
+      );
+      for (const [index, step] of steps.entries()) {
+        if (typeof step.run === "string" && runsBunScripts.test(step.run)) {
+          checked += 1;
+          assert.ok(
+            setup !== -1 && setup < index,
+            `${path.relative(repoRoot, file)}: job ${name} runs Bun scripts without ./.github/actions/setup-bun first`
+          );
+          assert.ok(
+            bunAlwaysInstalls || (nodeInstall !== -1 && nodeInstall < index),
+            `${path.relative(repoRoot, file)}: job ${name} skips setup-bun install without a preceding ./.github/actions/setup-node`
+          );
+        }
+      }
+    }
+  }
+  assert.ok(checked > 0);
+});
+
 const OLD_HEAD = "a".repeat(40);
 const NEW_HEAD = "b".repeat(40);
 const comparisonFor = (sha) =>

@@ -11,7 +11,9 @@
     "lint": "ultracite check",
     "test": "turbo run test",
     "test:workflows": "node --test bindings/ts/tests/workflows/*.test.mjs",
+    "test:scripts": "bun test ./scripts ./bench",
     "typecheck": "turbo run typecheck",
+    "typecheck:scripts": "tsc -p scripts/tsconfig.json",
     "rn:android": "pnpm --filter @minip2p/react-native ubrn:android",
     "rn:generate": "pnpm --filter @minip2p/react-native ubrn:generate",
     "rn:ios": "pnpm --filter @minip2p/react-native ubrn:ios",
@@ -20,6 +22,8 @@
     "build:bindings": "turbo run build --filter=\"@minip2p/*\""
   },
   "devDependencies": {
+    "@types/bun": "1.4.4",
+    "effect": "4.2.0",
     "js-yaml": "5.5.0",
     "oxfmt": "0.74.0",
     "oxlint": "1.89.0",

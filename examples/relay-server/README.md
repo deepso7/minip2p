@@ -111,7 +111,7 @@ Explicit announce addresses are trusted operator input and take precedence over 
 
 ## Relay mesh
 
-Several relays can serve one relay address from different regions, behind geo DNS ([plan](../../docs/plans/relay-mesh.md), [ADR 0027](../../docs/adr/0027-relay-mesh-two-identities-and-single-hop-forwarding.md)). Every node runs with the same `--key`, so the peer ID in the address is valid wherever a client lands, and links to the other nodes over a QUIC backbone under a backbone key of its own. A node that gets a CONNECT for a peer reserved on another node forwards the circuit there. Clients need no changes.
+Several relays can serve one relay address from different regions, behind geo DNS. Every node runs with the same `--key`, so the peer ID in the address is valid wherever a client lands, and links to the other nodes over a QUIC backbone under a backbone key of its own. A node that gets a CONNECT for a peer reserved on another node forwards the circuit there. Clients need no changes.
 
 ```bash
 minip2p-relay --key var/relay.ed25519 \
@@ -123,7 +123,7 @@ minip2p-relay --key var/relay.ed25519 \
 
 - `--mesh-key PATH` turns the mesh on. The backbone key is loaded or created like `--key`, with the same owner-only checks, and must differ from it. The mesh needs a persistent `--key`, since the other nodes load the same one.
 - `--mesh-listen HOST:PORT` replaces the default backbone binds, UDP `19877` on `0.0.0.0` and `[::]` (falling back to the available family). Repeat it for both families.
-- `--mesh-member PEER_ADDR` names one member to dial by its backbone address and backbone peer ID, `/ip4|ip6/<ip>/udp/<port>/quic-v1/p2p/<backbone peer ID>`. Repeat it for every existing node. A node skips its own entry, so every node can take the same list. A node also accepts members it doesn't list: any backbone peer that proves the shared `--key` signed its backbone peer ID is a member ([ADR 0028](../../docs/adr/0028-relay-mesh-identity-signed-membership.md)), so a link forms when either side lists the other.
+- `--mesh-member PEER_ADDR` names one member to dial by its backbone address and backbone peer ID, `/ip4|ip6/<ip>/udp/<port>/quic-v1/p2p/<backbone peer ID>`. Repeat it for every existing node. A node skips its own entry, so every node can take the same list. A node also accepts members it doesn't list: any backbone peer that proves the shared `--key` signed its backbone peer ID is a member, so a link forms when either side lists the other.
 
 At startup the relay prints `[relay] mesh listening=/ip4/…/udp/19877/quic-v1/p2p/<backbone peer ID>`: that line, with a wildcard IP replaced by the node's public one, is the node's member entry. It logs `[relay] mesh member=<backbone peer ID> up` and `down` as members join and leave, `[relay] mesh peer=<backbone peer ID> rejected: <reason>` when a backbone peer's proof fails or doesn't come within 5 s (a node under another `--key`, say), `[relay] mesh member=<backbone peer ID> synced entries=<n>` when that member's directory snapshot completes (`n` is how many of its reservations this node knows about), and circuits forwarded across the backbone get ` via=<backbone peer ID>` (the other node) on their `circuit opened` and `circuit closed` lines. Without `--mesh-key` the relay runs and logs exactly as a standalone relay.
 

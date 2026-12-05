@@ -7,7 +7,9 @@ use common::*;
 use minip2p_swarm::ConnectionCloseReason;
 
 use minip2p_core::{PeerAddr, PeerId};
-use minip2p_nat::autonat::{AUTONAT_PROTOCOL_ID, ResponseStatus};
+use minip2p_nat::autonat::{
+    AUTONAT_PROTOCOL_ID, AutoNatServer, AutoNatServerOutput, ResponseStatus,
+};
 use minip2p_nat::{
     Deadline, MAX_RESERVATION_RETRY_BACKOFF_MS, NatConfig, NatEvent, NatSwarm, Now,
     ReachabilityState, ReservationPolicy,
@@ -185,6 +187,20 @@ impl Hk {
 
     /// [`Self::probe`], answered `span` ms after the tick.
     fn probe_taking(&mut self, answer: Answer<'_>, t: u64, span: u64) -> (PeerId, Vec<NatEvent>) {
+        let (server, stream, request) = self.start_probe(t, span.min(1));
+        let response = match answer {
+            Answer::Public(addrs) => autonat_response(&request, Some(addrs)),
+            Answer::DialError => autonat_response(&request, None),
+            Answer::DialRefused => autonat_error_response(&request, ResponseStatus::DialRefused),
+        };
+        self.stream_data(&server, stream, response, at(t + span));
+        (server, drain_events(&mut self.agent))
+    }
+
+    /// Ticks at `t` to start the next probe, connecting its server first if
+    /// the probe dials it, and readies its stream `ready_after` ms later.
+    /// Returns the server, the stream, and the request the agent wrote.
+    fn start_probe(&mut self, t: u64, ready_after: u64) -> (PeerId, StreamId, Vec<u8>) {
         self.agent.handle_tick(at(t));
         let mut actions = drain_actions(&mut self.agent);
         let dialed = self
@@ -207,15 +223,9 @@ impl Hk {
                 _ => None,
             })
             .expect("the tick starts a probe");
-        self.stream_ready(&server, stream, AUTONAT_PROTOCOL_ID, at(t + span.min(1)));
+        self.stream_ready(&server, stream, AUTONAT_PROTOCOL_ID, at(t + ready_after));
         let request = sent_data_on(&drain_actions(&mut self.agent), stream);
-        let response = match answer {
-            Answer::Public(addrs) => autonat_response(&request, Some(addrs)),
-            Answer::DialError => autonat_response(&request, None),
-            Answer::DialRefused => autonat_error_response(&request, ResponseStatus::DialRefused),
-        };
-        self.stream_data(&server, stream, response, at(t + span));
-        (server, drain_events(&mut self.agent))
+        (server, stream, request)
     }
 
     /// Completes a reservation exchange whose `OpenStream` is already
@@ -290,6 +300,60 @@ fn confidence_window_flips_once_and_never_flaps_on_one_probe() {
         }] if confirmed_addrs.is_empty()
     ));
     assert_eq!(hk.agent.reachability(), ReachabilityState::Private);
+}
+
+/// The addresses an AutoNAT server that sees us at `observed` would accept
+/// from `request`: only those on `observed`'s IP.
+fn requested_at(request: &[u8], observed: &str) -> Vec<minip2p_core::Multiaddr> {
+    let mut server = AutoNatServer::new(peer(b"local-peer"), &maddr(observed));
+    server
+        .on_data(request)
+        .expect("well-formed AutoNAT request");
+    match server.poll_output() {
+        Some(AutoNatServerOutput::Request(request)) => request.addrs,
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn probe_asks_about_trusted_observations_but_never_untrusted_ones() {
+    let attacker_chosen = "/ip4/198.51.100.200/udp/53/quic-v1";
+    let mut hk = build(ReservationPolicy::Never, 0, 2);
+    let untrusted = peer(b"untrusted-peer");
+    let trusted = hk.server2;
+    for (reporter, conn, observed) in [
+        (untrusted, 7, attacker_chosen),
+        (trusted, 8, OUR_OBSERVED_ADDR),
+    ] {
+        hk.agent.handle_event(
+            &SwarmEvent::ConnectionEstablished {
+                peer_id: reporter,
+                conn_id: ConnectionId::new(conn),
+                outbound: true,
+            },
+            false,
+            at(0),
+        );
+        identify_observed_on(
+            &mut hk.agent,
+            &reporter,
+            ConnectionId::new(conn),
+            &maddr(observed),
+            at(0),
+        );
+    }
+
+    let (_, _, request) = hk.start_probe(1, 1);
+    assert_eq!(
+        requested_at(&request, OUR_OBSERVED_ADDR),
+        [maddr("/ip4/203.0.113.77/udp/4500/quic-v1")],
+        "a configured AutoNAT server's observation is probed"
+    );
+    assert_eq!(
+        requested_at(&request, attacker_chosen),
+        [],
+        "an untrusted peer's observation must not be probed"
+    );
 }
 
 #[test]

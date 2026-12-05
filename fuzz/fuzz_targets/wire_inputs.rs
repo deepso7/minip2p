@@ -47,6 +47,7 @@ use minip2p_webtransport::{
 
 fuzz_target!(|data: &[u8]| {
     fuzz_multiaddr(data);
+    fuzz_public_key(data);
 
     fuzz_multistream(data);
     fuzz_identify(data);
@@ -379,6 +380,18 @@ fn expected_transport_kind(addr: &Multiaddr) -> Option<TransportKind> {
             Some(TransportKind::Quic)
         }
         _ => None,
+    }
+}
+
+/// Decodes a libp2p `PublicKey` protobuf, as carried by Noise handshake
+/// payloads, Identify, discovery beacons, and signed pubsub messages, and
+/// checks that its own encoding decodes back to the same key.
+fn fuzz_public_key(data: &[u8]) {
+    if let Ok(key) = PublicKey::decode_protobuf(data) {
+        let decoded =
+            PublicKey::decode_protobuf(&key.encode_protobuf()).expect("re-decode own encoding");
+        assert_eq!(decoded, key);
+        let _ = PeerId::from_public_key(&key);
     }
 }
 
