@@ -51,7 +51,7 @@ keywords = ["libp2p", "peer-to-peer", "p2p", "networking", "sans-io"]
 bytes = { version = "1.12.1", default-features = false }
 criterion = "0.8.2"
 getrandom = { version = "0.4.3", default-features = false }
-gungraun = "=0.19.4"
+gungraun = "=0.20.1"
 mio = { version = "1.2", features = ["net", "os-poll"] }
 ml-dsa = { version = "0.1.2", default-features = false, features = [
   "alloc",
