@@ -90,6 +90,35 @@ test("Bench workflow keeps self-hosted bench job read-only and comments on ubunt
   assert.deepEqual(bench.jobs.comment.needs, ["start-runner", "bench"]);
 });
 
+test("setup actions skip caches of paths outside the workspace on self-hosted runners", async () => {
+  const [bun, node] = await Promise.all(
+    ["setup-bun", "setup-node"].map(async (name) =>
+      parse(
+        await readFile(
+          path.join(repoRoot, `.github/actions/${name}/action.yml`),
+          "utf-8"
+        )
+      )
+    )
+  );
+  const setupBun = bun.runs.steps.find(({ uses }) =>
+    uses?.startsWith("oven-sh/setup-bun@")
+  );
+  assert.equal(setupBun?.with?.["no-cache"], true);
+
+  const cacheSteps = node.runs.steps.filter(({ uses }) =>
+    /^actions\/cache\/(?:restore|save)@/u.test(uses ?? "")
+  );
+  assert.equal(cacheSteps.length, 2);
+  for (const step of cacheSteps) {
+    assert.match(
+      step.if ?? "",
+      /runner\.environment != 'self-hosted'/u,
+      step.uses
+    );
+  }
+});
+
 test("publish package-typescript matches ci ts-bindings rust-cache env and step order", async () => {
   const [ci, publish] = await Promise.all([
     readFile(path.join(repoRoot, ".github/workflows/ci.yml"), "utf-8").then(
