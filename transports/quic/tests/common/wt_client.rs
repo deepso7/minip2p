@@ -62,6 +62,11 @@ pub struct Options {
     pub roots: Option<Arc<rustls::RootCertStore>>,
     /// The TLS server name, in place of the dialed IP.
     pub server_name: Option<String>,
+    /// The TLS key-exchange groups to offer, in place of `ring`'s defaults.
+    pub kx_groups: Option<Vec<&'static dyn rustls::crypto::SupportedKxGroup>>,
+    /// The scheme of each server TLS 1.3 CertificateVerify the client
+    /// checked, for tests to inspect.
+    pub handshake_signatures: Arc<Mutex<Vec<SignatureScheme>>>,
 }
 
 /// What the client saw the server do on the wire, in order. Shared, so a
@@ -102,6 +107,7 @@ pub enum WireEvent {
 #[derive(Debug)]
 struct CerthashVerifier {
     certhashes: Vec<Multihash>,
+    handshake_signatures: Arc<Mutex<Vec<SignatureScheme>>>,
 }
 
 fn provider() -> rustls::crypto::CryptoProvider {
@@ -142,12 +148,17 @@ impl ServerCertVerifier for CerthashVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
+        let valid = rustls::crypto::verify_tls13_signature(
             message,
             cert,
             dss,
             &provider().signature_verification_algorithms,
-        )
+        )?;
+        self.handshake_signatures
+            .lock()
+            .map_err(|error| rustls::Error::General(error.to_string()))?
+            .push(dss.scheme);
+        Ok(valid)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -713,7 +724,11 @@ impl WebTransportIo for QuinnIo {
         let server: SocketAddr = authority
             .parse()
             .map_err(|error| IoError(format!("{authority}: {error}")))?;
-        let builder = rustls::ClientConfig::builder_with_provider(Arc::new(provider()))
+        let mut provider = provider();
+        if let Some(groups) = &self.options.kx_groups {
+            provider.kx_groups = groups.clone();
+        }
+        let builder = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(|error| IoError(error.to_string()))?;
         let builder = match &self.options.roots {
@@ -722,6 +737,7 @@ impl WebTransportIo for QuinnIo {
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(CerthashVerifier {
                     certhashes: certhashes.to_vec(),
+                    handshake_signatures: Arc::clone(&self.options.handshake_signatures),
                 })),
         };
         let mut tls = builder.with_no_client_auth();

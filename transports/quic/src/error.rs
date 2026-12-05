@@ -7,13 +7,20 @@ use minip2p_core::platform::IoErrorKind;
 
 /// A failure building a [`QuicTransport`](crate::QuicTransport).
 ///
-/// Configuration mistakes ([`InvalidLimit`](Self::InvalidLimit),
+/// Configuration mistakes ([`PqPolicy`](Self::PqPolicy),
+/// [`InvalidLimit`](Self::InvalidLimit),
 /// [`InvalidAddress`](Self::InvalidAddress),
 /// [`AddressFamilies`](Self::AddressFamilies)) are caught before any socket
 /// is bound; [`Socket`](Self::Socket) is the platform refusing one.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum QuicBindError {
+    /// [`QuicNodeConfig::pq_kex`](crate::QuicNodeConfig::pq_kex) cannot be
+    /// enforced by this build, such as
+    /// [`PqKexPolicy::Require`](minip2p_core::PqKexPolicy::Require) without
+    /// the crate's `pq` feature.
+    #[error("QUIC post-quantum policy: {0}")]
+    PqPolicy(minip2p_core::PqPolicyError),
     /// A [`QuicLimits`](crate::QuicLimits) field is out of range.
     #[error("QuicLimits::{field} {requirement}")]
     InvalidLimit {

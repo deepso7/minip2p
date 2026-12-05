@@ -12,6 +12,10 @@ workspace = true
 name = "minip2p-relay"
 path = "src/main.rs"
 
+[features]
+default = ["pq"]
+pq = ["minip2p/pq", "minip2p-example-common/pq"]
+
 [dependencies]
 clap = { version = "4.6.7", default-features = false, features = [
   "std",
@@ -20,12 +24,16 @@ clap = { version = "4.6.7", default-features = false, features = [
   "error-context",
   "suggestions",
 ] }
-minip2p = { package = "minip2p-rs", path = "../../crates/minip2p", features = [
+minip2p = { package = "minip2p-rs", path = "../../crates/minip2p", default-features = false, features = [
+  "std",
+  "quic",
   "relay-server",
   "tcp",
 ] }
-minip2p-example-common = { path = "../common" }
-minip2p-tls = { path = "../../crates/tls" }
+minip2p-example-common = { path = "../common", default-features = false }
+minip2p-tls = { path = "../../crates/tls", default-features = false, features = [
+  "std",
+] }
 rustls-pki-types = "1.15.1"
 serde = { workspace = true, features = ["derive", "std"] }
 toml = { version = "0.9.12", default-features = false, features = [

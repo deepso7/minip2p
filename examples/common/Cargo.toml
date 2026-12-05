@@ -8,8 +8,14 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+default = ["pq"]
+pq = ["minip2p/pq"]
+
 [dependencies]
-minip2p = { package = "minip2p-rs", path = "../../crates/minip2p", features = [
+minip2p = { package = "minip2p-rs", path = "../../crates/minip2p", default-features = false, features = [
+  "std",
+  "quic",
   "relay",
 ] }
 

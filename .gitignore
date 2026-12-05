@@ -27,3 +27,6 @@ node_modules/
 
 # The browser example's Vite build.
 /examples/web/dist/
+
+# The out-of-workspace PQ interop harness builds into its own target dir.
+/interop/pq-aws-lc/target
