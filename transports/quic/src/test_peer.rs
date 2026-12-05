@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
 use minip2p_core::platform::Now;
-use minip2p_core::{PeerAddr, PqKexPolicy};
+use minip2p_core::{PeerAddr, PqAuthPolicy, PqKexPolicy};
 use minip2p_identity::Keypair;
 use minip2p_transport::{ConnectionId, Transport, TransportEvent};
 use quinn_proto::crypto::rustls::{QuicClientConfig, QuicServerConfig};
@@ -101,6 +101,7 @@ impl RawPeer {
             keypair,
             Arc::new(HostTime::default()),
             PqKexPolicy::default(),
+            PqAuthPolicy::default(),
         )
         .expect("identity");
         let crypto = QuicServerConfig::try_from(tls.server_config().expect("server tls"))
@@ -284,6 +285,7 @@ pub(crate) fn client_config(tune: impl FnOnce(&mut TransportConfig)) -> ClientCo
         &Keypair::generate_ed25519(),
         Arc::new(HostTime::default()),
         PqKexPolicy::default(),
+        PqAuthPolicy::default(),
     )
     .expect("identity");
     let crypto = QuicClientConfig::try_from(tls.client_config(None).expect("client tls"))

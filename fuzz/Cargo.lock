@@ -474,6 +474,7 @@ dependencies = [
  "minip2p-tls",
  "minip2p-transport",
  "minip2p-webtransport",
+ "rand_core",
 ]
 
 [[package]]
@@ -605,6 +606,7 @@ dependencies = [
  "ecdsa",
  "hkdf",
  "minip2p-identity",
+ "ml-dsa",
  "p256",
  "rand_core",
  "sha2",
@@ -612,6 +614,7 @@ dependencies = [
  "spki",
  "thiserror",
  "x509-cert",
+ "zeroize",
 ]
 
 [[package]]

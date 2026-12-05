@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
 use minip2p_core::platform::{Deadline, Now};
-use minip2p_core::{Multiaddr, PeerAddr, PeerId, PqAuthPolicy, Protocol, validate_pq_policy};
+use minip2p_core::{Multiaddr, PeerAddr, PeerId, Protocol, validate_pq_policy};
+use minip2p_identity::Keypair;
 use minip2p_transport::mio::{self, Interest, Registry, Waker, event::Event};
 use minip2p_transport::{
     Bytes, ConnectionEndpoint, ConnectionId, ConnectionNamespace, PollSource, StreamId, TokenSpace,
@@ -45,6 +46,8 @@ mod diagnostics;
 mod error;
 #[cfg(feature = "pq")]
 mod pq_kx;
+#[cfg(feature = "pq")]
+mod pq_sig;
 #[cfg(test)]
 mod recv_batch_tests;
 mod rotation;
@@ -72,9 +75,10 @@ pub use diagnostics::{
     ConnectionDiagnostics, DatagramCounters, SocketBuffers, datagram_counters, socket_buffers,
 };
 pub use error::{QuicBindError, QuicTlsStage, WebTransportCertificateError};
-/// The post-quantum key-exchange policy of [`QuicNodeConfig::pq_kex`] and
-/// why [`QuicTransport::bind`] may refuse it.
-pub use minip2p_core::{PqKexPolicy, PqPolicyError};
+/// The post-quantum policies of [`QuicNodeConfig::pq_kex`] and
+/// [`QuicNodeConfig::pq_auth`], and why [`QuicTransport::bind`] may refuse
+/// them.
+pub use minip2p_core::{PqAuthPolicy, PqKexPolicy, PqPolicyError};
 /// The DER types [`WebTransportCertificates::Provided`] takes, including PEM
 /// parsing (`pem::PemObject`).
 pub use rustls::pki_types;
@@ -328,16 +332,9 @@ fn transport_config(limits: &QuicLimits) -> Result<TransportConfig, QuicBindErro
     let send_window =
         u64::try_from(limits.send_window).map_err(|_overflow| too_large("send_window"))?;
 
-    let congestion: Arc<dyn congestion::ControllerFactory + Send + Sync> =
-        match limits.congestion_controller {
-            CongestionController::Cubic => Arc::new(congestion::CubicConfig::default()),
-            CongestionController::NewReno => Arc::new(congestion::NewRenoConfig::default()),
-            CongestionController::Bbr => Arc::new(congestion::BbrConfig::default()),
-        };
-
     let mut config = TransportConfig::default();
     config
-        .congestion_controller_factory(congestion)
+        .congestion_controller_factory(congestion_factory(limits.congestion_controller, None))
         .packet_threshold(limits.packet_threshold)
         .time_threshold(limits.time_threshold)
         .stream_receive_window(stream_window)
@@ -346,12 +343,93 @@ fn transport_config(limits: &QuicLimits) -> Result<TransportConfig, QuicBindErro
         .max_concurrent_bidi_streams(max_streams)
         .max_concurrent_uni_streams(VarInt::from_u32(0))
         .datagram_receive_buffer_size(None)
+        .crypto_buffer_size(CRYPTO_BUFFER_SIZE)
         .max_idle_timeout(Some(IdleTimeout::from(idle_timeout)))
         .keep_alive_interval(Some(Duration::from_millis(keepalive_interval_ms(
             limits.idle_timeout_ms,
         ))));
     Ok(config)
 }
+
+/// `controller`'s factory, starting at `initial_window` bytes when given and
+/// at quinn's default (12,000 bytes, RFC 9002's ten 1,200-byte datagrams)
+/// otherwise.
+fn congestion_factory(
+    controller: CongestionController,
+    initial_window: Option<u64>,
+) -> Arc<dyn congestion::ControllerFactory + Send + Sync> {
+    match controller {
+        CongestionController::Cubic => {
+            let mut config = congestion::CubicConfig::default();
+            if let Some(window) = initial_window {
+                config.initial_window(window);
+            }
+            Arc::new(config)
+        }
+        CongestionController::NewReno => {
+            let mut config = congestion::NewRenoConfig::default();
+            if let Some(window) = initial_window {
+                config.initial_window(window);
+            }
+            Arc::new(config)
+        }
+        CongestionController::Bbr => {
+            let mut config = congestion::BbrConfig::default();
+            if let Some(window) = initial_window {
+                config.initial_window(window);
+            }
+            Arc::new(config)
+        }
+    }
+}
+
+/// Initial congestion window of a node whose libp2p handshake flight carries
+/// an ML-DSA-65 certificate: thirty 1,200-byte datagrams.
+///
+/// quinn-proto 0.11 congestion-controls an Initial-space retransmission while
+/// its loss probes go only to the Handshake space. When the first datagram of
+/// such a node's ~15 KB server flight (the head of a two-packet hybrid
+/// ServerHello) is lost, the dialer drops the Handshake packets it cannot yet
+/// decrypt; they hold the reduced window, the ServerHello retransmission can
+/// never be sent, and the handshake stalls until the idle timeout. Starting
+/// at 36,000 bytes leaves room for it after a Cubic (×0.7) or NewReno (×0.5)
+/// reduction. Exceeds RFC 9002's suggested ten datagrams, so only hybrid
+/// nodes in `pq` builds use it; Ed25519 nodes keep quinn's default.
+const ML_DSA_INITIAL_WINDOW: u64 = 30 * 1_200;
+
+/// The initial congestion window override for `keypair`'s node, if any.
+fn initial_window(keypair: &Keypair) -> Option<u64> {
+    (cfg!(feature = "pq") && keypair.is_pq()).then_some(ML_DSA_INITIAL_WINDOW)
+}
+
+/// `config` with the congestion controller `limits` picks, started at the
+/// initial window `keypair`'s handshake flights need.
+fn with_initial_window(
+    mut config: TransportConfig,
+    limits: &QuicLimits,
+    keypair: &Keypair,
+) -> TransportConfig {
+    if let Some(window) = initial_window(keypair) {
+        config.congestion_controller_factory(congestion_factory(
+            limits.congestion_controller,
+            Some(window),
+        ));
+    }
+    config
+}
+
+/// Out-of-order CRYPTO bytes a connection buffers per encryption level.
+///
+/// With `pq`, a hybrid node's handshake flight carries an ML-DSA-65
+/// certificate and CertificateVerify plus a composite host signature, about
+/// 14.5 KB in all, so a lost or reordered head packet can leave nearly the
+/// whole flight buffered; 64 KiB keeps that clear of quinn's default 16 KiB
+/// and `CRYPTO_BUFFER_EXCEEDED`. Without `pq`, quinn's default.
+const CRYPTO_BUFFER_SIZE: usize = if cfg!(feature = "pq") {
+    64 * 1024
+} else {
+    16 * 1024
+};
 
 /// Random bytes in each connection id the endpoint issues.
 const CID_NONCE_LEN: usize = 6;
@@ -591,17 +669,32 @@ impl QuicTransport {
     /// [`QuicNodeConfig::with_webtransport_certificates`] chose; a provided
     /// one is checked here (see [`QuicBindError::WebTransportCertificate`]).
     ///
-    /// [`QuicNodeConfig::pq_kex`] is checked first, before any address is
-    /// parsed or socket bound: [`PqKexPolicy::Require`] without the crate's
-    /// `pq` feature is [`QuicBindError::PqPolicy`].
+    /// [`QuicNodeConfig::pq_kex`] and [`QuicNodeConfig::pq_auth`] are
+    /// checked first, before any address is parsed or socket bound, with
+    /// [`minip2p_core::validate_pq_policy`] against this crate's own `pq`
+    /// feature (whatever other crates enable on `minip2p-identity`): a
+    /// `Require` policy without `pq`, [`PqAuthPolicy::Require`] without
+    /// [`PqKexPolicy::Require`], or [`PqAuthPolicy::Require`] with a
+    /// classical keypair is [`QuicBindError::PqPolicy`]. Then
+    /// [`PqAuthPolicy::Require`] with any `/webtransport` address is
+    /// [`QuicBindError::InvalidAddress`]: browsers present no post-quantum
+    /// identity.
     pub fn bind(node_config: QuicNodeConfig, addrs: &[Multiaddr]) -> Result<Self, QuicBindError> {
         validate_pq_policy(
             node_config.pq_kex,
-            PqAuthPolicy::Prefer,
-            false,
+            node_config.pq_auth,
+            node_config.keypair().is_pq(),
             cfg!(feature = "pq"),
         )
         .map_err(QuicBindError::PqPolicy)?;
+        if node_config.pq_auth == PqAuthPolicy::Require
+            && let Some(addr) = addrs.iter().find(|addr| addr.is_webtransport())
+        {
+            return Err(QuicBindError::InvalidAddress {
+                addr: addr.clone(),
+                reason: "PqAuthPolicy::Require cannot serve WebTransport: browsers present no post-quantum identity".into(),
+            });
+        }
         let mut binds: Vec<(SocketAddr, bool, bool)> = Vec::new();
         for addr in addrs {
             let invalid = |reason: String| QuicBindError::InvalidAddress {
@@ -634,7 +727,11 @@ impl QuicTransport {
                 return Err(QuicBindError::AddressFamilies { count: binds.len() });
             }
         }
-        let transport_config = transport_config(node_config.limits())?;
+        let transport_config = with_initial_window(
+            transport_config(node_config.limits())?,
+            node_config.limits(),
+            node_config.keypair(),
+        );
         let sockets = binds
             .into_iter()
             .map(|(addr, quic_v1, webtransport)| {
@@ -700,6 +797,7 @@ impl QuicTransport {
             node_config.keypair(),
             Arc::clone(&host_time),
             node_config.pq_kex,
+            node_config.pq_auth,
         )?;
         let server_tls = tls
             .server_config()
@@ -723,7 +821,11 @@ impl QuicTransport {
                 }
             };
             let certificate = certificates.certificate();
-            let transport = Arc::new(webtransport_transport_config(node_config.limits())?);
+            let transport = Arc::new(with_initial_window(
+                webtransport_transport_config(node_config.limits())?,
+                node_config.limits(),
+                keypair,
+            ));
             let config = |libp2p: bool| -> Result<Arc<ServerConfig>, QuicBindError> {
                 let server_tls = tls
                     .webtransport_server_config(Arc::clone(&certificate), libp2p)

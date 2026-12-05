@@ -3,29 +3,53 @@
 //! Parses a DER-encoded X.509 certificate, checks its validity period and
 //! extensions, extracts the libp2p Public Key Extension, verifies the
 //! host-key signature over the certificate's SubjectPublicKeyInfo, and
-//! derives the remote peer's `PeerId`.
+//! derives the remote peer's `PeerId`. Certificates are self-signed with
+//! ECDSA P-256 or, with the `pq` feature, ML-DSA-65 (RFC 9881).
 
 use alloc::format;
 use alloc::vec::Vec;
 use core::time::Duration;
 
+use const_oid::ObjectIdentifier;
 use der::{Decode, Encode, Reader, SliceReader};
 use minip2p_identity::{KeyType, PeerId, PublicKey, VerifyError};
+use spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
 use x509_cert::Certificate;
 use x509_cert::ext::Extension;
 use x509_cert::time::Validity;
 
 use crate::{LIBP2P_EXTENSION_OID, SIGNATURE_PREFIX, TlsError};
 
+/// What [`verify_libp2p_certificate`] proved about a peer's certificate.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct VerifiedCertificate {
+    /// The peer the certificate's host key identifies.
+    pub peer_id: PeerId,
+    /// Whether the certificate's own key, the one TLS CertificateVerify
+    /// proves possession of, is ML-DSA-65 rather than ECDSA P-256.
+    pub cert_is_pq: bool,
+    /// Whether the host key in the libp2p extension is post-quantum (an
+    /// RFC 10073 `id-MLDSA65-Ed25519-SHA512` composite).
+    pub identity_is_pq: bool,
+}
+
 /// Verifies a DER-encoded X.509 certificate per the libp2p TLS spec and
-/// returns the remote peer's `PeerId`.
+/// returns the remote peer's `PeerId` and whether its keys are post-quantum.
 ///
 /// `now` is the current wall-clock time as a duration since the Unix epoch.
 /// The crate reads no clock itself, so the transport adapter samples the time.
 ///
 /// Performs the following checks:
 /// 1. Parses the X.509 certificate from DER bytes.
-/// 2. Verifies the certificate's self-signature (ECDSA P-256 over TBSCertificate).
+/// 2. Requires the outer `signatureAlgorithm` to equal the TBSCertificate's
+///    `signature` field, and verifies the self-signature over the
+///    TBSCertificate: ECDSA P-256 with SHA-256 (`1.2.840.10045.4.3.2`), or,
+///    with the `pq` feature, pure ML-DSA-65 (RFC 9881 `id-ml-dsa-65`,
+///    `2.16.840.1.101.3.4.3.18`, empty FIPS 204 context). An ML-DSA-65
+///    certificate must have absent algorithm parameters, an `id-ml-dsa-65`
+///    key, and octet-aligned `BIT STRING`s holding exactly a 1,952-byte key
+///    and a 3,309-byte signature. Without `pq` it fails with
+///    [`TlsError::UnsupportedSignatureAlgorithm`].
 /// 3. Checks that `now` lies within the certificate's validity period
 ///    (NotBefore and NotAfter, inclusive).
 /// 4. Locates exactly one libp2p Public Key Extension (OID
@@ -33,21 +57,24 @@ use crate::{LIBP2P_EXTENSION_OID, SIGNATURE_PREFIX, TlsError};
 ///    Unknown non-critical extensions are ignored.
 /// 5. Decodes the `SignedKey` ASN.1 structure from the extension value.
 /// 6. Verifies the host-key signature over `"libp2p-tls-handshake:" || SPKI_DER`.
-/// 7. Derives and returns the `PeerId` from the verified host public key.
+/// 7. Derives the `PeerId` from the verified host public key.
 ///
 /// Ed25519 and ECDSA P-256 host keys are supported, as are RFC 10073
-/// `id-MLDSA65-Ed25519-SHA512` composite host keys with the `pq` feature (the
-/// certificate key itself stays ECDSA P-256). secp256k1 and RSA (which
-/// the spec makes optional) are deliberately deferred and fail with
-/// [`TlsError::UnsupportedKeyType`], as does ECDSA on any other curve.
+/// `id-MLDSA65-Ed25519-SHA512` composite host keys with the `pq` feature.
+/// secp256k1 and RSA (which the spec makes optional) are deliberately
+/// deferred and fail with [`TlsError::UnsupportedKeyType`], as does ECDSA on
+/// any other curve.
 ///
 /// This verifies one certificate. The spec also requires rejecting a peer
 /// that presents a chain of more than one certificate; the transport, which
 /// sees the whole chain, enforces that.
-pub fn verify_libp2p_certificate(cert_der: &[u8], now: Duration) -> Result<PeerId, TlsError> {
+pub fn verify_libp2p_certificate(
+    cert_der: &[u8],
+    now: Duration,
+) -> Result<VerifiedCertificate, TlsError> {
     let cert = Certificate::from_der(cert_der).map_err(|e| TlsError::Der(format!("{e}")))?;
 
-    verify_self_signature(cert_der, &cert)?;
+    let cert_is_pq = verify_self_signature(cert_der, &cert)?;
 
     check_validity(&cert, now)?;
 
@@ -72,7 +99,32 @@ pub fn verify_libp2p_certificate(cert_der: &[u8], now: Duration) -> Result<PeerI
 
     verify_host_signature(&libp2p_public_key, &message, &signature_bytes)?;
 
-    Ok(PeerId::from_public_key(&libp2p_public_key))
+    Ok(VerifiedCertificate {
+        peer_id: PeerId::from_public_key(&libp2p_public_key),
+        cert_is_pq,
+        identity_is_pq: libp2p_public_key.is_pq(),
+    })
+}
+
+/// Verifies a pure ML-DSA-65 `signature` (empty FIPS 204 context) over
+/// `message` with the key in `spki_der`, a DER-encoded RFC 9881
+/// SubjectPublicKeyInfo.
+///
+/// This is the check a TLS 1.3 CertificateVerify with signature scheme
+/// `mldsa65` (`0x0905`) needs: the same strict SPKI rules as
+/// [`verify_libp2p_certificate`] (absent parameters, octet-aligned 1,952-byte
+/// key) and an exactly 3,309-byte signature.
+#[cfg(feature = "pq")]
+pub fn verify_mldsa65_signature(
+    spki_der: &[u8],
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(), TlsError> {
+    let spki = spki::SubjectPublicKeyInfoOwned::from_der(spki_der)
+        .map_err(|e| TlsError::InvalidPublicKey(format!("ML-DSA-65 key: {e}")))?;
+    let public_key = ml_dsa_65_public_key(&spki)?;
+    mldsa::verify(public_key, message, signature)
+        .map_err(|()| TlsError::SignatureVerification("ML-DSA-65 signature".into()))
 }
 
 /// Returns the DER-encoded SubjectPublicKeyInfo of a DER-encoded X.509
@@ -155,28 +207,66 @@ fn find_libp2p_extension(extensions: &[Extension]) -> Result<&Extension, TlsErro
     libp2p_ext.ok_or(TlsError::MissingExtension)
 }
 
-/// Verifies the certificate's ECDSA P-256 self-signature over the TBSCertificate.
-///
-/// Extracts the raw TBS bytes from the original DER encoding (rather than
-/// re-encoding) to guarantee byte-exact matching for signature verification.
-fn verify_self_signature(cert_der: &[u8], cert: &Certificate) -> Result<(), TlsError> {
-    use ecdsa::signature::Verifier;
-    use p256::ecdsa::{DerSignature, VerifyingKey};
+/// `ecdsa-with-SHA256`, the self-signature algorithm of ECDSA P-256 libp2p
+/// certificates.
+const ECDSA_WITH_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.2");
 
-    let sig_alg_oid = cert.signature_algorithm().oid;
-    let ecdsa_sha256_oid = const_oid::ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.2");
-    if sig_alg_oid != ecdsa_sha256_oid {
-        return Err(TlsError::UnsupportedSignatureAlgorithm(format!(
-            "{sig_alg_oid}"
-        )));
+/// RFC 9881 `id-ml-dsa-65`, both the key and the signature algorithm of
+/// ML-DSA-65 certificates.
+pub(crate) const ID_ML_DSA_65: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.18");
+
+/// Bytes of an ML-DSA-65 public key.
+pub(crate) const ML_DSA_65_PUBLIC_KEY_LENGTH: usize = 1_952;
+
+/// Bytes of an ML-DSA-65 signature.
+pub(crate) const ML_DSA_65_SIGNATURE_LENGTH: usize = 3_309;
+
+/// RFC 9881's `id-ml-dsa-65` AlgorithmIdentifier: the OID with parameters
+/// absent.
+pub(crate) fn ml_dsa_65_algorithm() -> AlgorithmIdentifierOwned {
+    AlgorithmIdentifierOwned {
+        oid: ID_ML_DSA_65,
+        parameters: None,
     }
+}
 
-    let tbs_sig_oid = cert.tbs_certificate().signature().oid;
-    if tbs_sig_oid != sig_alg_oid {
+/// Verifies the certificate's self-signature over the TBSCertificate and
+/// returns whether its key is ML-DSA-65.
+///
+/// The outer `signatureAlgorithm` must equal the TBSCertificate's
+/// `signature` field. Extracts the raw TBS bytes from the original DER
+/// encoding (rather than re-encoding) to guarantee byte-exact matching for
+/// signature verification.
+fn verify_self_signature(cert_der: &[u8], cert: &Certificate) -> Result<bool, TlsError> {
+    let algorithm = cert.signature_algorithm();
+    let is_pq = if algorithm.oid == ECDSA_WITH_SHA256 {
+        false
+    } else if algorithm.oid == ID_ML_DSA_65 {
+        true
+    } else {
+        return Err(TlsError::UnsupportedSignatureAlgorithm(format!(
+            "{}",
+            algorithm.oid
+        )));
+    };
+    if cert.tbs_certificate().signature() != algorithm {
         return Err(TlsError::InvalidSelfSignature);
     }
 
     let tbs_der = extract_tbs_der(cert_der)?;
+    if is_pq {
+        verify_mldsa65_self_signature(tbs_der, cert)?;
+    } else {
+        verify_ecdsa_self_signature(tbs_der, cert)?;
+    }
+    Ok(is_pq)
+}
+
+/// Verifies an ECDSA P-256 with SHA-256 self-signature over `tbs_der`.
+fn verify_ecdsa_self_signature(tbs_der: &[u8], cert: &Certificate) -> Result<(), TlsError> {
+    use ecdsa::signature::Verifier;
+    use p256::ecdsa::{DerSignature, VerifyingKey};
 
     let tbs = cert.tbs_certificate();
     let spki = tbs.subject_public_key_info();
@@ -203,6 +293,75 @@ fn verify_self_signature(cert_der: &[u8], cert: &Certificate) -> Result<(), TlsE
     verifying_key
         .verify(tbs_der, &signature)
         .map_err(|_| TlsError::InvalidSelfSignature)
+}
+
+/// Verifies a pure ML-DSA-65 self-signature over `tbs_der` (RFC 9881:
+/// absent parameters, empty FIPS 204 context).
+fn verify_mldsa65_self_signature(tbs_der: &[u8], cert: &Certificate) -> Result<(), TlsError> {
+    if cert.signature_algorithm().parameters.is_some() {
+        return Err(TlsError::UnsupportedSignatureAlgorithm(
+            "id-ml-dsa-65 with parameters".into(),
+        ));
+    }
+    let public_key = ml_dsa_65_public_key(cert.tbs_certificate().subject_public_key_info())?;
+    let signature = cert
+        .signature()
+        .as_bytes()
+        .filter(|signature| signature.len() == ML_DSA_65_SIGNATURE_LENGTH)
+        .ok_or(TlsError::InvalidSelfSignature)?;
+    verify_mldsa65(public_key, tbs_der, signature)
+}
+
+#[cfg(feature = "pq")]
+fn verify_mldsa65(public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), TlsError> {
+    mldsa::verify(public_key, message, signature).map_err(|()| TlsError::InvalidSelfSignature)
+}
+
+#[cfg(not(feature = "pq"))]
+fn verify_mldsa65(_public_key: &[u8], _message: &[u8], _signature: &[u8]) -> Result<(), TlsError> {
+    Err(TlsError::UnsupportedSignatureAlgorithm(
+        "id-ml-dsa-65 (needs the `pq` feature)".into(),
+    ))
+}
+
+/// The 1,952-byte key of an RFC 9881 ML-DSA-65 SubjectPublicKeyInfo:
+/// algorithm `id-ml-dsa-65` with parameters absent, and the key as an
+/// octet-aligned `BIT STRING`.
+fn ml_dsa_65_public_key(spki: &SubjectPublicKeyInfoOwned) -> Result<&[u8], TlsError> {
+    if spki.algorithm != ml_dsa_65_algorithm() {
+        return Err(TlsError::InvalidPublicKey(format!(
+            "expected an id-ml-dsa-65 key with absent parameters, got {}",
+            spki.algorithm.oid
+        )));
+    }
+    spki.subject_public_key
+        .as_bytes()
+        .filter(|key| key.len() == ML_DSA_65_PUBLIC_KEY_LENGTH)
+        .ok_or_else(|| {
+            TlsError::InvalidPublicKey(
+                "an ML-DSA-65 key is an octet-aligned 1,952-byte BIT STRING".into(),
+            )
+        })
+}
+
+/// Pure ML-DSA-65 verification with an empty FIPS 204 context.
+#[cfg(feature = "pq")]
+mod mldsa {
+    use ml_dsa::{EncodedVerifyingKey, MlDsa65, Signature, VerifyingKey};
+
+    /// Verifies `signature` over `message` under `public_key`; `Err` for
+    /// malformed input or a bad signature alike.
+    pub(super) fn verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), ()> {
+        let key = EncodedVerifyingKey::<MlDsa65>::try_from(public_key)
+            .map(|encoded| VerifyingKey::<MlDsa65>::decode(&encoded))
+            .map_err(drop)?;
+        let signature = Signature::<MlDsa65>::try_from(signature).map_err(drop)?;
+        if key.verify_with_context(message, b"", &signature) {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
 }
 
 /// Extracts the raw TBSCertificate DER bytes from the certificate's outer
@@ -371,7 +530,9 @@ mod tests {
     #[test]
     fn verifies_ed25519_test_vector() {
         let cert_der = decode_hex(ED25519_CERT_HEX);
-        let peer_id = verify_libp2p_certificate(&cert_der, VECTOR_NOW).expect("must verify");
+        let peer_id = verify_libp2p_certificate(&cert_der, VECTOR_NOW)
+            .expect("must verify")
+            .peer_id;
         assert_eq!(peer_id.to_base58(), ED25519_PEER_ID);
     }
 
@@ -388,7 +549,9 @@ mod tests {
     #[test]
     fn verifies_ecdsa_test_vector() {
         let cert_der = decode_hex(ECDSA_CERT_HEX);
-        let peer_id = verify_libp2p_certificate(&cert_der, VECTOR_NOW).expect("must verify");
+        let peer_id = verify_libp2p_certificate(&cert_der, VECTOR_NOW)
+            .expect("must verify")
+            .peer_id;
         assert_eq!(peer_id.to_base58(), ECDSA_PEER_ID);
     }
 
@@ -431,7 +594,7 @@ mod tests {
         for now in [NOT_BEFORE, NOT_AFTER] {
             let verified = verify_libp2p_certificate(&cert_der, Duration::from_secs(now))
                 .expect("validity bounds are inclusive");
-            assert_eq!(verified, peer_id);
+            assert_eq!(verified.peer_id, peer_id);
         }
     }
 
@@ -484,7 +647,7 @@ mod tests {
         let (cert_der, peer_id) = test_certificate(&[unknown_extension(false)]);
         let verified = verify_libp2p_certificate(&cert_der, Duration::from_secs(NOT_BEFORE))
             .expect("non-critical unknown extensions are ignored");
-        assert_eq!(verified, peer_id);
+        assert_eq!(verified.peer_id, peer_id);
     }
 
     #[test]
@@ -535,8 +698,9 @@ mod tests {
                 .expect("must generate");
         let verified =
             verify_libp2p_certificate(&cert_der, Duration::from_secs(NOT_BEFORE)).expect("valid");
-        assert_eq!(certificate_peer_id(&cert_der), Ok(verified));
-        assert_eq!(verified, keypair.peer_id());
+        assert_eq!(certificate_peer_id(&cert_der), Ok(verified.peer_id));
+        assert_eq!(verified.peer_id, keypair.peer_id());
+        assert!(!verified.cert_is_pq && !verified.identity_is_pq);
         assert!(matches!(
             certificate_peer_id(&[0x30, 0x00]),
             Err(TlsError::Der(_))
@@ -581,7 +745,7 @@ mod tests {
 
         let resigned = resign_certificate(&tbs_der, &key_der);
         assert_eq!(
-            verify_libp2p_certificate(&resigned, now),
+            verify_libp2p_certificate(&resigned, now).map(|verified| verified.peer_id),
             Ok(keypair.peer_id())
         );
 
@@ -608,7 +772,10 @@ mod tests {
     fn rejects_valid_certificate_with_trailing_bytes() {
         let (mut cert_der, peer_id) = test_certificate(&[]);
         let now = Duration::from_secs(NOT_BEFORE);
-        assert_eq!(verify_libp2p_certificate(&cert_der, now), Ok(peer_id));
+        assert_eq!(
+            verify_libp2p_certificate(&cert_der, now).map(|verified| verified.peer_id),
+            Ok(peer_id)
+        );
 
         cert_der.extend_from_slice(&[0x00, 0xde, 0xad]);
         assert!(matches!(
@@ -688,7 +855,11 @@ mod tests {
             let now = Duration::from_secs(NOT_BEFORE);
             assert_eq!(
                 verify_libp2p_certificate(&cert_der, now),
-                Ok(keypair.peer_id())
+                Ok(VerifiedCertificate {
+                    peer_id: keypair.peer_id(),
+                    cert_is_pq: false,
+                    identity_is_pq: true,
+                })
             );
             assert_eq!(certificate_peer_id(&cert_der), Ok(keypair.peer_id()));
             let cert = Certificate::from_der(&cert_der).expect("certificate");
@@ -772,6 +943,326 @@ mod tests {
                 verify_host_signature(&keypair.public_key(), &handshake_message(&cert_der), &noise),
                 Err(TlsError::SignatureVerification(_))
             ));
+        }
+    }
+
+    /// ML-DSA-65 certificates shaped by hand, to check every RFC 9881 rule
+    /// the verifier enforces. Built without `ml-dsa`, so the structural
+    /// rules are checked in builds without `pq` too.
+    mod mldsa_certificates {
+        use der::asn1::BitString;
+        use spki::{DynSignatureAlgorithmIdentifier, EncodePublicKey};
+
+        use super::*;
+        use crate::generate::libp2p_certificate_builder;
+
+        /// A certificate key with whatever algorithm identifier and SPKI a
+        /// test names.
+        struct Shaped {
+            algorithm: AlgorithmIdentifierOwned,
+            spki: ShapedKey,
+        }
+
+        #[derive(Clone)]
+        struct ShapedKey(SubjectPublicKeyInfoOwned);
+
+        impl signature::Keypair for Shaped {
+            type VerifyingKey = ShapedKey;
+
+            fn verifying_key(&self) -> ShapedKey {
+                self.spki.clone()
+            }
+        }
+
+        impl DynSignatureAlgorithmIdentifier for Shaped {
+            fn signature_algorithm_identifier(&self) -> spki::Result<AlgorithmIdentifierOwned> {
+                Ok(self.algorithm.clone())
+            }
+        }
+
+        impl EncodePublicKey for ShapedKey {
+            fn to_public_key_der(&self) -> spki::Result<spki::Document> {
+                Ok(spki::Document::encode_msg(&self.0)?)
+            }
+        }
+
+        /// What a test changes about an otherwise valid certificate.
+        struct Shape {
+            algorithm: AlgorithmIdentifierOwned,
+            key_algorithm: AlgorithmIdentifierOwned,
+            key: BitString,
+            signature: fn(Vec<u8>) -> BitString,
+        }
+
+        fn aligned(bytes: Vec<u8>) -> BitString {
+            BitString::from_bytes(&bytes).unwrap()
+        }
+
+        impl Shape {
+            fn valid(key: &[u8]) -> Self {
+                Self {
+                    algorithm: ml_dsa_65_algorithm(),
+                    key_algorithm: ml_dsa_65_algorithm(),
+                    key: BitString::from_bytes(key).unwrap(),
+                    signature: aligned,
+                }
+            }
+        }
+
+        /// A certificate for `keypair` shaped by `shape`, its TBS signed by
+        /// `sign`.
+        fn shaped(keypair: &Keypair, shape: Shape, sign: impl FnOnce(&[u8]) -> Vec<u8>) -> Vec<u8> {
+            let spki = SubjectPublicKeyInfoOwned {
+                algorithm: shape.key_algorithm,
+                subject_public_key: shape.key,
+            };
+            let key = Shaped {
+                algorithm: shape.algorithm,
+                spki: ShapedKey(spki.clone()),
+            };
+            let spki_der = spki.to_der().unwrap();
+            let mut builder =
+                libp2p_certificate_builder(keypair, test_certificate_validity(), &spki_der, spki)
+                    .unwrap();
+            use x509_cert::builder::Builder;
+            let tbs = builder.finalize(&key).unwrap();
+            let signature = (shape.signature)(sign(&tbs));
+            builder.assemble(signature, &key).unwrap().to_der().unwrap()
+        }
+
+        fn ed25519() -> Keypair {
+            Keypair::from(Ed25519Keypair::from_secret_key_bytes([4u8; 32]))
+        }
+
+        fn now() -> Duration {
+            Duration::from_secs(NOT_BEFORE)
+        }
+
+        #[cfg(not(feature = "pq"))]
+        #[test]
+        fn ml_dsa_65_certificates_need_the_pq_feature() {
+            let cert = shaped(
+                &ed25519(),
+                Shape::valid(&[3; ML_DSA_65_PUBLIC_KEY_LENGTH]),
+                |_| alloc::vec![0; ML_DSA_65_SIGNATURE_LENGTH],
+            );
+            assert!(matches!(
+                verify_libp2p_certificate(&cert, now()),
+                Err(TlsError::UnsupportedSignatureAlgorithm(_))
+            ));
+        }
+
+        #[cfg(feature = "pq")]
+        mod pq {
+            use der::asn1::Any;
+            use ml_dsa::{MlDsa65, SigningKey};
+
+            use super::*;
+            use crate::generate::build_mldsa65_certificate;
+
+            fn null() -> Option<Any> {
+                Some(Any::from(der::asn1::Null))
+            }
+
+            fn signing_key() -> SigningKey<MlDsa65> {
+                SigningKey::<MlDsa65>::from_seed(&ml_dsa::Seed::from([8u8; 32]))
+            }
+
+            fn public_key() -> Vec<u8> {
+                signing_key()
+                    .expanded_key()
+                    .verifying_key()
+                    .encode()
+                    .to_vec()
+            }
+
+            fn sign(tbs: &[u8]) -> Vec<u8> {
+                signing_key()
+                    .expanded_key()
+                    .sign_deterministic(tbs, b"")
+                    .unwrap()
+                    .encode()
+                    .to_vec()
+            }
+
+            fn verify(shape: Shape) -> Result<VerifiedCertificate, TlsError> {
+                verify_libp2p_certificate(&shaped(&ed25519(), shape, sign), now())
+            }
+
+            #[test]
+            fn generated_certificates_report_what_is_post_quantum() {
+                let hybrid =
+                    Keypair::from(minip2p_identity::HybridKeypair::from_seed_bytes([6; 64]));
+                for (keypair, identity_is_pq) in [(ed25519(), false), (hybrid, true)] {
+                    let (cert, _) = build_mldsa65_certificate(
+                        &keypair,
+                        test_certificate_validity(),
+                        &mut TestRng(9),
+                        &[],
+                    )
+                    .expect("generates");
+                    assert_eq!(
+                        verify_libp2p_certificate(&cert, now()),
+                        Ok(VerifiedCertificate {
+                            peer_id: keypair.peer_id(),
+                            cert_is_pq: true,
+                            identity_is_pq,
+                        })
+                    );
+                }
+            }
+
+            #[test]
+            fn the_seed_derives_the_rfc_9881_key_the_certificate_carries() {
+                let (cert_der, seed) = build_mldsa65_certificate(
+                    &ed25519(),
+                    test_certificate_validity(),
+                    &mut TestRng(10),
+                    &[],
+                )
+                .expect("generates");
+                let cert = Certificate::from_der(&cert_der).unwrap();
+                assert_eq!(cert.tbs_certificate().version(), x509_cert::Version::V3);
+                assert_eq!(cert.signature_algorithm(), &ml_dsa_65_algorithm());
+                let spki = cert.tbs_certificate().subject_public_key_info();
+                assert_eq!(spki.algorithm.oid.to_string(), "2.16.840.1.101.3.4.3.18");
+                assert!(spki.algorithm.parameters.is_none());
+                assert_eq!(spki.subject_public_key.unused_bits(), 0);
+                let key = SigningKey::<MlDsa65>::from_seed(&ml_dsa::Seed::from(*seed));
+                assert_eq!(
+                    spki.subject_public_key.as_bytes(),
+                    Some(key.expanded_key().verifying_key().encode().as_slice())
+                );
+                assert_eq!(cert.signature().as_bytes().map(<[u8]>::len), Some(3_309));
+
+                let spki_der = certificate_spki(&cert_der).unwrap();
+                let signature = key
+                    .expanded_key()
+                    .sign_deterministic(b"certificate verify", b"")
+                    .unwrap()
+                    .encode();
+                assert_eq!(
+                    verify_mldsa65_signature(&spki_der, b"certificate verify", &signature),
+                    Ok(())
+                );
+                assert!(matches!(
+                    verify_mldsa65_signature(&spki_der, b"another message", &signature),
+                    Err(TlsError::SignatureVerification(_))
+                ));
+                let with_context = key
+                    .expanded_key()
+                    .sign_deterministic(b"certificate verify", b"ctx")
+                    .unwrap()
+                    .encode();
+                verify_mldsa65_signature(&spki_der, b"certificate verify", &with_context)
+                    .expect_err("only the empty FIPS 204 context verifies");
+            }
+
+            #[test]
+            fn a_hand_shaped_valid_certificate_verifies() {
+                let verified = verify(Shape::valid(&public_key())).expect("valid");
+                assert!(verified.cert_is_pq);
+            }
+
+            #[test]
+            fn present_signature_algorithm_parameters_are_rejected() {
+                let mut shape = Shape::valid(&public_key());
+                shape.algorithm.parameters = null();
+                assert!(matches!(
+                    verify(shape),
+                    Err(TlsError::UnsupportedSignatureAlgorithm(_))
+                ));
+            }
+
+            #[test]
+            fn present_key_parameters_or_another_key_algorithm_are_rejected() {
+                let mut with_parameters = Shape::valid(&public_key());
+                with_parameters.key_algorithm.parameters = null();
+                let mut ecdsa_key = Shape::valid(&public_key());
+                ecdsa_key.key_algorithm.oid = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
+                for shape in [with_parameters, ecdsa_key] {
+                    assert!(matches!(verify(shape), Err(TlsError::InvalidPublicKey(_))));
+                }
+            }
+
+            #[test]
+            fn a_key_that_is_not_an_octet_aligned_1952_byte_bit_string_is_rejected() {
+                let key = public_key();
+                let mut unaligned = Shape::valid(&key);
+                unaligned.key = BitString::new(1, key.clone()).unwrap();
+                let short = Shape::valid(&key[..key.len() - 1]);
+                let long = Shape::valid(&[&key[..], &[0]].concat());
+                for shape in [unaligned, short, long] {
+                    assert!(matches!(verify(shape), Err(TlsError::InvalidPublicKey(_))));
+                }
+            }
+
+            #[test]
+            fn a_signature_that_is_not_an_octet_aligned_3309_byte_bit_string_is_rejected() {
+                let shapes: [fn(Vec<u8>) -> BitString; 4] = [
+                    |signature| BitString::new(1, signature).unwrap(),
+                    |signature| aligned(signature[..3_308].to_vec()),
+                    |signature| aligned([&signature[..], &[0]].concat()),
+                    |mut signature| {
+                        signature[100] ^= 1;
+                        aligned(signature)
+                    },
+                ];
+                for signature in shapes {
+                    let mut shape = Shape::valid(&public_key());
+                    shape.signature = signature;
+                    assert_eq!(verify(shape), Err(TlsError::InvalidSelfSignature));
+                }
+            }
+
+            /// `tbs_der` signed with `signature` under outer algorithm
+            /// `algorithm`, whatever the TBS's own `signature` field says.
+            fn with_outer(tbs_der: &[u8], algorithm: &AlgorithmIdentifierOwned) -> Vec<u8> {
+                let body = [
+                    tbs_der,
+                    &algorithm.to_der().unwrap(),
+                    &aligned(sign(tbs_der)).to_der().unwrap(),
+                ]
+                .concat();
+                let header = der::Header::new(
+                    der::Tag::Sequence,
+                    der::Length::try_from(body.len()).unwrap(),
+                );
+                [header.to_der().unwrap(), body].concat()
+            }
+
+            #[test]
+            fn mismatched_inner_and_outer_signature_algorithms_are_rejected() {
+                let ecdsa = AlgorithmIdentifierOwned {
+                    oid: ECDSA_WITH_SHA256,
+                    parameters: None,
+                };
+                let (mldsa_cert, _) = build_mldsa65_certificate(
+                    &ed25519(),
+                    test_certificate_validity(),
+                    &mut TestRng(11),
+                    &[],
+                )
+                .unwrap();
+                let (ecdsa_cert, _) = test_certificate(&[]);
+                for (cert, outer) in [(mldsa_cert, ecdsa), (ecdsa_cert, ml_dsa_65_algorithm())] {
+                    let tbs = extract_tbs_der(&cert).unwrap();
+                    assert_eq!(
+                        verify_libp2p_certificate(&with_outer(tbs, &outer), now()),
+                        Err(TlsError::InvalidSelfSignature)
+                    );
+                }
+            }
+
+            #[test]
+            fn a_certificate_verify_key_must_be_ml_dsa_65() {
+                let (cert, _) = test_certificate(&[]);
+                let spki = certificate_spki(&cert).unwrap();
+                assert!(matches!(
+                    verify_mldsa65_signature(&spki, b"m", &[0; 3_309]),
+                    Err(TlsError::InvalidPublicKey(_))
+                ));
+            }
         }
     }
 }

@@ -86,9 +86,17 @@ allow_attributes_without_reason = "warn"
 # by default and compiled out when off; see the README.
 diagnostics = []
 # Hybrid post-quantum key exchange (`X25519MLKEM768`, RFC 10024) for QUIC and
-# WebTransport TLS, offered or required per `QuicNodeConfig::pq_kex`. Off by
-# default here; application crates turn it on.
-pq = ["dep:ml-kem"]
+# WebTransport TLS, offered or required per `QuicNodeConfig::pq_kex`, and
+# ML-DSA-65 libp2p TLS certificates for hybrid host identities, offered or
+# required per `QuicNodeConfig::pq_auth`. Off by default here; application
+# crates turn it on.
+pq = [
+  "dep:ml-kem",
+  "dep:ml-dsa",
+  "dep:rand_core",
+  "minip2p-identity/pq",
+  "minip2p-tls/pq",
+]
 
 [dependencies]
 minip2p-transport = { path = "../../crates/transport", version = "0.15.0", default-features = false, features = [
@@ -110,7 +118,9 @@ minip2p-secure-mux = { path = "../../crates/secure-mux", version = "0.15.0", def
 minip2p-webtransport = { path = "../webtransport", version = "0.15.0", default-features = false, features = [
   "std",
 ] }
+ml-dsa = { workspace = true, optional = true }
 ml-kem = { workspace = true, optional = true }
+rand_core = { workspace = true, optional = true }
 quinn-proto = { version = "0.11.19", default-features = false, features = [
   "rustls-ring",
 ] }

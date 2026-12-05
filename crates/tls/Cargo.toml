@@ -27,7 +27,7 @@ std = [
   "p256/std",
   "ecdsa/std",
 ]
-pq = ["minip2p-identity/pq"]
+pq = ["minip2p-identity/pq", "dep:ml-dsa"]
 
 [dependencies]
 minip2p-identity = { path = "../identity", version = "0.15.0", default-features = false, features = [
@@ -57,3 +57,5 @@ sha2 = { workspace = true, features = ["oid"] }
 rand_core = { workspace = true }
 getrandom = { workspace = true, features = ["sys_rng"], optional = true }
 hkdf = { version = "0.13.0", default-features = false }
+ml-dsa = { workspace = true, optional = true }
+zeroize = { workspace = true }

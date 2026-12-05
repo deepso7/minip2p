@@ -66,10 +66,7 @@ fuzz_target!(|data: &[u8]| {
     fuzz_ping(data);
     fuzz_webtransport_client(data);
 
-    let _ = minip2p_tls::verify_libp2p_certificate(
-        data,
-        core::time::Duration::from_secs(1_700_000_000),
-    );
+    fuzz_tls(data);
 
     if let RelayFrame::Complete { payload, .. } = minip2p_relay::decode_frame(data) {
         let _ = HopMessage::decode(payload);
@@ -80,6 +77,86 @@ fuzz_target!(|data: &[u8]| {
     }
     fuzz_relay_mesh(data);
 });
+
+/// A deterministic stand-in CSPRNG for building the ML-DSA-65 fixture.
+struct CounterRng(u64);
+
+impl rand_core::TryRng for CounterRng {
+    type Error = core::convert::Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        Ok(self.try_next_u64()? as u32)
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        Ok(self.0)
+    }
+
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
+        for chunk in dest.chunks_mut(8) {
+            let bytes = self.try_next_u64()?.to_le_bytes();
+            for (out, byte) in chunk.iter_mut().zip(bytes) {
+                *out = byte;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl rand_core::TryCryptoRng for CounterRng {}
+
+/// A valid ML-DSA-65 libp2p certificate for a hybrid host key, the time it
+/// is valid at, and the peer it proves.
+static MLDSA_CERTIFICATE: LazyLock<(Vec<u8>, core::time::Duration, PeerId)> = LazyLock::new(|| {
+    let keypair = Keypair::from(HybridKeypair::from_seed_bytes([4; 64]));
+    let (webtransport, _) = minip2p_tls::webtransport::webtransport_certificate(&keypair, 1)
+        .expect("webtransport certificate");
+    let validity = minip2p_tls::certificate_validity(&webtransport).expect("validity");
+    let now = validity.not_before.to_unix_duration();
+    let (cert, _seed) =
+        minip2p_tls::generate_mldsa65_certificate_with_rng(&keypair, validity, &mut CounterRng(7))
+            .expect("ML-DSA-65 certificate");
+    let verified = minip2p_tls::verify_libp2p_certificate(&cert, now).expect("verifies");
+    assert!(verified.cert_is_pq && verified.identity_is_pq);
+    (cert, now, keypair.peer_id())
+});
+
+/// Verifies `data` as a certificate. Input tagged `M` is also a patch over a
+/// valid ML-DSA-65 certificate (two offset bytes, then replacement bytes), so
+/// the RFC 9881 checks see near-valid input, and an ML-DSA-65
+/// CertificateVerify against that certificate's key; the tag keeps the
+/// milliseconds of ML-DSA verification off every other input. Anything
+/// accepted must name the peer its extension does.
+fn fuzz_tls(data: &[u8]) {
+    let now = core::time::Duration::from_secs(1_700_000_000);
+    if let Ok(verified) = minip2p_tls::verify_libp2p_certificate(data, now) {
+        assert_eq!(minip2p_tls::certificate_peer_id(data), Ok(verified.peer_id));
+    }
+
+    let [b'M', data @ ..] = data else {
+        return;
+    };
+    let (cert, valid_at, peer_id) = &*MLDSA_CERTIFICATE;
+    if let [high, low, patch @ ..] = data {
+        let offset = usize::from(u16::from_be_bytes([*high, *low])) % cert.len();
+        let mut patched = cert.clone();
+        for (byte, replacement) in patched.iter_mut().skip(offset).zip(patch) {
+            *byte = *replacement;
+        }
+        if let Ok(verified) = minip2p_tls::verify_libp2p_certificate(&patched, *valid_at) {
+            assert_eq!(verified.peer_id, *peer_id);
+            assert!(verified.cert_is_pq);
+        }
+    }
+
+    let spki = minip2p_tls::certificate_spki(cert).expect("spki");
+    let _ = minip2p_tls::verify_mldsa65_signature(&spki, data, data);
+    let _ = minip2p_tls::verify_mldsa65_signature(data, b"message", data);
+}
 
 /// Decodes both relay-mesh frames, and feeds the input to a directory stream
 /// as one read and as two, so frames split across reads take the same path.

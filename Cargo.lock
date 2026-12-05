@@ -1324,9 +1324,11 @@ dependencies = [
  "minip2p-transport",
  "minip2p-webtransport",
  "mio",
+ "ml-dsa",
  "ml-kem",
  "quinn-proto",
  "quinn-udp",
+ "rand_core",
  "rustls",
  "socket2",
  "thiserror",
@@ -1476,6 +1478,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hkdf",
  "minip2p-identity",
+ "ml-dsa",
  "p256",
  "rand_core",
  "sha2",
@@ -1483,6 +1486,7 @@ dependencies = [
  "spki",
  "thiserror",
  "x509-cert",
+ "zeroize",
 ]
 
 [[package]]
