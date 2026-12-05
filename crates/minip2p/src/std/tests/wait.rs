@@ -27,7 +27,7 @@ fn wait_with_a_passed_instant_delivers_a_queued_event() {
         .expect("quic listen address")
         .bind()
         .expect("bind loopback endpoint");
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     endpoint
         .engine
         .events
@@ -89,7 +89,7 @@ fn a_caller_clock_check_ends_a_fixed_deadline_loop_while_events_keep_arriving() 
         .expect("quic listen address")
         .bind()
         .expect("bind loopback endpoint");
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     let arrive = |endpoint: &mut Endpoint| {
         endpoint
             .engine
@@ -181,7 +181,7 @@ fn wait_with_duration_zero_still_drains_queued_events() {
         .expect("quic listen address")
         .bind()
         .expect("bind loopback endpoint");
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     endpoint
         .engine
         .events
@@ -362,7 +362,7 @@ fn wait_delivers_queued_gossipsub_events_as_endpoint_events() {
         .expect("quic listen address")
         .bind()
         .expect("bind pubsub endpoint");
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     endpoint
         .engine
         .gossipsub
@@ -394,7 +394,7 @@ fn capability_events_leave_once_in_endpoint_order() {
         .expect("quic listen address")
         .bind()
         .expect("bind capability endpoint");
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     endpoint
         .engine
         .gossipsub
@@ -429,7 +429,7 @@ fn capability_events_leave_once_in_endpoint_order() {
         }));
 
     let settled_id = endpoint
-        .connect(Ed25519Keypair::generate().peer_id())
+        .connect(Keypair::generate_ed25519().peer_id())
         .expect("admit route-less connect");
 
     let events = endpoint.poll().expect("poll");
@@ -564,7 +564,7 @@ fn wait_delivers_connect_timeout_with_an_active_driver() {
     let unreachable = PeerAddr::quic_v1(
         IpAddr::V4(Ipv4Addr::LOCALHOST),
         9,
-        Ed25519Keypair::generate().peer_id(),
+        Keypair::generate_ed25519().peer_id(),
     );
     let id = endpoint.connect(&unreachable).expect("start timed connect");
 

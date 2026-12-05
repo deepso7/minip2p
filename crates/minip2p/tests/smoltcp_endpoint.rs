@@ -21,7 +21,7 @@ use minip2p::smoltcp::wire::{HardwareAddress, IpCidr};
 use minip2p::{BeaconConfig, GossipsubError};
 use minip2p::{
     ConnectOutcome, Deadline, DiscoveryEvent, Ed25519Keypair, EndpointEvent, EntropySource,
-    ManualClock, Multiaddr, Now, PeerAddr, PeerId, PortableEndpointBuilder, SmoltcpConfig,
+    Keypair, ManualClock, Multiaddr, Now, PeerAddr, PeerId, PortableEndpointBuilder, SmoltcpConfig,
     SmoltcpMdnsConfig, SmoltcpStack, SmoltcpTcpProvider, StreamKey, TcpConfig, TcpTransport,
 };
 use minip2p_core::platform::EntropyError;
@@ -129,8 +129,8 @@ type Provider = SmoltcpTcpProvider<VirtualDevice>;
 type Transport = TcpTransport<Provider, CountingEntropy>;
 type Portable = minip2p::PortableEndpoint<Transport, CountingEntropy, ManualClock>;
 
-fn identity(seed: u8) -> Ed25519Keypair {
-    Ed25519Keypair::from_secret_key_bytes([seed; 32])
+fn identity(seed: u8) -> Keypair {
+    Keypair::from(Ed25519Keypair::from_secret_key_bytes([seed; 32]))
 }
 
 fn stack(device: VirtualDevice, cidr: &str) -> SmoltcpStack<VirtualDevice> {
@@ -148,13 +148,13 @@ fn stack(device: VirtualDevice, cidr: &str) -> SmoltcpStack<VirtualDevice> {
     SmoltcpStack::new(device, interface)
 }
 
-fn transport(device: VirtualDevice, cidr: &str, identity: Ed25519Keypair, seed: u8) -> Transport {
+fn transport(device: VirtualDevice, cidr: &str, identity: Keypair, seed: u8) -> Transport {
     transport_on_stack(stack(device, cidr), identity, seed)
 }
 
 fn transport_on_stack(
     stack: SmoltcpStack<VirtualDevice>,
-    identity: Ed25519Keypair,
+    identity: Keypair,
     seed: u8,
 ) -> Transport {
     TcpTransport::with_config(
@@ -166,7 +166,7 @@ fn transport_on_stack(
     .expect("valid config")
 }
 
-fn endpoint(device: VirtualDevice, cidr: &str, identity: &Ed25519Keypair, seed: u8) -> Portable {
+fn endpoint(device: VirtualDevice, cidr: &str, identity: &Keypair, seed: u8) -> Portable {
     PortableEndpointBuilder::new(
         identity,
         CountingEntropy(seed.wrapping_add(1)),

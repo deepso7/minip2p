@@ -27,3 +27,4 @@ thiserror = { workspace = true }
 ed25519-dalek = { version = "3.0.0", default-features = false, optional = true }
 rand_core = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
+zeroize = { workspace = true }

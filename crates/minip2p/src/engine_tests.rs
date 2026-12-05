@@ -14,7 +14,7 @@ use std::sync::{Mutex, PoisonError};
 
 use minip2p_core::platform::{EntropyError, EntropySource, Now};
 use minip2p_core::{Bytes, Multiaddr, PeerAddr, PeerId};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::{Ed25519Keypair, Keypair};
 use minip2p_test_support::InMemoryTransport;
 use minip2p_transport::{
     ConnectionEndpoint, ConnectionId, ConnectionNamespace, StreamId, Transport, TransportError,
@@ -178,7 +178,7 @@ fn assert_lifecycle_before_settled(events: &[EndpointEvent], peer: &PeerId) {
 
 #[test]
 fn portable_batches_report_lifecycle_before_connect_settled() {
-    let identity = Ed25519Keypair::from_secret_key_bytes([31; 32]);
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([31; 32]));
     let peer = Ed25519Keypair::from_secret_key_bytes([32; 32]).peer_id();
     let mut endpoint =
         PortableEndpointBuilder::new(&identity, CountingEntropy(0), ManualClock::default())
@@ -295,7 +295,7 @@ fn std_routes_late_nat_events_before_the_final_drain() {
 #[cfg(feature = "relay")]
 #[test]
 fn portable_routes_late_nat_events_before_the_final_drain() {
-    let identity = Ed25519Keypair::from_secret_key_bytes([37; 32]);
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([37; 32]));
     let relay = target(&Ed25519Keypair::from_secret_key_bytes([38; 32]).peer_id());
     let peer = Ed25519Keypair::from_secret_key_bytes([39; 32]).peer_id();
     let transport = minip2p_circuit::CircuitTransport::new(
@@ -332,7 +332,7 @@ fn rejected_relay_listener_addresses_are_an_event_not_a_bind_error() {
         ],
         ..FlashTransport::default()
     };
-    let identity = Ed25519Keypair::from_secret_key_bytes([46; 32]);
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([46; 32]));
     let mut endpoint =
         PortableEndpointBuilder::new(&identity, CountingEntropy(0), ManualClock::default())
             .relay_server()
@@ -382,11 +382,11 @@ fn a_busy_batch_runs_one_capability_pass_and_no_address_refresh() {
         drop(server);
         builder
     };
-    let a_identity = Ed25519Keypair::from_secret_key_bytes([42; 32]);
-    let b_identity = Ed25519Keypair::from_secret_key_bytes([43; 32]);
+    let a_identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([42; 32]));
+    let b_identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([43; 32]));
     let (a_transport, b_transport) =
         InMemoryTransport::pair(a_identity.peer_id(), b_identity.peer_id());
-    let address = |addr: &str, peer: &Ed25519Keypair| {
+    let address = |addr: &str, peer: &Keypair| {
         PeerAddr::new(addr.parse().expect("address"), peer.peer_id()).expect("peer address")
     };
     let a_addr = address("/ip4/192.0.2.1/udp/4001/quic-v1", &a_identity);
@@ -490,7 +490,7 @@ impl minip2p_mdns::MdnsIo for IdleCarrier {
 #[cfg(feature = "mdns")]
 #[test]
 fn a_portable_mdns_batch_polls_the_transport_around_the_tick() {
-    let identity = Ed25519Keypair::from_secret_key_bytes([44; 32]);
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([44; 32]));
     let transport = FlashTransport::default();
     let carrier_polls = Arc::new(Mutex::new(0));
     let mut endpoint =
@@ -515,7 +515,7 @@ fn a_portable_mdns_batch_polls_the_transport_around_the_tick() {
 #[cfg(all(feature = "discovery", feature = "mdns"))]
 #[test]
 fn portable_capabilities_compose_over_a_plain_transport() {
-    let identity = Ed25519Keypair::from_secret_key_bytes([45; 32]);
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([45; 32]));
     let mut endpoint =
         PortableEndpointBuilder::new(&identity, CountingEntropy(0), ManualClock::default())
             .discovery()
@@ -655,7 +655,7 @@ impl RelayLegFixture {
     /// Like [`Self::new`], with the relay at `relay`, which may name a host:
     /// NAT dials to named hosts are parked for the engine's [`Expander`].
     fn with_relay(seed: u8, force_relay: bool, relay: &str) -> Self {
-        let identity = Ed25519Keypair::from_secret_key_bytes([seed; 32]);
+        let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([seed; 32]));
         let relay = PeerAddr::new(
             relay.parse().expect("addr"),
             Ed25519Keypair::from_secret_key_bytes([seed + 1; 32]).peer_id(),
@@ -1022,7 +1022,7 @@ fn named(host_addr: &str, peer: &PeerId) -> PeerAddr {
 /// passes the deadline leaves the attempt `Timeout`, not `NoUsableRoute`.
 #[test]
 fn an_answer_after_the_attempt_deadline_leaves_it_timed_out() {
-    let identity = Ed25519Keypair::from_secret_key_bytes([40; 32]);
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([40; 32]));
     let peer = Ed25519Keypair::from_secret_key_bytes([41; 32]).peer_id();
     let mut endpoint =
         PortableEndpointBuilder::new(&identity, CountingEntropy(0), ManualClock::default())

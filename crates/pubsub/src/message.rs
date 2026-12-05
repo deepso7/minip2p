@@ -21,7 +21,7 @@ use minip2p_core::{
     read_len_delimited, read_string, read_tag, read_varint_value, skip_field, uvarint_len,
     write_uvarint,
 };
-use minip2p_identity::{Ed25519Keypair, PublicKey};
+use minip2p_identity::{Keypair, PublicKey, SignError};
 
 /// Protocol id for gossipsub v1.0 RPC streams.
 pub const MESHSUB_PROTOCOL_ID_V10: &str = "/meshsub/1.0.0";
@@ -46,9 +46,6 @@ pub(crate) const MAX_SEQNO_LEN: usize = 64;
 
 /// Domain-separation prefix for StrictSign signatures.
 const SIGN_PREFIX: &[u8] = b"libp2p-pubsub:";
-
-/// Ed25519 signatures are exactly 64 bytes.
-const SIGNATURE_LEN: usize = 64;
 
 /// One pubsub RPC: subscription changes and/or published messages.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -186,8 +183,8 @@ pub enum MessageVerifyError {
     /// A `key` field without a `signature` is always invalid.
     #[error("message carries a key but no signature")]
     KeyWithoutSignature,
-    /// The signature is not the expected length.
-    #[error("signature must be exactly 64 bytes")]
+    /// The signature is not the length its signing key produces.
+    #[error("signature has the wrong length for its key")]
     InvalidSignatureLength,
     /// The embedded `key` field does not decode as a public key.
     #[error("message key field does not decode as a public key")]
@@ -238,7 +235,14 @@ impl RawMessage {
     ///
     /// `seqno` must be strictly increasing per publisher; it becomes the 8
     /// big-endian `seqno` bytes and half of the message's dedup id.
-    pub fn build_signed(keypair: &Ed25519Keypair, topic: &str, data: Vec<u8>, seqno: u64) -> Self {
+    ///
+    /// Fails only when `keypair` cannot sign.
+    pub fn build_signed(
+        keypair: &Keypair,
+        topic: &str,
+        data: Vec<u8>,
+        seqno: u64,
+    ) -> Result<Self, SignError> {
         let mut message = Self {
             raw: Vec::new(),
             from: Some(keypair.peer_id().to_bytes()),
@@ -248,17 +252,17 @@ impl RawMessage {
             signature: None,
             key: None,
         };
-        let mut raw =
-            Vec::with_capacity(message.fields_len(false) + bytes_field_len(SIGNATURE_LEN));
+        let mut raw = Vec::with_capacity(message.fields_len(false));
         message.write_fields(&mut raw, false);
         let mut sign_bytes = Vec::with_capacity(SIGN_PREFIX.len() + raw.len());
         sign_bytes.extend_from_slice(SIGN_PREFIX);
         sign_bytes.extend_from_slice(&raw);
-        let signature = keypair.sign(&sign_bytes);
+        let signature = keypair.sign(&sign_bytes)?;
+        raw.reserve_exact(bytes_field_len(signature.len()));
         encode_bytes_field(&mut raw, 5, &signature);
-        message.signature = Some(signature.to_vec());
+        message.signature = Some(signature);
         message.raw = raw;
-        message
+        Ok(message)
     }
 
     /// The bytes StrictSign signs: `"libp2p-pubsub:"` ++ the canonical
@@ -423,14 +427,6 @@ impl RawMessage {
             }
             return Err(MessageVerifyError::MissingSignature);
         };
-        #[expect(
-            clippy::map_err_ignore,
-            reason = "the error records the only useful detail: that the signature length is invalid"
-        )]
-        let signature: &[u8; SIGNATURE_LEN] = signature
-            .try_into()
-            .map_err(|_| MessageVerifyError::InvalidSignatureLength)?;
-
         let public_key = match self.key.as_deref() {
             Some(key) =>
             {
@@ -452,6 +448,12 @@ impl RawMessage {
         };
         if PeerId::from_public_key(&public_key) != from {
             return Err(MessageVerifyError::KeyPeerIdMismatch);
+        }
+        if public_key
+            .expected_signature_len()
+            .is_some_and(|len| len != signature.len())
+        {
+            return Err(MessageVerifyError::InvalidSignatureLength);
         }
 
         #[expect(
@@ -776,13 +778,14 @@ mod tests {
     use super::*;
     use alloc::vec;
     use minip2p_core::{tag_byte, write_uvarint};
+    use minip2p_identity::Ed25519Keypair;
 
-    fn keypair() -> Ed25519Keypair {
-        Ed25519Keypair::from_secret_key_bytes([7u8; 32])
+    fn keypair() -> Keypair {
+        Keypair::from(Ed25519Keypair::from_secret_key_bytes([7u8; 32]))
     }
 
-    fn other_keypair() -> Ed25519Keypair {
-        Ed25519Keypair::from_secret_key_bytes([9u8; 32])
+    fn other_keypair() -> Keypair {
+        Keypair::from(Ed25519Keypair::from_secret_key_bytes([9u8; 32]))
     }
 
     fn tag(field: u8, wire: u8) -> u8 {
@@ -818,7 +821,8 @@ mod tests {
 
     #[test]
     fn signed_message_round_trips_with_raw_preserved() {
-        let message = RawMessage::build_signed(&keypair(), "chat", b"hello".to_vec(), 42);
+        let message = RawMessage::build_signed(&keypair(), "chat", b"hello".to_vec(), 42)
+            .expect("ed25519 signs");
         let rpc = Rpc {
             subscriptions: Vec::new(),
             publish: vec![message.clone()],
@@ -1058,7 +1062,8 @@ mod tests {
 
     #[test]
     fn publish_frame_matches_rpc_framing() {
-        let signed = RawMessage::build_signed(&keypair(), "chat", vec![0x5a; 300], 42);
+        let signed = RawMessage::build_signed(&keypair(), "chat", vec![0x5a; 300], 42)
+            .expect("ed25519 signs");
         assert_eq!(
             encode_publish_frame(&signed).as_deref(),
             Some(publish_rpc_frame(&signed).as_slice())
@@ -1094,7 +1099,8 @@ mod tests {
 
     #[test]
     fn build_signed_raw_is_the_canonical_encoding() {
-        let message = RawMessage::build_signed(&keypair(), "chat", vec![0x5a; 300], 42);
+        let message = RawMessage::build_signed(&keypair(), "chat", vec![0x5a; 300], 42)
+            .expect("ed25519 signs");
         assert_eq!(message.raw, message.encode_fields(true));
         let mut expected_sign_bytes = SIGN_PREFIX.to_vec();
         expected_sign_bytes.extend_from_slice(&message.encode_fields(false));
@@ -1105,7 +1111,8 @@ mod tests {
     #[test]
     fn signed_message_verifies_and_yields_identity() {
         let kp = keypair();
-        let message = RawMessage::build_signed(&kp, "chat", b"hello".to_vec(), 42);
+        let message =
+            RawMessage::build_signed(&kp, "chat", b"hello".to_vec(), 42).expect("ed25519 signs");
         assert!(message.key.is_none(), "key must be omitted on the wire");
         let (from, seqno, signed) = message.verify(false).expect("verify");
         assert_eq!(from, kp.peer_id());
@@ -1116,7 +1123,8 @@ mod tests {
     #[test]
     fn tampering_breaks_the_signature() {
         let kp = keypair();
-        let good = RawMessage::build_signed(&kp, "chat", b"hello".to_vec(), 42);
+        let good =
+            RawMessage::build_signed(&kp, "chat", b"hello".to_vec(), 42).expect("ed25519 signs");
 
         let mut bad_data = good.clone();
         bad_data.data = Some(b"hellp".to_vec());
@@ -1143,7 +1151,8 @@ mod tests {
     #[test]
     fn explicit_key_field_is_honored_but_must_match_from() {
         let kp = keypair();
-        let mut message = RawMessage::build_signed(&kp, "chat", b"hi".to_vec(), 7);
+        let mut message =
+            RawMessage::build_signed(&kp, "chat", b"hi".to_vec(), 7).expect("ed25519 signs");
         message.key = Some(kp.public_key().encode_protobuf());
         message.verify(false).expect("matching key field verifies");
 
@@ -1157,7 +1166,7 @@ mod tests {
             signature: None,
             key: Some(attacker.public_key().encode_protobuf()),
         };
-        forged.signature = Some(attacker.sign(&forged.sign_bytes()).to_vec());
+        forged.signature = Some(attacker.sign(&forged.sign_bytes()).expect("ed25519 signs"));
         assert_eq!(
             forged.verify(false),
             Err(MessageVerifyError::KeyPeerIdMismatch)
@@ -1166,7 +1175,8 @@ mod tests {
 
     #[test]
     fn verification_recovers_the_key_from_an_inline_from() {
-        let message = RawMessage::build_signed(&keypair(), "chat", b"hi".to_vec(), 7);
+        let message =
+            RawMessage::build_signed(&keypair(), "chat", b"hi".to_vec(), 7).expect("ed25519 signs");
         assert!(message.key.is_none());
         message.verify(false).expect("inline key verifies");
     }
@@ -1229,7 +1239,8 @@ mod tests {
     #[test]
     fn verification_recanonicalizes_instead_of_trusting_raw() {
         let kp = keypair();
-        let signed = RawMessage::build_signed(&kp, "chat", b"hi".to_vec(), 7);
+        let signed =
+            RawMessage::build_signed(&kp, "chat", b"hi".to_vec(), 7).expect("ed25519 signs");
         let mut wire = signed.encode_fields(true);
         wire.extend_from_slice(&[tag(12, WIRE_LEN), 2, 0xca, 0xfe]);
 

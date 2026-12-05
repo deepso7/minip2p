@@ -548,6 +548,7 @@ dependencies = [
  "rand_core",
  "sha2",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]

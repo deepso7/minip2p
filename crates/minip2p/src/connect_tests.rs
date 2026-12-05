@@ -5,7 +5,7 @@ use alloc::vec;
 use core::net::{IpAddr, Ipv4Addr};
 
 use minip2p_core::platform::{EntropyError, EntropySource, Now};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::{Ed25519Keypair, Keypair};
 use minip2p_swarm::{SwarmBuilder, SwarmCore};
 use minip2p_transport::{
     ConnectionEndpoint, ConnectionId, ConnectionToken, StreamId, Transport, TransportError,
@@ -245,7 +245,7 @@ impl Transport for FakeTransport {
 }
 
 fn runtime(transport: FakeTransport) -> SwarmCore<FakeTransport, SeqEntropy> {
-    let identity = Ed25519Keypair::from_secret_key_bytes([7; 32]);
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([7; 32]));
     SwarmBuilder::new(&identity)
         .agent_version("minip2p-test/0.1.0")
         .build_core(transport, SeqEntropy(1))
@@ -459,7 +459,7 @@ fn tick_past_deadline_times_out_and_aborts() {
 
 #[test]
 fn winner_keeps_losers_until_the_window_ends() {
-    let identity = Ed25519Keypair::from_secret_key_bytes([7; 32]);
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([7; 32]));
     let configured = SwarmBuilder::new(&identity)
         .simultaneous_dial_window_ms(200)
         .build_core(FakeTransport::default(), SeqEntropy(1))

@@ -1,5 +1,5 @@
 use minip2p_core::{PeerId, PqKexPolicy};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_transport::ConnectionNamespace;
 use quinn_proto::VarInt;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -282,8 +282,8 @@ pub struct QuicNodeConfig {
     /// - [`Classical`](PqKexPolicy::Classical): `ring`'s classical groups
     ///   only.
     pub pq_kex: PqKexPolicy,
-    /// Ed25519 host keypair for libp2p TLS identity.
-    pub(crate) keypair: Ed25519Keypair,
+    /// Host keypair for libp2p TLS identity.
+    pub(crate) keypair: Keypair,
     /// Runtime resource and flow-control limits.
     pub(crate) limits: QuicLimits,
     /// What WebTransport-serving sockets present to `h3` clients.
@@ -293,15 +293,18 @@ pub struct QuicNodeConfig {
 }
 
 impl QuicNodeConfig {
-    /// Creates a configuration from an Ed25519 host keypair.
+    /// Creates a configuration from a host keypair (an [`Ed25519Keypair`]
+    /// converts into one).
+    ///
+    /// [`Ed25519Keypair`]: minip2p_identity::Ed25519Keypair
     ///
     /// A libp2p-spec TLS certificate is auto-generated from the keypair. Both
     /// dialing and listening are enabled. Peer identity is verified inside
     /// each QUIC handshake.
-    pub fn new(keypair: Ed25519Keypair) -> Self {
+    pub fn new(keypair: impl Into<Keypair>) -> Self {
         Self {
             pq_kex: PqKexPolicy::default(),
-            keypair,
+            keypair: keypair.into(),
             limits: QuicLimits::default(),
             webtransport_certificates: WebTransportCertificates::default(),
             namespaces: QuicNamespaces::default(),
@@ -310,7 +313,7 @@ impl QuicNodeConfig {
 
     /// Generates a configuration with a fresh Ed25519 host keypair.
     pub fn generate() -> Self {
-        Self::new(Ed25519Keypair::generate())
+        Self::new(Keypair::generate_ed25519())
     }
 
     /// Returns this node's `PeerId`, derived from the configured keypair.
@@ -357,8 +360,8 @@ impl QuicNodeConfig {
         self.namespaces
     }
 
-    /// Returns the Ed25519 host keypair.
-    pub(crate) fn keypair(&self) -> &Ed25519Keypair {
+    /// Returns the host keypair.
+    pub(crate) fn keypair(&self) -> &Keypair {
         &self.keypair
     }
 }

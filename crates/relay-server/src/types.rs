@@ -116,8 +116,8 @@ pub enum MeshRejectionReason {
     /// none.
     #[error("member proof does not verify")]
     InvalidProof,
-    /// The peer's proof was not exactly one signature.
-    #[error("member proof was not {} bytes", crate::mesh::MEMBER_PROOF_LEN)]
+    /// The peer's proof was not exactly one signature under the public key.
+    #[error("member proof was not one signature long")]
     MalformedProof,
     /// The peer answered this node's proof with anything but the one accept
     /// byte.

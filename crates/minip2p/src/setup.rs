@@ -22,7 +22,7 @@ use alloc::vec::Vec;
 use minip2p_core::PeerAddr;
 use minip2p_core::PeerId;
 use minip2p_core::platform::{EntropyError, EntropySource};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_swarm::SwarmError;
 use minip2p_transport::Transport;
 
@@ -399,7 +399,7 @@ fn validate_nat(config: &NatConfig, platform: PlatformCaps) -> Result<(), NatCon
 pub(crate) fn install<T: Transport, E: EntropySource, M: Carrier>(
     engine: &mut Engine<T, E, M>,
     validated: Validated,
-    identity: &Ed25519Keypair,
+    identity: &Keypair,
     #[cfg(feature = "relay")] circuits: Option<CircuitOps<T>>,
     #[cfg(feature = "mdns")] mdns_carrier: Option<M>,
 ) -> Result<(), SetupError> {

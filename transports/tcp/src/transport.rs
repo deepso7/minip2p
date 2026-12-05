@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use minip2p_core::platform::{Deadline, EntropySource, Now};
 use minip2p_core::{Bytes, Multiaddr, PeerAddr};
-use minip2p_identity::{Ed25519Keypair, PeerId};
+use minip2p_identity::{Keypair, PeerId};
 use minip2p_secure_mux::{
     SecureMuxSession, SessionConfig, SessionError, SessionOutput, SessionRole, YamuxError,
 };
@@ -150,7 +150,7 @@ impl Connection {
 pub struct TcpTransport<P, E> {
     provider: P,
     entropy: E,
-    identity: Ed25519Keypair,
+    identity: Keypair,
     config: TcpConfig,
     ids: ConnectionIdAllocator,
     connections: BTreeMap<ConnectionId, Connection>,
@@ -184,22 +184,22 @@ impl<P, E> TcpTransport<P, E> {
     /// cannot work ([`TcpConfig::validate`]).
     pub fn with_config(
         provider: P,
-        identity: Ed25519Keypair,
+        identity: impl Into<Keypair>,
         entropy: E,
         config: TcpConfig,
     ) -> Result<Self, InvalidLimit> {
         config.validate()?;
-        Ok(Self::from_valid(provider, identity, entropy, config))
+        Ok(Self::from_valid(provider, identity.into(), entropy, config))
     }
 
     /// Creates a transport with [`TcpConfig::default`], which is valid.
-    pub fn new(provider: P, identity: Ed25519Keypair, entropy: E) -> Self {
-        Self::from_valid(provider, identity, entropy, TcpConfig::default())
+    pub fn new(provider: P, identity: impl Into<Keypair>, entropy: E) -> Self {
+        Self::from_valid(provider, identity.into(), entropy, TcpConfig::default())
     }
 
     /// Builds the transport from a config that passed
     /// [`TcpConfig::validate`].
-    fn from_valid(provider: P, identity: Ed25519Keypair, entropy: E, config: TcpConfig) -> Self {
+    fn from_valid(provider: P, identity: Keypair, entropy: E, config: TcpConfig) -> Self {
         Self {
             provider,
             entropy,

@@ -6,25 +6,21 @@
 //! clock, or executor anywhere.
 
 use minip2p_core::platform::{Deadline, Now};
-use minip2p_identity::{Ed25519Keypair, PeerId};
+use minip2p_identity::{Keypair, PeerId};
 use minip2p_secure_mux::{
     KEEPALIVE_INTERVAL_MS, SecureMuxSession, SessionConfig, SessionError, SessionOutput,
     SessionRole, YamuxConfig, YamuxError,
 };
 use minip2p_transport::{Bytes, StreamId};
 
-fn session(
-    role: SessionRole,
-    identity: Ed25519Keypair,
-    expected: Option<&Ed25519Keypair>,
-) -> SecureMuxSession {
+fn session(role: SessionRole, identity: Keypair, expected: Option<&Keypair>) -> SecureMuxSession {
     session_with(role, identity, expected, YamuxConfig::default())
 }
 
 fn session_with(
     role: SessionRole,
-    identity: Ed25519Keypair,
-    expected: Option<&Ed25519Keypair>,
+    identity: Keypair,
+    expected: Option<&Keypair>,
     yamux: YamuxConfig,
 ) -> SecureMuxSession {
     let seed = match role {
@@ -97,8 +93,8 @@ fn stream_payloads(events: &[SessionOutput]) -> Vec<&[u8]> {
 }
 
 fn upgraded_pair() -> (SecureMuxSession, SecureMuxSession, PeerId, PeerId) {
-    let dialer_key = Ed25519Keypair::generate();
-    let listener_key = Ed25519Keypair::generate();
+    let dialer_key = Keypair::generate_ed25519();
+    let listener_key = Keypair::generate_ed25519();
     let (dialer_peer, listener_peer) = (dialer_key.peer_id(), listener_key.peer_id());
 
     let mut dialer = session(SessionRole::Initiator, dialer_key, Some(&listener_key));
@@ -112,8 +108,8 @@ fn upgraded_pair() -> (SecureMuxSession, SecureMuxSession, PeerId, PeerId) {
 
 #[test]
 fn two_sessions_complete_the_upgrade_and_authenticate_each_other() {
-    let dialer_key = Ed25519Keypair::generate();
-    let listener_key = Ed25519Keypair::generate();
+    let dialer_key = Keypair::generate_ed25519();
+    let listener_key = Keypair::generate_ed25519();
     let (dialer_peer, listener_peer) = (dialer_key.peer_id(), listener_key.peer_id());
 
     let mut dialer = session(SessionRole::Initiator, dialer_key, Some(&listener_key));
@@ -194,8 +190,8 @@ fn drive_until_listener_established(
 
 #[test]
 fn established_is_reported_before_any_stream_output() {
-    let dialer_key = Ed25519Keypair::generate();
-    let listener_key = Ed25519Keypair::generate();
+    let dialer_key = Keypair::generate_ed25519();
+    let listener_key = Keypair::generate_ed25519();
     let mut dialer = session(SessionRole::Initiator, dialer_key, Some(&listener_key));
     let mut listener = session(SessionRole::Responder, listener_key, None);
     dialer.start().expect("start");
@@ -382,9 +378,9 @@ fn a_remote_go_away_closes_the_substreams_it_takes_down() {
 
 #[test]
 fn a_mismatched_expected_peer_fails_the_handshake() {
-    let dialer_key = Ed25519Keypair::generate();
-    let listener_key = Ed25519Keypair::generate();
-    let impostor = Ed25519Keypair::generate();
+    let dialer_key = Keypair::generate_ed25519();
+    let listener_key = Keypair::generate_ed25519();
+    let impostor = Keypair::generate_ed25519();
 
     let mut dialer = session(SessionRole::Initiator, dialer_key, Some(&impostor));
     let mut listener = session(SessionRole::Responder, listener_key, None);
@@ -417,8 +413,8 @@ fn a_mismatched_expected_peer_fails_the_handshake() {
 
 #[test]
 fn stream_operations_before_the_upgrade_are_rejected() {
-    let dialer_key = Ed25519Keypair::generate();
-    let listener_key = Ed25519Keypair::generate();
+    let dialer_key = Keypair::generate_ed25519();
+    let listener_key = Keypair::generate_ed25519();
     let listener_peer = listener_key.peer_id();
     let mut dialer = session(SessionRole::Initiator, dialer_key, Some(&listener_key));
     let mut listener = session(SessionRole::Responder, listener_key, None);
@@ -478,8 +474,8 @@ fn out_of_range_stream_ids_are_rejected_rather_than_truncated() {
 
 #[test]
 fn a_session_that_fails_mid_batch_is_dead_and_stays_dead() {
-    let dialer_key = Ed25519Keypair::generate();
-    let listener_key = Ed25519Keypair::generate();
+    let dialer_key = Keypair::generate_ed25519();
+    let listener_key = Keypair::generate_ed25519();
 
     let strict = YamuxConfig {
         max_pending_control: 0,
@@ -569,8 +565,8 @@ fn stream_bytes_are_encrypted_only_when_pulled_and_full_wakes_writable() {
         control_stream_reserve: 0,
         ..YamuxConfig::default()
     };
-    let dialer_key = Ed25519Keypair::generate();
-    let listener_key = Ed25519Keypair::generate();
+    let dialer_key = Keypair::generate_ed25519();
+    let listener_key = Keypair::generate_ed25519();
     let mut dialer = session_with(
         SessionRole::Initiator,
         dialer_key,

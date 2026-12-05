@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use minip2p_core::platform::{EntropySource, StdEntropy};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_secure_mux::noise::{NoiseConfig, NoiseOutput, NoiseRole, NoiseSession};
 use minip2p_transport::ConnectionCloseReason;
 use minip2p_webtransport::LIBP2P_WEBTRANSPORT_PATH;
@@ -284,7 +284,7 @@ fn initiator() -> NoiseSession {
     let [static_secret, ephemeral_secret] = secrets;
     let mut noise = NoiseSession::new(NoiseConfig {
         role: NoiseRole::Initiator,
-        identity: Ed25519Keypair::generate(),
+        identity: Keypair::generate_ed25519(),
         static_secret,
         ephemeral_secret,
         expected_peer: None,
@@ -385,7 +385,7 @@ fn a_client_that_never_finishes_noise_times_out_without_connecting() {
 fn the_handshake_deadline_fires_once_and_a_disarmed_session_keeps_none() {
     use crate::webtransport::{WebTransportContext, WtClose, WtSession};
     let context = std::sync::Arc::new(WebTransportContext {
-        keypair: Ed25519Keypair::generate(),
+        keypair: Keypair::generate_ed25519(),
         certhashes: Vec::new(),
     });
     let armed_at = Instant::now();

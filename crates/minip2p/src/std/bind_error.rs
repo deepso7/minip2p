@@ -232,6 +232,11 @@ pub enum BindError {
     #[cfg(all(feature = "relay-server", feature = "quic"))]
     #[error("relay-mesh backbone QUIC transport: {0}")]
     RelayMesh(QuicBindError),
+    /// The public identity could not sign this node's relay-mesh member
+    /// proof.
+    #[cfg(all(feature = "relay-server", feature = "quic"))]
+    #[error("relay-mesh member proof: {0}")]
+    Signing(minip2p_identity::SignError),
     /// A transport could not start listening (a TCP listener's port in use,
     /// say).
     #[error("listen: {0}")]

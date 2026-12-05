@@ -34,7 +34,7 @@ fn builder_protocol_registers_for_stream_routing() {
         .bind()
         .expect("bind loopback endpoint");
 
-    let peer_id = Ed25519Keypair::generate().peer_id();
+    let peer_id = Keypair::generate_ed25519().peer_id();
     assert!(matches!(
         endpoint.open_stream(&peer_id, PROTOCOL),
         Err(Error::Swarm(SwarmError::NotConnected { .. }))
@@ -86,7 +86,7 @@ fn bind_errors_name_what_failed() {
     {
         let announce: Multiaddr = format!(
             "/ip4/198.51.100.7/udp/4001/quic-v1/p2p/{}",
-            Ed25519Keypair::generate().peer_id()
+            Keypair::generate_ed25519().peer_id()
         )
         .parse()
         .expect("announce address");
@@ -190,16 +190,16 @@ fn add_protocol_rejects_reserved_protocol_ids() {
 #[cfg(feature = "relay-server")]
 #[test]
 fn relay_mesh_is_checked_before_any_socket_opens() {
-    let public = Ed25519Keypair::generate();
+    let public = Keypair::generate_ed25519();
     let quic: Multiaddr = "/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap();
     let member = |transport: &str| {
         PeerAddr::new(
             transport.parse().unwrap(),
-            Ed25519Keypair::generate().peer_id(),
+            Keypair::generate_ed25519().peer_id(),
         )
         .unwrap()
     };
-    let mesh = |identity: &Ed25519Keypair, members| RelayMeshConfig {
+    let mesh = |identity: &Keypair, members| RelayMeshConfig {
         identity: identity.clone(),
         listen: vec![quic.clone()],
         members,
@@ -214,7 +214,7 @@ fn relay_mesh_is_checked_before_any_socket_opens() {
         Err(other) => panic!("expected an options error, got {other:?}"),
         Ok(_) => panic!("bound despite an invalid relay mesh"),
     };
-    let backbone = Ed25519Keypair::generate();
+    let backbone = Keypair::generate_ed25519();
 
     let error = bind(Endpoint::builder().relay_mesh(mesh(&backbone, Vec::new())));
     assert_eq!(error, EndpointOptionsError::RelayMeshWithoutServer);
@@ -295,8 +295,8 @@ fn relay_server_builder_rejects_structurally_invalid_addresses_immediately() {
 #[cfg(feature = "relay-server")]
 #[test]
 fn relay_server_builder_checks_announce_peer_against_fixed_identity_immediately() {
-    let identity = Ed25519Keypair::from_secret_key_bytes([91; 32]);
-    let other = Ed25519Keypair::from_secret_key_bytes([92; 32]).peer_id();
+    let identity = Keypair::from(crate::Ed25519Keypair::from_secret_key_bytes([91; 32]));
+    let other = crate::Ed25519Keypair::from_secret_key_bytes([92; 32]).peer_id();
     let address = format!("/ip4/127.0.0.1/udp/4001/quic-v1/p2p/{other}")
         .parse()
         .unwrap();

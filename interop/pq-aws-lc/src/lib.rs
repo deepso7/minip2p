@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use bytes::BytesMut;
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use quinn_proto::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn_proto::{
     ClientConfig, Connection, ConnectionHandle, DatagramEvent, Endpoint, EndpointConfig, Event,
@@ -51,7 +51,7 @@ pub fn group_names(groups: &[&'static dyn SupportedKxGroup]) -> Vec<NamedGroup> 
 
 /// A libp2p TLS certificate for `keypair` and its P-256 signing key.
 pub fn libp2p_identity(
-    keypair: &Ed25519Keypair,
+    keypair: &Keypair,
 ) -> (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
     let (cert, key) = minip2p_tls::generate_certificate(keypair).expect("libp2p certificate");
     (
@@ -153,7 +153,7 @@ impl ClientCertVerifier for AcceptAnything {
 /// A TLS 1.3 client on `provider`, presenting a fresh libp2p certificate.
 pub fn client_config(provider: CryptoProvider, alpn: &[u8]) -> rustls::ClientConfig {
     let provider = Arc::new(provider);
-    let identity = certified(&provider, libp2p_identity(&Ed25519Keypair::generate()));
+    let identity = certified(&provider, libp2p_identity(&Keypair::generate_ed25519()));
     let mut config = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .expect("tls13")
@@ -168,7 +168,7 @@ pub fn client_config(provider: CryptoProvider, alpn: &[u8]) -> rustls::ClientCon
 /// and requiring a client certificate.
 pub fn server_config(
     provider: CryptoProvider,
-    keypair: &Ed25519Keypair,
+    keypair: &Keypair,
     alpn: &[u8],
 ) -> rustls::ServerConfig {
     let provider = Arc::new(provider);

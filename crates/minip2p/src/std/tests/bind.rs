@@ -544,7 +544,7 @@ fn tcp_limits_and_namespace_reach_the_transport() {
         .expect("bind tcp endpoint");
     let target = PeerAddr::new(
         "/ip4/127.0.0.1/tcp/1".parse().expect("address"),
-        Ed25519Keypair::generate().peer_id(),
+        Keypair::generate_ed25519().peer_id(),
     )
     .expect("target");
 

@@ -15,7 +15,7 @@ use core::num::NonZeroUsize;
 use core::time::Duration;
 
 use minip2p_core::platform::EntropySource;
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_swarm::{SwarmBuilder, SwarmCore, SwarmTimeouts};
 use minip2p_transport::Transport;
 
@@ -144,7 +144,7 @@ impl CommonBuilder {
     /// capabilities out first; they go to Endpoint setup.
     pub(crate) fn into_parts(
         self,
-        keypair: &Ed25519Keypair,
+        keypair: &Keypair,
     ) -> Result<(SwarmBuilder, EngineParts), DriverError> {
         let mut acks = StreamAcks::default();
         for protocol in self.manual_ack_protocols {

@@ -38,7 +38,7 @@ fn connect_without_a_transport_for_the_address_is_no_usable_route() {
         .expect("quic listen address")
         .bind()
         .expect("bind");
-    let target = tcp_peer_addr(Ed25519Keypair::generate().peer_id(), 9);
+    let target = tcp_peer_addr(Keypair::generate_ed25519().peer_id(), 9);
     let id = endpoint.connect(target.clone()).expect("admitted");
     match connect_outcome(&mut endpoint, id) {
         ConnectOutcome::Failed(ConnectFailure::NoUsableRoute { candidates, .. }) => {
@@ -116,7 +116,7 @@ fn a_stalled_lookup_does_not_hold_up_other_attempts() {
     let (lookup, started, _answer) = stalling_lookup();
     with_lookup(&mut dialer, lookup);
 
-    let stalled_peer = Ed25519Keypair::generate().peer_id();
+    let stalled_peer = Keypair::generate_ed25519().peer_id();
     let stalled = dialer
         .connect(named(
             &PeerAddr::new(addr.transport().clone(), stalled_peer).expect("addr"),
@@ -162,7 +162,7 @@ fn attempts_naming_one_host_share_a_lookup_and_its_failure() {
     let mut dialer = quic_endpoint();
     let (lookup, started, answer) = stalling_lookup();
     with_lookup(&mut dialer, lookup);
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     let target = |text: &str| PeerAddr::new(text.parse().expect("addr"), peer).expect("peer addr");
 
     let first = dialer
@@ -216,7 +216,7 @@ fn a_resolver_wake_and_a_queued_event_in_one_batch_both_arrive() {
     let mut dialer = quic_endpoint();
     let (lookup, started, answer) = stalling_lookup();
     with_lookup(&mut dialer, lookup);
-    let peer = Ed25519Keypair::generate().peer_id();
+    let peer = Keypair::generate_ed25519().peer_id();
     let named_target = PeerAddr::new(
         "/dns/gone.invalid/udp/4001/quic-v1".parse().expect("addr"),
         peer,
@@ -229,7 +229,7 @@ fn a_resolver_wake_and_a_queued_event_in_one_batch_both_arrive() {
         .send(Err("NXDOMAIN".to_string()))
         .expect("lookup waiting");
     std::thread::sleep(Duration::from_millis(100));
-    let other = Ed25519Keypair::generate().peer_id();
+    let other = Keypair::generate_ed25519().peer_id();
     dialer.engine.events.push_back(EndpointEvent::PingFailed {
         peer_id: other,
         conn_id: ConnectionId::new(1),
@@ -305,7 +305,7 @@ fn an_answer_after_the_deadline_leaves_the_attempt_timed_out() {
     with_lookup(&mut dialer, lookup);
     let target = PeerAddr::new(
         "/dns/slow.invalid/udp/4001/quic-v1".parse().expect("addr"),
-        Ed25519Keypair::generate().peer_id(),
+        Keypair::generate_ed25519().peer_id(),
     )
     .expect("peer addr");
 

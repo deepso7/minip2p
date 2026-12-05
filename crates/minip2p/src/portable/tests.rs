@@ -190,7 +190,7 @@ impl MdnsIo for BrokenMdns {
 #[cfg(feature = "mdns")]
 #[test]
 fn abandoning_a_stream_closed_in_held_events_drops_them() {
-    let identity = Ed25519Keypair::from_secret_key_bytes([7; 32]);
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([7; 32]));
     let mut endpoint = PortableEndpointBuilder::new(&identity, ZeroEntropy, ManualClock::default())
         .mdns(BrokenMdns, MdnsConfig::default())
         .build(NoopTransport)
@@ -234,7 +234,7 @@ fn abandoning_a_stream_closed_in_held_events_drops_them() {
 #[cfg(feature = "mdns")]
 #[test]
 fn a_failing_mdns_carrier_is_an_event_not_a_poll_error() {
-    let identity = Ed25519Keypair::from_secret_key_bytes([7; 32]);
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([7; 32]));
     let mut endpoint = PortableEndpointBuilder::new(&identity, ZeroEntropy, ManualClock::default())
         .mdns(BrokenMdns, MdnsConfig::default())
         .build(NoopTransport)
@@ -287,7 +287,7 @@ fn a_failing_mdns_carrier_is_an_event_not_a_poll_error() {
 #[cfg(feature = "mdns")]
 #[test]
 fn a_failed_goodbye_is_an_event_from_shutdown() {
-    let identity = Ed25519Keypair::from_secret_key_bytes([7; 32]);
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([7; 32]));
     let mut endpoint = PortableEndpointBuilder::new(&identity, ZeroEntropy, ManualClock::default())
         .mdns(BrokenMdns, MdnsConfig::default())
         .build(NoopTransport)
@@ -306,7 +306,7 @@ fn a_failed_goodbye_is_an_event_from_shutdown() {
 
 #[test]
 fn builder_protocols_are_numbered_by_first_registration() {
-    let identity = Ed25519Keypair::from_secret_key_bytes([7; 32]);
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([7; 32]));
     let endpoint = PortableEndpointBuilder::new(&identity, ZeroEntropy, ManualClock::default())
         .protocol("/a/1")
         .manual_ack_protocol("/b/1")
@@ -319,7 +319,7 @@ fn builder_protocols_are_numbered_by_first_registration() {
 
 #[test]
 fn portable_builder_constructs_a_protocol_ready_endpoint() {
-    let identity = Ed25519Keypair::from_secret_key_bytes([7; 32]);
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([7; 32]));
     let mut endpoint = PortableEndpointBuilder::new(&identity, ZeroEntropy, ManualClock::default())
         .protocol("/example/1.0.0")
         .build(NoopTransport)
@@ -368,7 +368,7 @@ fn portable_builder_constructs_a_protocol_ready_endpoint() {
 /// replaced, and closed connections have no info.
 #[test]
 fn every_established_connection_has_its_own_path() {
-    let identity = Ed25519Keypair::from_secret_key_bytes([31; 32]);
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([31; 32]));
     let peer = Ed25519Keypair::from_secret_key_bytes([32; 32]).peer_id();
     let relay = Ed25519Keypair::from_secret_key_bytes([33; 32]).peer_id();
     let circuit = ConnectionId::namespaced(ConnectionNamespace::CIRCUIT, 1).expect("id");
@@ -447,7 +447,7 @@ fn every_established_connection_has_its_own_path() {
 /// connection is replaced before the application reads the terminal.
 #[test]
 fn a_settled_attempt_keeps_its_path_after_the_connection_is_replaced() {
-    let identity = Ed25519Keypair::from_secret_key_bytes([36; 32]);
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([36; 32]));
     let peer = Ed25519Keypair::from_secret_key_bytes([37; 32]).peer_id();
     let relay = Ed25519Keypair::from_secret_key_bytes([38; 32]).peer_id();
     let circuit = ConnectionId::namespaced(ConnectionNamespace::CIRCUIT, 1).expect("id");
@@ -508,8 +508,8 @@ fn a_settled_attempt_keeps_its_path_after_the_connection_is_replaced() {
 /// the protocols the peer advertised on it.
 #[test]
 fn connection_info_reports_protocols_once_identified() {
-    let a_identity = Ed25519Keypair::from_secret_key_bytes([34; 32]);
-    let b_identity = Ed25519Keypair::from_secret_key_bytes([35; 32]);
+    let a_identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([34; 32]));
+    let b_identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([35; 32]));
     let (a_transport, b_transport) =
         InMemoryTransport::pair(a_identity.peer_id(), b_identity.peer_id());
     let conn_id = a_transport.connection_id();
@@ -542,8 +542,8 @@ fn connection_info_reports_protocols_once_identified() {
 
 #[test]
 fn portable_stats_count_identify_ready_peers() {
-    let a_identity = Ed25519Keypair::from_secret_key_bytes([11; 32]);
-    let b_identity = Ed25519Keypair::from_secret_key_bytes([12; 32]);
+    let a_identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([11; 32]));
+    let b_identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([12; 32]));
     let (a_transport, b_transport) =
         InMemoryTransport::pair(a_identity.peer_id(), b_identity.peer_id());
     let mut a = PortableEndpointBuilder::new(&a_identity, ZeroEntropy, ManualClock::default())
@@ -574,8 +574,8 @@ fn portable_stats_count_identify_ready_peers() {
 
 #[test]
 fn portable_connect_settles_when_the_peer_is_already_connected() {
-    let a_identity = Ed25519Keypair::from_secret_key_bytes([21; 32]);
-    let b_identity = Ed25519Keypair::from_secret_key_bytes([22; 32]);
+    let a_identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([21; 32]));
+    let b_identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([22; 32]));
     let (a_transport, b_transport) =
         InMemoryTransport::pair(a_identity.peer_id(), b_identity.peer_id());
     let mut a = PortableEndpointBuilder::new(&a_identity, ZeroEntropy, ManualClock::default())
@@ -617,7 +617,7 @@ fn portable_connect_settles_when_the_peer_is_already_connected() {
 
 #[test]
 fn portable_shutdown_closes_established_peers_and_releases_the_endpoint() {
-    let identity = Ed25519Keypair::from_secret_key_bytes([9; 32]);
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([9; 32]));
     let remote = Ed25519Keypair::from_secret_key_bytes([10; 32]).peer_id();
     let address: Multiaddr = "/ip4/127.0.0.1/tcp/4001".parse().expect("address");
     let conn_id = ConnectionId::new(1);
@@ -670,7 +670,7 @@ fn portable_shutdown_closes_established_peers_and_releases_the_endpoint() {
 /// error, and lists the connection the transport drop abandons.
 #[test]
 fn a_failed_shutdown_still_reports_its_events_errors_and_unfinished() {
-    let identity = Ed25519Keypair::from_secret_key_bytes([13; 32]);
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([13; 32]));
     let remote = Ed25519Keypair::from_secret_key_bytes([14; 32]).peer_id();
     let address: Multiaddr = "/ip4/127.0.0.1/tcp/4001".parse().expect("address");
     let conn_id = ConnectionId::new(1);
@@ -729,7 +729,7 @@ impl Clock for CountingClock {
 /// final drive left the peer connected) each sample the clock once.
 #[test]
 fn poll_and_close_each_sample_the_clock_once() {
-    let identity = Ed25519Keypair::from_secret_key_bytes([15; 32]);
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([15; 32]));
     let remote = Ed25519Keypair::from_secret_key_bytes([16; 32]).peer_id();
     let address: Multiaddr = "/ip4/127.0.0.1/tcp/4001".parse().expect("address");
     let transport = RecordingTransport {
@@ -772,7 +772,7 @@ fn smoltcp_shutdown_returns_gossipsub_events_still_in_the_agent() {
     use smoltcp::phy::{Loopback, Medium};
     use smoltcp::wire::HardwareAddress;
 
-    let identity = Ed25519Keypair::from_secret_key_bytes([70; 32]);
+    let identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([70; 32]));
     let mut device = Loopback::new(Medium::Ip);
     let interface = Interface::new(
         Config::new(HardwareAddress::Ip),

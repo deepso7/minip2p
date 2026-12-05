@@ -85,7 +85,7 @@ fn main() {
 
     let mut responder = NoiseSession::new(NoiseConfig {
         role: NoiseRole::Responder,
-        identity: Ed25519Keypair::from_secret_key_bytes([21; 32]),
+        identity: Ed25519Keypair::from_secret_key_bytes([21; 32]).into(),
         static_secret: [22; 32],
         ephemeral_secret: [23; 32],
         expected_peer: None,

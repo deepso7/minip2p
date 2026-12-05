@@ -1,4 +1,5 @@
 use super::*;
+use minip2p_identity::Ed25519Keypair;
 use minip2p_multistream_select::{MultistreamOutput, MultistreamSelect};
 use minip2p_secure_mux::noise::{
     NOISE_PROTOCOL_ID, NoiseConfig, NoiseOutput, NoiseRole, NoiseSession,
@@ -278,8 +279,8 @@ fn established<T, E>(transport: &CircuitTransport<T, E>, id: ConnectionId) -> bo
         .is_some_and(|circuit| circuit.session.is_established())
 }
 
-fn identity(seed: u8) -> Ed25519Keypair {
-    Ed25519Keypair::from_secret_key_bytes([seed; 32])
+fn identity(seed: u8) -> Keypair {
+    Keypair::from(Ed25519Keypair::from_secret_key_bytes([seed; 32]))
 }
 
 fn setup_pair_with_yamux_config(

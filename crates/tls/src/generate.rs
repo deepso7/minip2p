@@ -2,7 +2,7 @@
 //!
 //! Generates a self-signed X.509 certificate with an embedded libp2p Public
 //! Key Extension. The certificate uses an ephemeral ECDSA P-256 key for
-//! signing, while the libp2p host identity (Ed25519) is carried in the
+//! signing, while the libp2p host identity (a [`Keypair`]) is carried in the
 //! extension.
 //!
 //! The core function [`generate_certificate_with_rng`] is `no_std + alloc`
@@ -15,7 +15,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use der::Encode;
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use p256::ecdsa::SigningKey;
 use p256::elliptic_curve::Generate;
 use rand_core::CryptoRng;
@@ -29,7 +29,7 @@ use x509_cert::time::Validity;
 
 use crate::{SIGNATURE_PREFIX, TlsError};
 
-/// Generates a libp2p TLS certificate from an Ed25519 host keypair using OS
+/// Generates a libp2p TLS certificate from a host keypair using OS
 /// randomness and a validity window from one hour ago to 100 years from now.
 ///
 /// NotBefore is backdated (as go-libp2p does) because verifiers reject a
@@ -42,7 +42,7 @@ use crate::{SIGNATURE_PREFIX, TlsError};
 /// X.509 certificate and `private_key_der` is the DER-encoded PKCS#8
 /// ephemeral private key.
 #[cfg(feature = "std")]
-pub fn generate_certificate(keypair: &Ed25519Keypair) -> Result<(Vec<u8>, Vec<u8>), TlsError> {
+pub fn generate_certificate(keypair: &Keypair) -> Result<(Vec<u8>, Vec<u8>), TlsError> {
     use core::time::Duration;
     use x509_cert::time::Time;
 
@@ -61,7 +61,7 @@ pub fn generate_certificate(keypair: &Ed25519Keypair) -> Result<(Vec<u8>, Vec<u8
     generate_certificate_with_rng(keypair, validity, &mut rng)
 }
 
-/// Generates a libp2p TLS certificate from an Ed25519 host keypair.
+/// Generates a libp2p TLS certificate from a host keypair.
 ///
 /// `no_std + alloc` compatible — the caller provides the certificate validity
 /// period and a CSPRNG source.
@@ -70,7 +70,7 @@ pub fn generate_certificate(keypair: &Ed25519Keypair) -> Result<(Vec<u8>, Vec<u8
 /// X.509 certificate and `private_key_der` is the DER-encoded PKCS#8
 /// ephemeral private key.
 pub fn generate_certificate_with_rng(
-    keypair: &Ed25519Keypair,
+    keypair: &Keypair,
     validity: Validity,
     rng: &mut (impl CryptoRng + ?Sized),
 ) -> Result<(Vec<u8>, Vec<u8>), TlsError> {
@@ -81,7 +81,7 @@ pub fn generate_certificate_with_rng(
 /// libp2p extension. Production callers pass none; tests use it to craft
 /// certificates the verifier must reject.
 pub(crate) fn build_certificate(
-    keypair: &Ed25519Keypair,
+    keypair: &Keypair,
     validity: Validity,
     rng: &mut (impl CryptoRng + ?Sized),
     extra_extensions: &[Extension],
@@ -103,7 +103,7 @@ pub(crate) fn build_certificate(
     let mut sign_message = Vec::with_capacity(SIGNATURE_PREFIX.len() + spki_der.len());
     sign_message.extend_from_slice(SIGNATURE_PREFIX);
     sign_message.extend_from_slice(spki_der);
-    let host_signature = keypair.sign(&sign_message);
+    let host_signature = keypair.sign(&sign_message).map_err(gen_err)?;
 
     let public_key_protobuf = keypair.public_key().encode_protobuf();
     let signed_key_der =
@@ -239,6 +239,8 @@ mod tests {
 
     use x509_cert::time::Time;
 
+    use minip2p_identity::Ed25519Keypair;
+
     use super::*;
     use crate::test_rng::TestRng;
     use crate::verify::verify_libp2p_certificate;
@@ -251,14 +253,14 @@ mod tests {
         Validity::new(Time::from(not_before), Time::from(not_after))
     }
 
-    fn generate_test_certificate(keypair: &Ed25519Keypair, seed: u64) -> (Vec<u8>, Vec<u8>) {
+    fn generate_test_certificate(keypair: &Keypair, seed: u64) -> (Vec<u8>, Vec<u8>) {
         let mut rng = TestRng(seed);
         generate_certificate_with_rng(keypair, test_validity(), &mut rng).expect("must generate")
     }
 
     #[test]
     fn round_trip_generate_and_verify() {
-        let keypair = Ed25519Keypair::from_secret_key_bytes([7u8; 32]);
+        let keypair = Keypair::from(Ed25519Keypair::from_secret_key_bytes([7u8; 32]));
         let (cert_der, _key_der) = generate_test_certificate(&keypair, 1);
 
         let peer_id = verify_libp2p_certificate(&cert_der, Duration::from_secs(1_700_000_000))
@@ -268,8 +270,8 @@ mod tests {
 
     #[test]
     fn different_keypairs_produce_different_peer_ids() {
-        let kp1 = Ed25519Keypair::from_secret_key_bytes([1u8; 32]);
-        let kp2 = Ed25519Keypair::from_secret_key_bytes([2u8; 32]);
+        let kp1 = Keypair::from(Ed25519Keypair::from_secret_key_bytes([1u8; 32]));
+        let kp2 = Keypair::from(Ed25519Keypair::from_secret_key_bytes([2u8; 32]));
 
         let (cert1, _) = generate_test_certificate(&kp1, 11);
         let (cert2, _) = generate_test_certificate(&kp2, 22);
@@ -285,7 +287,7 @@ mod tests {
     #[cfg(feature = "std")]
     #[test]
     fn generated_certificate_accepts_verifier_clock_slightly_behind() {
-        let keypair = Ed25519Keypair::from_secret_key_bytes([5u8; 32]);
+        let keypair = Keypair::from(Ed25519Keypair::from_secret_key_bytes([5u8; 32]));
         let (cert_der, _) = generate_certificate(&keypair).expect("must generate");
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

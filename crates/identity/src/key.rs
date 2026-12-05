@@ -9,7 +9,10 @@ use ed25519_dalek::{Signature, VerifyingKey};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u64)]
+#[non_exhaustive]
 /// Key type values used by libp2p key protobuf wrappers.
+///
+/// `#[non_exhaustive]`: matches outside this crate need a wildcard arm.
 pub enum KeyType {
     /// RSA key (protobuf field value 0).
     Rsa = 0,
@@ -139,11 +142,27 @@ impl PublicKey {
         })
     }
 
-    /// Verifies an Ed25519 signature against this public key.
+    /// Returns the signature length this key's verifier accepts, or `None`
+    /// when this build cannot verify the key type.
+    pub fn expected_signature_len(&self) -> Option<usize> {
+        match self.key_type {
+            #[cfg(feature = "ed25519")]
+            KeyType::Ed25519 => Some(64),
+            _ => None,
+        }
+    }
+
+    /// Returns whether signatures under this key resist a quantum attacker.
+    pub fn is_pq(&self) -> bool {
+        false
+    }
+
+    /// Verifies `signature` over `message` against this public key.
     ///
-    /// Currently only Ed25519 verification is supported.
+    /// Currently only Ed25519 verification is supported; a signature of the
+    /// wrong length fails with [`VerifyError::InvalidSignatureLength`].
     #[cfg(feature = "ed25519")]
-    pub fn verify(&self, message: &[u8], signature: &[u8; 64]) -> Result<(), VerifyError> {
+    pub fn verify(&self, message: &[u8], signature: &[u8]) -> Result<(), VerifyError> {
         match self.key_type {
             KeyType::Ed25519 => {
                 let public_key_bytes: &[u8; 32] = match self.data.as_slice().try_into() {
@@ -159,6 +178,12 @@ impl PublicKey {
                     Err(_) => return Err(VerifyError::InvalidEd25519PublicKey),
                 };
 
+                let Ok(signature) = <&[u8; 64]>::try_from(signature) else {
+                    return Err(VerifyError::InvalidSignatureLength {
+                        expected: 64,
+                        actual: signature.len(),
+                    });
+                };
                 let signature = Signature::from_bytes(signature);
 
                 if verifying_key.verify_strict(message, &signature).is_err() {
@@ -221,6 +246,8 @@ pub enum VerifyError {
     InvalidEd25519PublicKeyLength { actual: usize },
     #[error("invalid ed25519 public key bytes")]
     InvalidEd25519PublicKey,
+    #[error("invalid signature length: expected {expected}, got {actual}")]
+    InvalidSignatureLength { expected: usize, actual: usize },
     #[error("signature verification failed")]
     InvalidSignature,
 }
@@ -292,5 +319,36 @@ mod tests {
             .expect_err("unsupported key type must fail");
 
         assert_eq!(err, VerifyError::UnsupportedKeyType(KeyType::Rsa));
+    }
+
+    #[cfg(feature = "ed25519")]
+    #[test]
+    fn rejects_wrong_length_signature() {
+        let keypair = Ed25519Keypair::from_secret_key_bytes([12u8; 32]);
+        let signature = keypair.sign(b"msg");
+
+        let err = keypair
+            .public_key()
+            .verify(b"msg", &signature[..63])
+            .expect_err("short signature must fail");
+        assert_eq!(
+            err,
+            VerifyError::InvalidSignatureLength {
+                expected: 64,
+                actual: 63
+            }
+        );
+    }
+
+    #[test]
+    fn expected_signature_len_follows_key_type() {
+        let rsa = PublicKey::new(KeyType::Rsa, vec![1, 2, 3, 4]);
+        assert_eq!(rsa.expected_signature_len(), None);
+        assert!(!rsa.is_pq());
+        #[cfg(feature = "ed25519")]
+        assert_eq!(
+            PublicKey::new(KeyType::Ed25519, vec![0; 32]).expected_signature_len(),
+            Some(64)
+        );
     }
 }

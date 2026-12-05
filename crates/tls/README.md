@@ -6,7 +6,7 @@ Implements the [libp2p TLS spec](https://github.com/libp2p/specs/blob/master/tls
 
 ## What it does
 
-- **Certificate generation**: creates a self-signed X.509 certificate with an ephemeral ECDSA P-256 signing key and a libp2p Public Key Extension (OID `1.3.6.1.4.1.53594.1.1`) carrying the Ed25519 host identity. The `std` wrapper backdates NotBefore by one hour, so a verifier whose clock runs slightly behind still accepts a fresh certificate.
+- **Certificate generation**: creates a self-signed X.509 certificate with an ephemeral ECDSA P-256 signing key and a libp2p Public Key Extension (OID `1.3.6.1.4.1.53594.1.1`) carrying the host identity, signed by its `Keypair` (`generate_certificate*` and `webtransport_certificate` take `&Keypair`; a key that cannot sign is `TlsError::CertificateGeneration`). The `std` wrapper backdates NotBefore by one hour, so a verifier whose clock runs slightly behind still accepts a fresh certificate.
 - **Certificate verification**: parses a peer's DER-encoded certificate, verifies the self-signature, and derives the remote peer's `PeerId` from the extension's host-key signature. It rejects a certificate that is expired or not yet valid, carries the libp2p extension more than once, or carries any other critical extension. Each rejection is a distinct `TlsError` variant.
 
 The crate reads no clock, so the caller passes the current time:

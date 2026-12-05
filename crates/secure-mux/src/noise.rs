@@ -22,7 +22,7 @@ use core::fmt;
 
 use cipher::CipherState;
 use handshake::{HandshakeResult, HandshakeState};
-use minip2p_identity::{Ed25519Keypair, PeerId, PublicKey};
+use minip2p_identity::{Keypair, PeerId, PublicKey, SignError};
 use thiserror::Error;
 
 pub(crate) use cipher::TAG_LEN;
@@ -52,8 +52,8 @@ pub enum NoiseRole {
 pub struct NoiseConfig {
     /// Handshake role for this side.
     pub role: NoiseRole,
-    /// Long-term libp2p Ed25519 identity used to authenticate the Noise static key.
-    pub identity: Ed25519Keypair,
+    /// Long-term libp2p identity used to authenticate the Noise static key.
+    pub identity: Keypair,
     /// Fresh X25519 static secret for this session.
     pub static_secret: [u8; 32],
     /// Fresh X25519 ephemeral secret for this session.
@@ -133,6 +133,9 @@ pub enum NoiseError {
     /// The signature binding the identity key to the Noise static key failed.
     #[error("invalid identity signature in Noise payload")]
     InvalidIdentitySignature,
+    /// The local identity could not sign the handshake payload.
+    #[error("Noise identity signing failed: {0}")]
+    SigningFailed(SignError),
     /// The verified identity did not equal the peer expected by the caller.
     #[error("Noise peer identity does not match the expected peer")]
     IdentityMismatch,
@@ -383,6 +386,8 @@ impl NoiseSession {
 
 #[cfg(test)]
 mod tests {
+    use minip2p_identity::Ed25519Keypair;
+
     use super::*;
 
     struct Pair {
@@ -394,8 +399,8 @@ mod tests {
 
     impl Pair {
         fn new() -> Self {
-            let initiator_identity = Ed25519Keypair::from_secret_key_bytes([1; 32]);
-            let responder_identity = Ed25519Keypair::from_secret_key_bytes([2; 32]);
+            let initiator_identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([1; 32]));
+            let responder_identity = Keypair::from(Ed25519Keypair::from_secret_key_bytes([2; 32]));
             let initiator_peer = initiator_identity.peer_id();
             let responder_peer = responder_identity.peer_id();
             Self {
@@ -466,7 +471,7 @@ mod tests {
         let mut pair = Pair::new();
         pair.initiator = NoiseSession::new(NoiseConfig {
             role: NoiseRole::Initiator,
-            identity: Ed25519Keypair::from_secret_key_bytes([1; 32]),
+            identity: Ed25519Keypair::from_secret_key_bytes([1; 32]).into(),
             static_secret: [3; 32],
             ephemeral_secret: [4; 32],
             expected_peer: Some(pair.responder_peer),
@@ -474,7 +479,7 @@ mod tests {
         });
         pair.responder = NoiseSession::new(NoiseConfig {
             role: NoiseRole::Responder,
-            identity: Ed25519Keypair::from_secret_key_bytes([2; 32]),
+            identity: Ed25519Keypair::from_secret_key_bytes([2; 32]).into(),
             static_secret: [5; 32],
             ephemeral_secret: [6; 32],
             expected_peer: Some(pair.initiator_peer),
@@ -606,7 +611,7 @@ mod tests {
         let mut pair = Pair::new();
         pair.initiator = NoiseSession::new(NoiseConfig {
             role: NoiseRole::Initiator,
-            identity: Ed25519Keypair::from_secret_key_bytes([1; 32]),
+            identity: Ed25519Keypair::from_secret_key_bytes([1; 32]).into(),
             static_secret: [3; 32],
             ephemeral_secret: [4; 32],
             expected_peer: Some(Ed25519Keypair::from_secret_key_bytes([99; 32]).peer_id()),
@@ -733,7 +738,7 @@ mod tests {
     fn config_debug_redacts_x25519_secrets() {
         let config = NoiseConfig {
             role: NoiseRole::Initiator,
-            identity: Ed25519Keypair::from_secret_key_bytes([1; 32]),
+            identity: Ed25519Keypair::from_secret_key_bytes([1; 32]).into(),
             static_secret: [0xaa; 32],
             ephemeral_secret: [0xbb; 32],
             expected_peer: None,

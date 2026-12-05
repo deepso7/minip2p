@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 
 use minip2p_core::platform::{EntropyError, EntropySource, Now};
 use minip2p_core::{Multiaddr, PeerAddr};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::{Ed25519Keypair, Keypair};
 use minip2p_relay_server::mesh::{
     DIRECTORY_PROTOCOL_ID, MEMBER_ACCEPT, MEMBER_PROTOCOL_ID, MeshConfig, register_backbone_roles,
     sign_member_proof,
@@ -130,15 +130,16 @@ fn proposals(swarm: &Backbone, conn_id: ConnectionId, protocol: &str) -> usize {
 
 #[test]
 fn proofs_completing_in_the_poll_that_replaces_the_connection_promote_nothing() {
-    let backbone = Ed25519Keypair::from_secret_key_bytes([3; 32]);
-    let remote = Ed25519Keypair::from_secret_key_bytes([4; 32]);
+    let backbone = Keypair::from(Ed25519Keypair::from_secret_key_bytes([3; 32]));
+    let remote = Keypair::from(Ed25519Keypair::from_secret_key_bytes([4; 32]));
     let mut swarm = SwarmBuilder::new(&backbone)
         .simultaneous_dial_window_ms(0)
         .build_core(ScriptedTransport::default(), ZeroEntropy)
         .expect("swarm");
     register_backbone_roles(&mut swarm).expect("roles");
     let mut config = unlimited_rates();
-    config.mesh = Some(MeshConfig::new(&relay_identity(), &backbone.peer_id()));
+    config.mesh =
+        Some(MeshConfig::new(&relay_identity(), &backbone.peer_id()).expect("ed25519 signs"));
     let mut agent = RelayServerAgent::new(relay_peer(), config).expect("agent");
 
     let conn = |sequence| {
@@ -154,7 +155,7 @@ fn proofs_completing_in_the_poll_that_replaces_the_connection_promote_nothing() 
     };
     swarm.transport_mut().events.push_back(connected(first));
     drive(&mut swarm, &mut agent, 0);
-    let proof = sign_member_proof(&relay_identity(), &remote.peer_id());
+    let proof = sign_member_proof(&relay_identity(), &remote.peer_id()).expect("ed25519 signs");
 
     let outbound = prove_remote(&mut swarm, &mut agent, first, &proof, 10);
     swarm.transport_mut().events.extend(

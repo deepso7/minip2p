@@ -63,7 +63,8 @@ pub use writes::{BINDING_WRITE_BUDGET, map_send_error, send_whole};
 use std::str::FromStr;
 
 use minip2p::{
-    ConnectionId, Ed25519Keypair, Multiaddr, PeerAddr, PeerId, Protocol, StreamId, StreamKey,
+    ConnectionId, Ed25519Keypair, Keypair, Multiaddr, PeerAddr, PeerId, Protocol, StreamId,
+    StreamKey,
 };
 
 #[cfg(feature = "uniffi")]
@@ -124,9 +125,9 @@ pub fn parse_direct_peer_addr(address: &str) -> Result<PeerAddr, FfiError> {
     Ok(peer_addr)
 }
 
-/// Builds the Ed25519 identity from raw secret key material supplied by a
-/// binding, which must be exactly 32 bytes.
-pub fn keypair_from_bytes(secret_key: Vec<u8>) -> Result<Ed25519Keypair, FfiError> {
+/// Builds the host identity from raw Ed25519 secret key material supplied by
+/// a binding, which must be exactly 32 bytes.
+pub fn keypair_from_bytes(secret_key: Vec<u8>) -> Result<Keypair, FfiError> {
     let secret_key: [u8; SECRET_KEY_LENGTH] =
         secret_key
             .try_into()
@@ -136,5 +137,5 @@ pub fn keypair_from_bytes(secret_key: Vec<u8>) -> Result<Ed25519Keypair, FfiErro
                     value.len()
                 ),
             })?;
-    Ok(Ed25519Keypair::from_secret_key_bytes(secret_key))
+    Ok(Ed25519Keypair::from_secret_key_bytes(secret_key).into())
 }

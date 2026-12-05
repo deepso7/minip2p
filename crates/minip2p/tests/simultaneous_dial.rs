@@ -7,9 +7,8 @@
 use std::time::{Duration, Instant};
 
 use minip2p::{
-    ConnectOutcome, Deadline, Ed25519Keypair, Endpoint, EndpointBuilder, EndpointEvent,
-    ManualClock, Multiaddr, Now, PeerAddr, PeerId, PortableEndpoint, PortableEndpointBuilder,
-    StreamId,
+    ConnectOutcome, Deadline, Endpoint, EndpointBuilder, EndpointEvent, Keypair, ManualClock,
+    Multiaddr, Now, PeerAddr, PeerId, PortableEndpoint, PortableEndpointBuilder, StreamId,
 };
 use minip2p_core::platform::{Clock, StdClock, StdEntropy};
 use minip2p_quic::{QuicNodeConfig, QuicTransport};
@@ -28,11 +27,11 @@ const TIE_BREAK_WINDOW: Duration = Duration::from_millis(250);
 /// Comfortably past [`TIE_BREAK_WINDOW`].
 const PAST_TIE_BREAK_WINDOW: Duration = Duration::from_millis(500);
 
-fn bind(listen: &str, key: Ed25519Keypair) -> Endpoint {
+fn bind(listen: &str, key: Keypair) -> Endpoint {
     bind_with(Endpoint::builder(), listen, key)
 }
 
-fn bind_with(builder: EndpointBuilder, listen: &str, key: Ed25519Keypair) -> Endpoint {
+fn bind_with(builder: EndpointBuilder, listen: &str, key: Keypair) -> Endpoint {
     builder
         .identity(key)
         .listen_on(listen)
@@ -42,7 +41,7 @@ fn bind_with(builder: EndpointBuilder, listen: &str, key: Ed25519Keypair) -> End
 }
 
 /// [`bind`] on QUIC with the short [`TIE_BREAK_WINDOW`].
-fn bind_short_window(key: Ed25519Keypair) -> Endpoint {
+fn bind_short_window(key: Keypair) -> Endpoint {
     bind_with(
         Endpoint::builder().simultaneous_dial_window(TIE_BREAK_WINDOW),
         QUIC,
@@ -73,8 +72,8 @@ fn pinged(events: &[EndpointEvent], peer: &PeerId) -> bool {
 /// `ephemeral_dial_ports` is true when a dial leaves from a port other than
 /// the listener's (TCP), so the kept connection's addresses show who dialed.
 fn simultaneous_connect_keeps_one_shared_connection(listen: &str, ephemeral_dial_ports: bool) {
-    let mut a = bind(listen, Ed25519Keypair::generate());
-    let mut b = bind(listen, Ed25519Keypair::generate());
+    let mut a = bind(listen, Keypair::generate_ed25519());
+    let mut b = bind(listen, Keypair::generate_ed25519());
     let a_addr = a.listen().expect("a listens");
     let b_addr = b.listen().expect("b listens");
     let (a_peer, b_peer) = (*a.peer_id(), *b.peer_id());
@@ -310,7 +309,7 @@ impl<T: Transport> Transport for ReverseFirstTwo<T> {
 /// connection it settled on just before its other dial lands and replaces
 /// it -- a disconnect and reconnect, but on the connection both keep.
 fn duplicate_candidates_keep_one_shared_connection<T: Transport>(
-    transport: impl Fn(&Ed25519Keypair) -> T,
+    transport: impl Fn(&Keypair) -> T,
     listen: impl Fn(&T) -> Multiaddr,
     seamless: bool,
 ) {
@@ -320,12 +319,12 @@ fn duplicate_candidates_keep_one_shared_connection<T: Transport>(
 }
 
 fn duplicate_candidates_run<T: Transport>(
-    transport: &impl Fn(&Ed25519Keypair) -> T,
+    transport: &impl Fn(&Keypair) -> T,
     listen: &impl Fn(&T) -> Multiaddr,
     seamless: bool,
     reverse: bool,
 ) {
-    let (a_key, b_key) = (Ed25519Keypair::generate(), Ed25519Keypair::generate());
+    let (a_key, b_key) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
     let mut a = PortableEndpointBuilder::new(&a_key, StdEntropy, ManualClock::default())
         .build(transport(&a_key))
         .expect("a builds");
@@ -470,7 +469,7 @@ fn duplicate_tcp_candidates_keep_one_shared_connection() {
 /// when A is the lower peer, whose own dial would win a simultaneous dial.
 fn reconnect_after_silent_death(a_is_lower: bool) {
     let (a_key, b_key) = loop {
-        let (a_key, b_key) = (Ed25519Keypair::generate(), Ed25519Keypair::generate());
+        let (a_key, b_key) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
         if (a_key.peer_id() < b_key.peer_id()) == a_is_lower {
             break (a_key, b_key);
         }

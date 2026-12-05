@@ -56,7 +56,7 @@ pub(super) fn default_listen_quic_addrs() -> [Multiaddr; 2] {
 /// transport limits and certificates, listen addresses, and the relay
 /// server's announce addresses and mesh.
 pub struct StdBuilderState {
-    keypair: Option<Ed25519Keypair>,
+    keypair: Option<Keypair>,
     #[cfg(feature = "quic")]
     quic_limits: QuicLimits,
     /// What WebTransport listeners present to browsers.
@@ -114,9 +114,10 @@ impl Default for EndpointBuilder {
 }
 
 impl EndpointBuilder<StdBuilderState> {
-    /// Uses an explicit host keypair.
-    pub fn identity(mut self, keypair: Ed25519Keypair) -> Self {
-        self.state.keypair = Some(keypair);
+    /// Uses an explicit host keypair: a [`Keypair`], or an
+    /// [`Ed25519Keypair`](crate::Ed25519Keypair), which converts into one.
+    pub fn identity(mut self, keypair: impl Into<Keypair>) -> Self {
+        self.state.keypair = Some(keypair.into());
         self
     }
 
@@ -298,7 +299,7 @@ impl EndpointBuilder<StdBuilderState> {
             .state
             .keypair
             .as_ref()
-            .map(Ed25519Keypair::peer_id)
+            .map(Keypair::peer_id)
             .or_else(|| {
                 addrs
                     .iter()
@@ -307,7 +308,7 @@ impl EndpointBuilder<StdBuilderState> {
                         _ => None,
                     })
             })
-            .unwrap_or_else(|| Ed25519Keypair::generate().peer_id());
+            .unwrap_or_else(|| Keypair::generate_ed25519().peer_id());
         let mut validator = minip2p_relay_server::RelayServerAgent::new(
             validation_peer,
             RelayServerConfig::default(),
@@ -535,7 +536,7 @@ impl EndpointBuilder<StdBuilderState> {
         not(all(feature = "relay-server", feature = "quic")),
         expect(unused_variables, reason = "only a relay mesh signs with the identity")
     )]
-    fn take_capabilities(&mut self, keypair: &Ed25519Keypair) -> Capabilities {
+    fn take_capabilities(&mut self, keypair: &Keypair) -> Result<Capabilities, BindError> {
         #[cfg_attr(
             not(feature = "relay-server"),
             expect(unused_mut, reason = "only the relay server joins here")
@@ -546,7 +547,8 @@ impl EndpointBuilder<StdBuilderState> {
             #[cfg(feature = "quic")]
             if let Some(mesh) = &self.state.relay_mesh {
                 let mut signed =
-                    minip2p_relay_server::mesh::MeshConfig::new(keypair, &mesh.identity.peer_id());
+                    minip2p_relay_server::mesh::MeshConfig::new(keypair, &mesh.identity.peer_id())
+                        .map_err(BindError::Signing)?;
                 if let Some(given) = &setup.config.mesh {
                     signed.max_directory_entries_per_member =
                         given.max_directory_entries_per_member;
@@ -555,21 +557,21 @@ impl EndpointBuilder<StdBuilderState> {
             }
             setup.announce_addrs = std::mem::take(&mut self.state.relay_server_announce_addrs);
         }
-        capabilities
+        Ok(capabilities)
     }
 
     /// Everything bind checks before a socket opens: the options, then the
     /// capabilities through Endpoint setup. Returns the identity and the
     /// validated capabilities.
-    fn prepare(&mut self) -> Result<(Ed25519Keypair, setup::Validated), BindError> {
+    fn prepare(&mut self) -> Result<(Keypair, setup::Validated), BindError> {
         self.validate()?;
         let keypair = self
             .state
             .keypair
             .take()
-            .unwrap_or_else(Ed25519Keypair::generate);
+            .unwrap_or_else(Keypair::generate_ed25519);
         let capabilities = setup::validate(
-            self.take_capabilities(&keypair),
+            self.take_capabilities(&keypair)?,
             STD_PLATFORM,
             &keypair.peer_id(),
         )?;
@@ -735,7 +737,7 @@ pub(super) fn check_webtransport_announce(
 )]
 pub(super) fn bind_transports(
     options: &EndpointBuilder,
-    keypair: &Ed25519Keypair,
+    keypair: &Keypair,
 ) -> Result<(TransportSet, CertificateHandle), BindError> {
     let mut set = TransportSet::new();
     #[cfg_attr(
@@ -845,7 +847,7 @@ pub(super) fn parse_certificate_pem(
 #[cfg(feature = "tcp")]
 pub(super) fn bind_tcp_member(
     options: &EndpointBuilder,
-    keypair: &Ed25519Keypair,
+    keypair: &Keypair,
     tcp_addrs: &[&Multiaddr],
 ) -> Result<TcpTransport<StdTcpProvider, StdEntropy>, BindError> {
     let namespace = options.state.tcp_config.namespace;
@@ -885,7 +887,7 @@ pub(super) fn insert_member<T: minip2p_transport::BlockingTransport + Send + 'st
 /// installs the validated capabilities through Endpoint setup.
 pub(super) fn build_endpoint(
     options: EndpointBuilder,
-    keypair: Ed25519Keypair,
+    keypair: Keypair,
     transport: TransportSet,
     capabilities: setup::Validated,
 ) -> Result<Endpoint, BindError> {

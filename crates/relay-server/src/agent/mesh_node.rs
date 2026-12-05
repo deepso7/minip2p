@@ -20,7 +20,7 @@ use super::{
 };
 use crate::mesh::{
     Backoff, DIRECTORY_PROTOCOL_ID, Directory, DirectoryInput, DirectoryMessage,
-    FORWARD_PROTOCOL_ID, ForwardMessage, MEMBER_ACCEPT, MEMBER_PROOF_LEN, MEMBER_PROOF_TIMEOUT_MS,
+    FORWARD_PROTOCOL_ID, ForwardMessage, MEMBER_ACCEPT, MEMBER_PROOF_TIMEOUT_MS,
     MEMBER_PROTOCOL_ID, MemberReader, MeshConfig, decode_mesh_frame, is_backbone_connection,
     verify_member_proof,
 };
@@ -38,7 +38,10 @@ pub(super) struct MeshNode {
     /// The shared public identity, which members' proofs are checked
     /// against, and this node's own proof.
     public_key: PublicKey,
-    proof: [u8; MEMBER_PROOF_LEN],
+    proof: Vec<u8>,
+    /// Length of a member proof: one signature under `public_key`, or zero
+    /// when this build cannot verify its key type (no proof then verifies).
+    proof_len: usize,
     directory: Directory<StreamKey>,
     /// Each verified member's backbone link.
     links: BTreeMap<PeerId, Link>,
@@ -64,7 +67,8 @@ impl MeshNode {
     pub(super) fn new(config: &MeshConfig) -> Self {
         Self {
             public_key: config.public_key.clone(),
-            proof: config.proof,
+            proof: config.proof.clone(),
+            proof_len: config.public_key.expected_signature_len().unwrap_or(0),
             directory: Directory::new(config.max_directory_entries_per_member),
             links: BTreeMap::new(),
             pending: BTreeMap::new(),
@@ -363,10 +367,10 @@ impl RelayServerAgent {
             self.reset(io, *peer, stream);
             return;
         }
-        let proof = mesh.proof;
+        let proof = mesh.proof.clone();
         let sent = io
             .swarm
-            .send_stream(peer, stream, proof.to_vec().into(), io.now_ms())
+            .send_stream(peer, stream, proof.into(), io.now_ms())
             .and_then(|()| io.swarm.close_stream_write(peer, stream, io.now_ms()));
         if let Err(error) = sent {
             self.runtime_error(
@@ -386,12 +390,17 @@ impl RelayServerAgent {
         let pending = self
             .mesh
             .as_mut()
-            .and_then(|mesh| mesh.pending.get_mut(&stream.conn_id))
-            .filter(|pending| pending.peer == *peer);
+            .and_then(|mesh| {
+                let proof_len = mesh.proof_len;
+                mesh.pending
+                    .get_mut(&stream.conn_id)
+                    .map(|pending| (pending, proof_len))
+            })
+            .filter(|(pending, _)| pending.peer == *peer);
         match pending {
-            Some(pending) if !pending.inbound_seen => {
+            Some((pending, proof_len)) if !pending.inbound_seen => {
                 pending.inbound_seen = true;
-                pending.inbound = Some((stream, MemberReader::proof()));
+                pending.inbound = Some((stream, MemberReader::proof(proof_len)));
             }
             Some(_) => {
                 self.rejected_hop_streams.insert(stream, *peer);
@@ -452,15 +461,12 @@ impl RelayServerAgent {
                 pending.accepted = true;
             }
             Some(Side::Inbound) => {
-                let proof = pending
-                    .inbound
-                    .take()
-                    .map(|(_, reader)| reader.finish_proof());
-                let Some(Ok(proof)) = proof else {
+                let reader = pending.inbound.take().map(|(_, reader)| reader);
+                let Some(Ok(proof)) = reader.as_ref().map(MemberReader::finish) else {
                     self.reject(io, stream.conn_id, MeshRejectionReason::MalformedProof);
                     return true;
                 };
-                if !verify_member_proof(&mesh.public_key, &peer, &proof) {
+                if !verify_member_proof(&mesh.public_key, &peer, proof) {
                     self.reject(io, stream.conn_id, MeshRejectionReason::InvalidProof);
                     return true;
                 }

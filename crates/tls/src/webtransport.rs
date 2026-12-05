@@ -26,7 +26,7 @@ use core::time::Duration;
 use const_oid::db::rfc5280::{ID_KP_CLIENT_AUTH, ID_KP_SERVER_AUTH};
 use der::Encode;
 use hkdf::Hkdf;
-use minip2p_identity::{Ed25519Keypair, Multihash};
+use minip2p_identity::{Keypair, Multihash};
 use p256::ecdsa::SigningKey;
 use p256::pkcs8::EncodePrivateKey;
 use sha2::{Digest, Sha256};
@@ -76,7 +76,7 @@ pub fn next_boundary(unix_secs: u64) -> u64 {
 /// checked `CertifiedKey::from_der`. Fails only for a period
 /// whose validity cannot be expressed in X.509 (after year 9999).
 pub fn webtransport_certificate(
-    host: &Ed25519Keypair,
+    host: &Keypair,
     period: u64,
 ) -> Result<(Vec<u8>, Vec<u8>), TlsError> {
     fn gen_err(e: impl core::fmt::Display) -> TlsError {
@@ -128,8 +128,8 @@ pub fn certhash(cert_der: &[u8]) -> Multihash {
 /// with the big-endian period. A candidate outside the scalar range (zero or
 /// at least the group order, probability about 2^-32) retries with a counter
 /// appended to the info.
-fn derive_signing_key(host: &Ed25519Keypair, period: u64) -> SigningKey {
-    let hkdf = Hkdf::<Sha256>::new(Some(&period.to_be_bytes()), &host.secret_key_bytes());
+fn derive_signing_key(host: &Keypair, period: u64) -> SigningKey {
+    let hkdf = Hkdf::<Sha256>::new(Some(&period.to_be_bytes()), &*host.webtransport_hkdf_ikm());
     let mut counter: u32 = 0;
     loop {
         let mut candidate = [0u8; 32];
@@ -194,12 +194,14 @@ mod tests {
     use der::Decode;
     use x509_cert::Certificate;
 
+    use minip2p_identity::Ed25519Keypair;
+
     use super::*;
 
     const DAY: u64 = 24 * 60 * 60;
 
-    fn host(byte: u8) -> Ed25519Keypair {
-        Ed25519Keypair::from_secret_key_bytes([byte; 32])
+    fn host(byte: u8) -> Keypair {
+        Keypair::from(Ed25519Keypair::from_secret_key_bytes([byte; 32]))
     }
 
     fn parse(cert_der: &[u8]) -> Certificate {
@@ -301,6 +303,20 @@ mod tests {
         let (_, extended) = tbs.get_extension::<ExtendedKeyUsage>().unwrap().unwrap();
         let server_auth = const_oid::db::rfc5280::ID_KP_SERVER_AUTH;
         assert!(extended.0.contains(&server_auth));
+    }
+
+    /// The certificate for a fixed Ed25519 host and period, pinned so a
+    /// change to key derivation (which would orphan every published
+    /// certhash) fails here.
+    #[test]
+    fn certificate_for_a_fixed_ed25519_host_is_pinned() {
+        let (cert_der, _) = webtransport_certificate(&host(1), 2_000).unwrap();
+        let expected: [u8; 32] = [
+            0x15, 0x0e, 0xc2, 0xb1, 0xb5, 0xfc, 0x0b, 0xbc, 0x6b, 0x5a, 0x56, 0x8d, 0x57, 0x1b,
+            0x53, 0x5b, 0x7f, 0xa7, 0x2a, 0xf4, 0xf2, 0x2d, 0xf4, 0x72, 0x3d, 0x62, 0xd8, 0x4d,
+            0x57, 0xfe, 0xcd, 0xf1,
+        ];
+        assert_eq!(Sha256::digest(&cert_der).as_slice(), expected);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use minip2p_core::{Multiaddr, PeerAddr};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_quic::{QuicNodeConfig, QuicTransport};
 use minip2p_transport::{
     Bytes, ConnectionCloseReason, ConnectionId, StreamId, Transport, TransportError, TransportEvent,
@@ -403,7 +403,7 @@ fn listener_rejects_dialer_with_invalid_libp2p_cert() {
 #[test]
 fn listener_rejects_dialer_presenting_certificate_chain() {
     let (mut server, mut client) =
-        listener_and_raw_client(Some(Identity::chain(&Ed25519Keypair::generate())));
+        listener_and_raw_client(Some(Identity::chain(&Keypair::generate_ed25519())));
     let events = events_until_closed(&mut server, &mut client);
     assert_rejected(&events, "presented 2 certificates");
     client.pump();
@@ -412,7 +412,7 @@ fn listener_rejects_dialer_presenting_certificate_chain() {
 
 #[test]
 fn dialer_rejects_listener_presenting_certificate_chain() {
-    let keypair = Ed25519Keypair::generate();
+    let keypair = Keypair::generate_ed25519();
     let mut server = RawPeer::bind(Some(raw::server_config(Identity::chain(&keypair))));
     let mut dialer = loopback(QuicNodeConfig::generate());
     dialer

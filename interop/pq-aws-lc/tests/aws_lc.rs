@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use minip2p_core::platform::{Clock, StdClock};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_pq_aws_lc_interop::{
     InMemory, LIBP2P, RawPeer, aws_lc_hybrid_only, client_config, group_names, handshake, minip2p,
     server_config,
@@ -36,7 +36,7 @@ fn a_minip2p_client_and_an_aws_lc_server_agree() {
     for policy in [PqKexPolicy::Require, PqKexPolicy::Prefer] {
         let result = handshake(
             client_config(minip2p(policy), LIBP2P),
-            server_config(aws_lc_hybrid_only(), &Ed25519Keypair::generate(), LIBP2P),
+            server_config(aws_lc_hybrid_only(), &Keypair::generate_ed25519(), LIBP2P),
         )
         .expect("handshake");
         assert_hybrid(result);
@@ -48,7 +48,7 @@ fn an_aws_lc_client_and_a_minip2p_server_agree() {
     for policy in [PqKexPolicy::Require, PqKexPolicy::Prefer] {
         let result = handshake(
             client_config(aws_lc_hybrid_only(), LIBP2P),
-            server_config(minip2p(policy), &Ed25519Keypair::generate(), LIBP2P),
+            server_config(minip2p(policy), &Keypair::generate_ed25519(), LIBP2P),
         )
         .expect("handshake");
         assert_hybrid(result);
@@ -62,7 +62,7 @@ fn aws_lc_defaults_and_minip2p_prefer_pick_the_hybrid_group() {
             client_config(rustls::crypto::aws_lc_rs::default_provider(), LIBP2P),
             server_config(
                 minip2p(PqKexPolicy::Prefer),
-                &Ed25519Keypair::generate(),
+                &Keypair::generate_ed25519(),
                 LIBP2P,
             ),
         )
@@ -73,7 +73,7 @@ fn aws_lc_defaults_and_minip2p_prefer_pick_the_hybrid_group() {
             client_config(minip2p(PqKexPolicy::Prefer), LIBP2P),
             server_config(
                 rustls::crypto::aws_lc_rs::default_provider(),
-                &Ed25519Keypair::generate(),
+                &Keypair::generate_ed25519(),
                 LIBP2P,
             ),
         )
@@ -140,7 +140,7 @@ fn an_aws_lc_quic_client_reaches_a_require_listener() {
 
 #[test]
 fn a_require_dialer_reaches_an_aws_lc_quic_server() {
-    let keypair = Ed25519Keypair::generate();
+    let keypair = Keypair::generate_ed25519();
     let mut server = RawPeer::bind(Some(server_config(aws_lc_hybrid_only(), &keypair, LIBP2P)));
     let mut dialer = transport();
     let target = format!(

@@ -4,7 +4,7 @@
 //! and dispatch code. Here, the Swarm handles everything.
 
 use minip2p_core::{Multiaddr, Protocol};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_ping::PING_PROTOCOL_ID;
 use minip2p_quic::{QuicLimits, QuicNodeConfig, QuicTransport};
 use minip2p_swarm::{DriverError, Swarm, SwarmBuilder, SwarmError, SwarmErrorKind, SwarmEvent};
@@ -14,7 +14,7 @@ fn loopback() -> Multiaddr {
     "/ip4/127.0.0.1/udp/0/quic-v1".parse().expect("multiaddr")
 }
 
-fn make_swarm(keypair: Ed25519Keypair) -> Swarm<QuicTransport> {
+fn make_swarm(keypair: Keypair) -> Swarm<QuicTransport> {
     let transport =
         QuicTransport::bind(QuicNodeConfig::new(keypair.clone()), &[loopback()]).expect("bind");
     SwarmBuilder::new(&keypair)
@@ -23,7 +23,7 @@ fn make_swarm(keypair: Ed25519Keypair) -> Swarm<QuicTransport> {
         .expect("build swarm")
 }
 
-fn make_dual_stack_swarm(keypair: Ed25519Keypair) -> Swarm<QuicTransport> {
+fn make_dual_stack_swarm(keypair: Keypair) -> Swarm<QuicTransport> {
     let transport = QuicTransport::dual_stack(QuicNodeConfig::new(keypair.clone())).expect("bind");
     SwarmBuilder::new(&keypair)
         .agent_version("minip2p-test/0.1.0")
@@ -55,7 +55,7 @@ fn drive_three(
 
 #[test]
 fn listen_on_bound_addrs_returns_ipv4_and_ipv6_peer_addrs() {
-    let mut swarm = make_dual_stack_swarm(Ed25519Keypair::generate());
+    let mut swarm = make_dual_stack_swarm(Keypair::generate_ed25519());
     let addrs = swarm
         .core_mut()
         .listen_on_bound_addrs()
@@ -77,7 +77,7 @@ fn listen_on_bound_addrs_returns_ipv4_and_ipv6_peer_addrs() {
 
 #[test]
 fn listen_on_bound_addr_keeps_first_address_contract() {
-    let keypair = Ed25519Keypair::generate();
+    let keypair = Keypair::generate_ed25519();
     let transport = QuicTransport::dual_stack(QuicNodeConfig::new(keypair.clone())).expect("bind");
     let first_addr = transport
         .local_addresses()
@@ -96,14 +96,14 @@ fn listen_on_bound_addr_keeps_first_address_contract() {
 
 #[test]
 fn swarm_ping_roundtrip_with_auto_identify() {
-    let mut server = make_swarm(Ed25519Keypair::generate());
+    let mut server = make_swarm(Keypair::generate_ed25519());
     let peer_addr = server
         .core_mut()
         .listen_on_bound_addr()
         .expect("server listen");
     let server_peer_id = *peer_addr.peer_id();
 
-    let mut client = make_swarm(Ed25519Keypair::generate());
+    let mut client = make_swarm(Keypair::generate_ed25519());
     let _conn = client.core_mut().dial(&peer_addr).expect("dial");
 
     let mut client_connected = false;
@@ -185,9 +185,9 @@ fn swarm_ping_roundtrip_with_auto_identify() {
 
 #[test]
 fn inbound_connection_does_not_collide_with_later_outbound_dial() {
-    let mut inbound_peer = make_swarm(Ed25519Keypair::generate());
-    let mut middle = make_swarm(Ed25519Keypair::generate());
-    let mut outbound_peer = make_swarm(Ed25519Keypair::generate());
+    let mut inbound_peer = make_swarm(Keypair::generate_ed25519());
+    let mut middle = make_swarm(Keypair::generate_ed25519());
+    let mut outbound_peer = make_swarm(Keypair::generate_ed25519());
 
     let middle_addr = middle
         .core_mut()
@@ -250,7 +250,7 @@ const USER_PROTOCOL_ID: &str = "/minip2p/test/echo/1.0.0";
 
 #[test]
 fn swarm_user_protocol_round_trip() {
-    let mut server = make_swarm(Ed25519Keypair::generate());
+    let mut server = make_swarm(Keypair::generate_ed25519());
     server
         .core_mut()
         .add_protocol(USER_PROTOCOL_ID)
@@ -261,7 +261,7 @@ fn swarm_user_protocol_round_trip() {
         .expect("server listen");
     let server_peer_id = *peer_addr.peer_id();
 
-    let mut client = make_swarm(Ed25519Keypair::generate());
+    let mut client = make_swarm(Keypair::generate_ed25519());
     client
         .core_mut()
         .add_protocol(USER_PROTOCOL_ID)
@@ -350,14 +350,14 @@ fn swarm_user_protocol_round_trip() {
 
 #[test]
 fn open_stream_fails_fast_when_peer_did_not_advertise_protocol() {
-    let mut server = make_swarm(Ed25519Keypair::generate());
+    let mut server = make_swarm(Keypair::generate_ed25519());
     let peer_addr = server
         .core_mut()
         .listen_on_bound_addr()
         .expect("server listen");
     let server_peer_id = *peer_addr.peer_id();
 
-    let mut client = make_swarm(Ed25519Keypair::generate());
+    let mut client = make_swarm(Keypair::generate_ed25519());
     client
         .core_mut()
         .add_protocol(USER_PROTOCOL_ID)
@@ -405,14 +405,14 @@ fn open_stream_fails_fast_when_peer_did_not_advertise_protocol() {
 /// covered by this test.
 #[test]
 fn identify_exchange_carries_observed_addr() {
-    let mut server = make_swarm(Ed25519Keypair::generate());
+    let mut server = make_swarm(Keypair::generate_ed25519());
     let peer_addr = server
         .core_mut()
         .listen_on_bound_addr()
         .expect("server listen");
     let server_peer_id = *peer_addr.peer_id();
 
-    let mut client = make_swarm(Ed25519Keypair::generate());
+    let mut client = make_swarm(Keypair::generate_ed25519());
     client.core_mut().dial(&peer_addr).expect("dial");
 
     let mut client_observed: Option<Vec<u8>> = None;
@@ -452,14 +452,14 @@ fn identify_exchange_carries_observed_addr() {
 /// "outbound ping stream already exists" errors.
 #[test]
 fn rapid_ping_calls_do_not_open_duplicate_streams() {
-    let mut server = make_swarm(Ed25519Keypair::generate());
+    let mut server = make_swarm(Keypair::generate_ed25519());
     let peer_addr = server
         .core_mut()
         .listen_on_bound_addr()
         .expect("server listen");
     let server_peer_id = *peer_addr.peer_id();
 
-    let mut client = make_swarm(Ed25519Keypair::generate());
+    let mut client = make_swarm(Keypair::generate_ed25519());
     client.core_mut().dial(&peer_addr).expect("dial");
 
     let mut client_identified = false;
@@ -513,7 +513,7 @@ fn rapid_ping_calls_do_not_open_duplicate_streams() {
 /// marks its ping stream as a control stream (ADR 0012, #327 finding 16).
 #[test]
 fn ping_completes_while_stuck_application_streams_fill_the_send_queue() {
-    let mut server = make_swarm(Ed25519Keypair::generate());
+    let mut server = make_swarm(Keypair::generate_ed25519());
     server
         .core_mut()
         .add_protocol(USER_PROTOCOL_ID)
@@ -524,7 +524,7 @@ fn ping_completes_while_stuck_application_streams_fill_the_send_queue() {
         .expect("server listen");
     let server_peer_id = *peer_addr.peer_id();
 
-    let keypair = Ed25519Keypair::generate();
+    let keypair = Keypair::generate_ed25519();
     let limits = QuicLimits {
         max_pending_bytes_per_stream: 64 * 1024,
         max_pending_connection_bytes: 192 * 1024,

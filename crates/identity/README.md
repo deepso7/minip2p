@@ -1,6 +1,6 @@
 # minip2p-identity
 
-Small, `no_std`-friendly libp2p identity crate focused on public key protobuf encoding, peer ID derivation, and feature-gated Ed25519 key generation.
+Small, `no_std`-friendly libp2p identity crate focused on public key protobuf encoding, peer ID derivation, the crypto-agile host `Keypair`, and feature-gated Ed25519 key generation.
 
 ## Features
 
@@ -19,7 +19,9 @@ Small, `no_std`-friendly libp2p identity crate focused on public key protobuf en
   - `generate_with_rng(...)` for `no_std` users.
 - Ed25519 signatures (`ed25519` feature):
   - `Ed25519Keypair::sign(...)` for message signing.
-  - `PublicKey::verify(...)` for signature verification with typed errors.
+  - `PublicKey::verify(message, signature: &[u8])` for signature verification with typed errors; `PublicKey::expected_signature_len()` gives the length a key type's verifier accepts (`Some(64)` for Ed25519).
+- `Keypair`, the host identity every transport and protocol takes: a `#[non_exhaustive]` enum over key types (today `Keypair::Ed25519`), built with `Keypair::from(ed25519_keypair)` or `Keypair::generate_ed25519()`. It exposes `public_key()`, `peer_id()`, `key_type()`, `is_pq()` and a deterministic `sign(...) -> Result<Vec<u8>, SignError>` that never draws randomness. Equality compares public keys only, and `Debug` prints the peer ID, never secret bytes. Dispatch through these methods rather than matching on variants.
+- `PeerId::is_inline_public_key()` reports whether a peer ID embeds its public key (an `identity` multihash) or hashes it.
 
 ## Usage
 
@@ -58,20 +60,20 @@ fn generate_with_rng<R: CryptoRngCore + ?Sized>(rng: &mut R) -> Ed25519Keypair {
 }
 ```
 
-Sign and verify messages:
+Sign and verify messages with the host `Keypair`:
 
 ```rust
-use minip2p_identity::{Ed25519Keypair, VerifyError};
+use minip2p_identity::{Ed25519Keypair, Keypair};
 
-let keypair = Ed25519Keypair::from_secret_key_bytes([42u8; 32]);
+let keypair = Keypair::from(Ed25519Keypair::from_secret_key_bytes([42u8; 32]));
 let message = b"payload";
-let signature = keypair.sign(message);
+let signature = keypair.sign(message)?;
 
 keypair.public_key().verify(message, &signature)?;
 
 // Recommended for protocol payloads: sign a domain-separated byte string,
 // e.g. b"/minip2p/ping/1" || payload.
-# Ok::<(), VerifyError>(())
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 ## Error semantics

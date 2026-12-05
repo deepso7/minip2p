@@ -12,7 +12,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use minip2p_core::platform::{Clock, StdClock};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use minip2p_quic::{PqKexPolicy, QuicNodeConfig, QuicTransport};
 use minip2p_transport::{Transport, TransportEvent};
 
@@ -103,7 +103,7 @@ fn quic_go_dials_a_require_webtransport_listener() {
 #[test]
 #[ignore = "needs Go 1.26+ and the quic-go module"]
 fn a_require_dialer_reaches_a_quic_go_listener() {
-    let keypair = Ed25519Keypair::generate();
+    let keypair = Keypair::generate_ed25519();
     let (cert, key) = minip2p_tls::generate_certificate(&keypair).expect("certificate");
     let (mut child, lines, reader) = go_peer(&["listen", &hex(&cert), &hex(&key)]);
     let port = loop {

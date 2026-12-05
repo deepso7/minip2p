@@ -79,7 +79,7 @@ use crate::{Endpoint, EndpointEvent, Platform};
 use minip2p_core::Multiaddr;
 use minip2p_core::PeerAddr;
 use minip2p_core::platform::{Clock, Now, StdClock, StdEntropy};
-pub use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 #[cfg(feature = "quic")]
 pub use minip2p_quic::{CongestionController, QuicBindError, QuicLimits};
 pub use minip2p_swarm::{DriverError as Error, RESERVED_PROTOCOL_IDS, SwarmError, WaitDeadline};

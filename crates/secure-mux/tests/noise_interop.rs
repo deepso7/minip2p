@@ -29,7 +29,7 @@ fn responder_completes_pinned_rust_libp2p_initiator_transcript() {
     let expected_peer = PeerId::from_str(value("initiator_peer")).unwrap();
     let mut responder = NoiseSession::new(NoiseConfig {
         role: NoiseRole::Responder,
-        identity: Ed25519Keypair::from_secret_key_bytes(array("responder_identity_secret")),
+        identity: Ed25519Keypair::from_secret_key_bytes(array("responder_identity_secret")).into(),
         static_secret: array("responder_static_secret"),
         ephemeral_secret: array("responder_ephemeral_secret"),
         expected_peer: Some(expected_peer),

@@ -5,6 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use minip2p_core::{Bytes, PeerId};
+use minip2p_identity::SignError;
 use minip2p_transport::StreamId;
 
 /// Correlates an outbound open or write with its agent result echo.
@@ -148,4 +149,7 @@ pub enum PublishError {
     /// enqueued anywhere (all-or-nothing).
     #[error("a recipient's outbound queue is full")]
     Backpressure,
+    /// The local identity could not sign the message.
+    #[error("signing the message failed: {0}")]
+    Signing(#[from] SignError),
 }

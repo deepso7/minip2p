@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use minip2p_core::PeerId;
 use minip2p_core::platform::{Deadline, Now};
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::{Ed25519Keypair, Keypair};
 use minip2p_pubsub::{
     ControlMessage, FrameDecode, GossipsubAction, GossipsubAgent, GossipsubConfig, GossipsubToken,
     MESHSUB_PROTOCOL_ID_V11, RawMessage, Rpc, SubOpts, decode_frame, encode_frame,
@@ -34,11 +34,11 @@ const FIRST_PEER: u16 = 2;
 
 /// Deterministic identity for key `index`. Indices below 256 keep the
 /// historical `[index; 32]` secret, so the publish fixture is unchanged.
-fn keypair(index: u16) -> Ed25519Keypair {
+fn keypair(index: u16) -> Keypair {
     let [high, low] = index.to_be_bytes();
     let mut secret = [low; 32];
     secret[0] ^= high;
-    Ed25519Keypair::from_secret_key_bytes(secret)
+    Keypair::from(Ed25519Keypair::from_secret_key_bytes(secret))
 }
 
 fn peer(index: u16) -> PeerId {
@@ -229,7 +229,8 @@ pub struct Forward {
 pub fn forward_fixture(n: u16) -> Forward {
     let agent = subscribed_mesh(n);
     let source = keypair(FIRST_PEER);
-    let message = RawMessage::build_signed(&source, TOPIC, vec![0x5a; FORWARD_PAYLOAD_LEN], 1);
+    let message = RawMessage::build_signed(&source, TOPIC, vec![0x5a; FORWARD_PAYLOAD_LEN], 1)
+        .expect("ed25519 signs");
     let frame = SwarmEvent::StreamData {
         peer_id: source.peer_id(),
         conn_id: conn_id(FIRST_PEER),

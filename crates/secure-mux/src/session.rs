@@ -11,7 +11,7 @@ use crate::noise::{
 use crate::yamux::{FrameRoom, YAMUX_PROTOCOL_ID, YamuxOutput, YamuxRole, YamuxSession};
 use minip2p_core::Bytes;
 use minip2p_core::platform::{Deadline, Now};
-use minip2p_identity::{Ed25519Keypair, PeerId};
+use minip2p_identity::{Keypair, PeerId};
 use minip2p_multistream_select::{MultistreamOutput, MultistreamSelect};
 use minip2p_transport::{ConnectionCloseReason, StreamId};
 use thiserror::Error;
@@ -35,7 +35,7 @@ pub struct SessionConfig {
     /// Which end of the byte stream this is.
     pub role: SessionRole,
     /// Local identity, proven to the remote during Noise XX.
-    pub identity: Ed25519Keypair,
+    pub identity: Keypair,
     /// Noise static key material.
     pub static_secret: [u8; 32],
     /// Noise ephemeral key material.
@@ -1102,7 +1102,7 @@ mod tests {
     fn responder_allows_fallback_before_noise() {
         let mut responder = SecureMuxSession::new(SessionConfig {
             role: SessionRole::Responder,
-            identity: Ed25519Keypair::generate(),
+            identity: Keypair::generate_ed25519(),
             static_secret: [1; 32],
             ephemeral_secret: [2; 32],
             expected_peer: None,
@@ -1126,7 +1126,7 @@ mod tests {
     fn started_responder() -> SecureMuxSession {
         let mut responder = SecureMuxSession::new(SessionConfig {
             role: SessionRole::Responder,
-            identity: Ed25519Keypair::generate(),
+            identity: Keypair::generate_ed25519(),
             static_secret: [1; 32],
             ephemeral_secret: [2; 32],
             expected_peer: None,
@@ -1172,10 +1172,7 @@ mod tests {
     /// is what lets the test encrypt a message the peer never sent: a session
     /// auto-sends its Yamux confirmation, and dropping that ciphertext would
     /// desync the nonces.
-    fn noise_pair(
-        initiator_key: Ed25519Keypair,
-        responder_key: Ed25519Keypair,
-    ) -> (NoiseSession, NoiseSession) {
+    fn noise_pair(initiator_key: Keypair, responder_key: Keypair) -> (NoiseSession, NoiseSession) {
         let responder_peer = responder_key.peer_id();
         let mut initiator = NoiseSession::new(NoiseConfig {
             role: NoiseRole::Initiator,
@@ -1233,10 +1230,10 @@ mod tests {
 
     #[test]
     fn responder_allows_fallback_before_yamux() {
-        let initiator_key = Ed25519Keypair::generate();
+        let initiator_key = Keypair::generate_ed25519();
         let initiator_peer = initiator_key.peer_id();
         let (mut initiator_noise, responder_noise) =
-            noise_pair(initiator_key, Ed25519Keypair::generate());
+            noise_pair(initiator_key, Keypair::generate_ed25519());
         let mut select = MultistreamSelect::listener([YAMUX_PROTOCOL_ID.to_string()]);
         select.start();
         while select.poll_output().is_some() {}
@@ -1327,8 +1324,8 @@ mod tests {
     /// already `Ready`, so they never race the announcement. Only a single
     /// packed plaintext reaches `take_remaining_buffer`.
     fn feed_packed_remainder(trailing: Vec<u8>) -> (SecureMuxSession, Result<(), SessionError>) {
-        let dialer_key = Ed25519Keypair::generate();
-        let listener_key = Ed25519Keypair::generate();
+        let dialer_key = Keypair::generate_ed25519();
+        let listener_key = Keypair::generate_ed25519();
         let listener_peer = listener_key.peer_id();
         let (dialer_noise, mut listener_noise) = noise_pair(dialer_key, listener_key);
         let (select, echo) = dialer_awaiting_echo();
@@ -1419,8 +1416,8 @@ mod tests {
 
     #[test]
     fn a_reset_that_exhausts_the_control_reserve_fails_the_session() {
-        let initiator_key = Ed25519Keypair::generate();
-        let responder_key = Ed25519Keypair::generate();
+        let initiator_key = Keypair::generate_ed25519();
+        let responder_key = Keypair::generate_ed25519();
         let peer = responder_key.peer_id();
         let (noise, _) = noise_pair(initiator_key, responder_key);
         let mut yamux = YamuxSession::with_config(
@@ -1462,8 +1459,8 @@ mod tests {
 
     #[test]
     fn a_stream_that_ends_drops_its_pending_writable() {
-        let initiator_key = Ed25519Keypair::generate();
-        let responder_key = Ed25519Keypair::generate();
+        let initiator_key = Keypair::generate_ed25519();
+        let responder_key = Keypair::generate_ed25519();
         let peer = responder_key.peer_id();
         let (noise, _) = noise_pair(initiator_key, responder_key);
         let mut yamux = YamuxSession::new(YamuxRole::Client);
@@ -1497,8 +1494,8 @@ mod tests {
 
     #[test]
     fn a_keepalive_timeout_drops_pending_writables() {
-        let initiator_key = Ed25519Keypair::generate();
-        let responder_key = Ed25519Keypair::generate();
+        let initiator_key = Keypair::generate_ed25519();
+        let responder_key = Keypair::generate_ed25519();
         let peer = responder_key.peer_id();
         let (noise, _) = noise_pair(initiator_key, responder_key);
         let mut yamux = YamuxSession::new(YamuxRole::Client);
@@ -1543,8 +1540,8 @@ mod tests {
 
     #[test]
     fn unknown_yamux_streams_preserve_the_transport_error_contract() {
-        let initiator_key = Ed25519Keypair::generate();
-        let responder_key = Ed25519Keypair::generate();
+        let initiator_key = Keypair::generate_ed25519();
+        let responder_key = Keypair::generate_ed25519();
         let peer = responder_key.peer_id();
         let (noise, _) = noise_pair(initiator_key, responder_key);
         let mut session = SecureMuxSession {

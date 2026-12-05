@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use bytes::BytesMut;
 use minip2p_core::PeerAddr;
-use minip2p_identity::Ed25519Keypair;
+use minip2p_identity::Keypair;
 use quinn_proto::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn_proto::{
     ClientConfig, Connection, ConnectionHandle, DatagramEvent, Dir, Endpoint, EndpointConfig,
@@ -111,7 +111,7 @@ pub struct Identity {
 
 impl Identity {
     /// A valid libp2p certificate for `keypair`.
-    pub fn libp2p(keypair: &Ed25519Keypair) -> Self {
+    pub fn libp2p(keypair: &Keypair) -> Self {
         let (cert, key) = minip2p_tls::generate_certificate(keypair).expect("certificate");
         Self {
             chain: vec![CertificateDer::from(cert)],
@@ -120,17 +120,17 @@ impl Identity {
     }
 
     /// A valid libp2p leaf followed by a second certificate.
-    pub fn chain(keypair: &Ed25519Keypair) -> Self {
+    pub fn chain(keypair: &Keypair) -> Self {
         let mut identity = Self::libp2p(keypair);
         let (extra, _) =
-            minip2p_tls::generate_certificate(&Ed25519Keypair::generate()).expect("extra");
+            minip2p_tls::generate_certificate(&Keypair::generate_ed25519()).expect("extra");
         identity.chain.push(CertificateDer::from(extra));
         identity
     }
 
     /// A libp2p certificate whose self-signature no longer verifies.
     pub fn invalid() -> Self {
-        let mut identity = Self::libp2p(&Ed25519Keypair::generate());
+        let mut identity = Self::libp2p(&Keypair::generate_ed25519());
         let mut cert = identity.chain.first().expect("leaf").to_vec();
         *cert.last_mut().expect("non-empty certificate") ^= 0x01;
         identity.chain = vec![CertificateDer::from(cert)];
@@ -209,7 +209,7 @@ impl RawPeer {
     }
 
     /// A `PeerAddr` naming this peer as `keypair`'s identity.
-    pub fn peer_addr(&self, keypair: &Ed25519Keypair) -> PeerAddr {
+    pub fn peer_addr(&self, keypair: &Keypair) -> PeerAddr {
         format!(
             "/ip4/127.0.0.1/udp/{}/quic-v1/p2p/{}",
             self.local_addr().port(),
