@@ -438,12 +438,13 @@ fn constructor_rejects_bad_key_relay_and_listen_address() {
         P2pEndpoint::new(bad_secret, bad_key.clone()),
         Err(FfiError::InvalidKey { .. })
     ));
+    let Err(FfiError::InvalidKey { detail }) = P2pEndpoint::new(vec![0x7b; 32], bad_key) else {
+        panic!("a bare seed is not a PrivateKey protobuf");
+    };
+    assert!(detail.contains("PrivateKey protobuf"), "{detail}");
     assert!(
-        matches!(
-            P2pEndpoint::new(vec![9; 32], bad_key),
-            Err(FfiError::InvalidKey { .. })
-        ),
-        "a bare seed is not a PrivateKey protobuf"
+        !detail.contains("123") && !detail.contains("7b"),
+        "error must not leak raw seed bytes: {detail}"
     );
 
     let mut bad_relay = config();

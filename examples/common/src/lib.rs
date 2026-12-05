@@ -215,6 +215,11 @@ fn open_regular_key_file(path: &FsPath) -> Result<fs::File, Box<dyn Error>> {
 
 #[cfg(not(unix))]
 fn open_regular_key_file(path: &FsPath) -> Result<fs::File, Box<dyn Error>> {
+    let path_metadata = fs::symlink_metadata(path)
+        .map_err(|e| format!("failed to inspect key file {}: {e}", path.display()))?;
+    if !path_metadata.file_type().is_file() {
+        return Err(format!("refusing key file {}: not a regular file", path.display()).into());
+    }
     let file = fs::File::open(path)
         .map_err(|e| format!("failed to open key file {}: {e}", path.display()))?;
     let metadata = file

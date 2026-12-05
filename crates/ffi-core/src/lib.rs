@@ -176,7 +176,12 @@ pub fn parse_direct_peer_addr(address: &str) -> Result<PeerAddr, FfiError> {
 /// refused; wrap it with [`secret_key_from_seed`].
 pub fn keypair_from_bytes(secret_key: Vec<u8>) -> Result<Keypair, FfiError> {
     let secret_key = zeroize::Zeroizing::new(secret_key);
-    Keypair::from_protobuf_bytes(&secret_key).map_err(|error| FfiError::InvalidKey {
-        detail: format!("expected a libp2p PrivateKey protobuf: {error}"),
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "raw decode errors can echo bytes from a caller's bare secret seed"
+    )]
+    Keypair::from_protobuf_bytes(&secret_key).map_err(|_| FfiError::InvalidKey {
+        detail: "expected a valid libp2p PrivateKey protobuf (68-byte Ed25519 or 70-byte hybrid)"
+            .into(),
     })
 }

@@ -1254,7 +1254,14 @@ WantedBy=multi-user.target\n"
 
         fn service_uid(&mut self) -> Result<u32, Box<dyn Error>> {
             self.calls.push("service_uid".into());
-            Ok(rustix::process::geteuid().as_raw())
+            #[cfg(unix)]
+            {
+                Ok(rustix::process::geteuid().as_raw())
+            }
+            #[cfg(not(unix))]
+            {
+                Ok(0)
+            }
         }
 
         fn write_file(
@@ -1352,7 +1359,7 @@ WantedBy=multi-user.target\n"
         }
     }
 
-    #[cfg(feature = "pq")]
+    #[cfg(all(feature = "pq", unix))]
     #[test]
     fn a_hybrid_key_import_installs_its_canonical_key_and_a_hybrid_backbone() {
         use minip2p_example_common::decode_key_file;

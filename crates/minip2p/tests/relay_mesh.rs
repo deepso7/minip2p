@@ -675,7 +675,7 @@ fn a_strict_mesh_links_hybrid_backbones_only() {
         .unwrap();
     classical_auth_dialer.listen().unwrap();
     let id = classical_auth_dialer.connect(&a.backbone).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(3);
     let mut auth_rejected = false;
     while Instant::now() < deadline && !auth_rejected {
         match classical_auth_dialer
@@ -689,9 +689,17 @@ fn a_strict_mesh_links_hybrid_backbones_only() {
             }) if got == id => {
                 auth_rejected = true;
             }
-            EndpointWaitOutcome::Event(EndpointEvent::ConnectionClosed { peer_id, .. })
-                if peer_id == *a.backbone.peer_id() =>
-            {
+            EndpointWaitOutcome::Event(EndpointEvent::ConnectionClosed {
+                peer_id, reason, ..
+            }) if peer_id == *a.backbone.peer_id() => {
+                assert!(
+                    matches!(
+                        reason,
+                        minip2p::ConnectionCloseReason::Remote { code }
+                            if (0x100..=0x1ff).contains(&code)
+                    ),
+                    "expected QUIC CRYPTO_ERROR TLS alert (0x100..=0x1ff), not application/timeout close: {reason:?}"
+                );
                 auth_rejected = true;
             }
             _ => {}
@@ -699,7 +707,7 @@ fn a_strict_mesh_links_hybrid_backbones_only() {
     }
     assert!(
         auth_rejected,
-        "classical-identity dial to strict backbone did not reach terminal rejection"
+        "classical-identity dial to strict backbone did not reach TLS authentication rejection"
     );
 
     let classical = Keypair::generate_ed25519();
