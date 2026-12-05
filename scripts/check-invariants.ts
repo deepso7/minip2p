@@ -161,6 +161,7 @@ const MD_LINK_ROOTS = [
   "CHANGELOG.md",
   "README.md",
   "crates",
+  "docs",
   "transports",
   "examples",
   "infra",
@@ -169,6 +170,8 @@ const MD_LINK_ROOTS = [
   "scripts",
 ] as const;
 const MD_SKIPPED_DIRS: ReadonlySet<string> = new Set([
+  ".blume",
+  ".blume-verify",
   "target",
   "node_modules",
   "dist",

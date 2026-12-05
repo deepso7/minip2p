@@ -4,7 +4,7 @@ Minimal sans-I/O libp2p implementation in Rust (`no_std + alloc` core crates, ca
 
 ## Commands
 
-- `just dev` — fmt, comment ratchet, `scripts/check-invariants.ts`, workspace clippy, workspace nextest.
+- `just dev` — workspace format check, comment ratchet, `scripts/check-invariants.ts`, workspace clippy, workspace nextest.
 - `just test` — nextest + doctests + CI feature-matrix rows.
 - `just clippy full` — lint every feature-matrix row before pushing feature-gated code.
 

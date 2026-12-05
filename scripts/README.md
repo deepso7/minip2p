@@ -2,7 +2,7 @@
 
 Each script prints its usage when called without valid arguments; the environment and subcommands it does not print are below. The `justfile` and the workflows in `.github/workflows/` call most of them; run them from the repo root.
 
-The `.ts` scripts are strict TypeScript run directly by Bun (`bun scripts/<name>.ts`, pinned in `.github/actions/setup-bun`) and use Effect for subprocesses, file I/O and typed errors; `runtime.ts` holds their shared plumbing. `pnpm test:scripts` runs their `*.test.ts` files with `bun test`, and `pnpm typecheck:scripts` typechecks them against `tsconfig.json`.
+The `.ts` scripts are strict TypeScript run directly by Bun (`bun scripts/<name>.ts`, pinned in `.github/actions/setup-bun`) and use Effect for subprocesses, file I/O and typed errors; `runtime.ts` holds their shared plumbing. `pnpm test:scripts` runs their `*.test.ts` files with `bun test`, and `pnpm typecheck:scripts` typechecks them against `scripts/tsconfig.json`.
 
 ## Local dev and CI
 
