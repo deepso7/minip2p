@@ -74,7 +74,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+      - if: needs.plan.outputs.ts_lint == 'true' || needs.plan.outputs.workflow_tests == 'true'
+        uses: ./.github/actions/setup-node
       - uses: ./.github/actions/setup-bun
+        with:
+          install: ${{ needs.plan.outputs.ts_lint != 'true' && needs.plan.outputs.workflow_tests != 'true' }}
       - name: Comment ratchet
         env:
           EVENT: ${{ github.event_name }}
@@ -91,8 +95,6 @@ jobs:
         run: |
           pnpm test:scripts
           pnpm typecheck:scripts
-      - if: needs.plan.outputs.ts_lint == 'true' || needs.plan.outputs.workflow_tests == 'true'
-        uses: ./.github/actions/setup-node
       - name: Lint and format check
         if: needs.plan.outputs.ts_lint == 'true'
         run: pnpm lint

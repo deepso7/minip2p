@@ -1242,11 +1242,32 @@ const parseArgs = (
   return Effect.succeed({ flags, positionals });
 };
 
+const commandUsage = (command: string): string => {
+  const known = FLAGS[command] ?? [];
+  const required = new Set(REQUIRED[command]);
+  const rendered = known.map((flag) =>
+    required.has(flag) ? `${flag} VALUE` : `[${flag} VALUE]`
+  );
+  const positionals = command === "merge" ? ["INPUT..."] : [];
+  return `usage: bench-results.ts ${command} ${[...rendered, ...positionals].join(" ")}`.trimEnd();
+};
+
 const runCommandLine = (
   argv: readonly string[]
 ): Effect.Effect<void, BenchError | UsageError> =>
   Effect.gen(function* dispatch() {
     const [command = "", ...rest] = argv;
+    if (command === "-h" || command === "--help") {
+      yield* Console.log(USAGE);
+      return;
+    }
+    if (
+      Object.hasOwn(FLAGS, command) &&
+      (rest.includes("-h") || rest.includes("--help"))
+    ) {
+      yield* Console.log(commandUsage(command));
+      return;
+    }
     const { flags, positionals } = yield* parseArgs(command, rest);
     const flag = (name: string): string => flags.get(name) ?? "";
     const optional = (name: string): string | undefined => flags.get(name);

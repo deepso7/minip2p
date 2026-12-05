@@ -20,6 +20,7 @@ RUN apt-get update \
       git \
       jq \
       pkg-config \
+      python3 \
       unzip \
     && rm -rf /var/lib/apt/lists/* \
     && RUST_TOOLCHAIN=$(jq -r .rust /tmp/bench-pins.json) \
@@ -27,14 +28,15 @@ RUN apt-get update \
     && GUNGRAUN_VERSION=$(jq -r .gungraun /tmp/bench-pins.json) \
     && VALGRIND_VERSION=$(jq -r .valgrind /tmp/bench-pins.json) \
     && VALGRIND_SHA256=$(jq -r .valgrind_sha256 /tmp/bench-pins.json) \
-    && BUN_VERSION=$(jq -r .bun /tmp/bench-pins.json) \
-    && BUN_ARCH=$(dpkg --print-architecture | sed 's/^amd64$/x64/; s/^arm64$/aarch64/') \
-    && BUN_SHA256=$(jq -er --arg arch "$BUN_ARCH" '.bun_sha256[$arch]' /tmp/bench-pins.json) \
-    && curl -fsSLO "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-${BUN_ARCH}.zip" \
-    && printf '%s  %s\n' "$BUN_SHA256" "bun-linux-${BUN_ARCH}.zip" | sha256sum --check \
-    && unzip -q "bun-linux-${BUN_ARCH}.zip" \
-    && install -m 0755 "bun-linux-${BUN_ARCH}/bun" /usr/local/bin/bun \
-    && rm -rf "bun-linux-${BUN_ARCH}" "bun-linux-${BUN_ARCH}.zip" \
+    && if BUN_VERSION=$(jq -er '.bun // empty' /tmp/bench-pins.json); then \
+      BUN_ARCH=$(dpkg --print-architecture | sed 's/^amd64$/x64/; s/^arm64$/aarch64/') \
+      && BUN_SHA256=$(jq -er --arg arch "$BUN_ARCH" '.bun_sha256[$arch]' /tmp/bench-pins.json) \
+      && curl -fsSLO "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-${BUN_ARCH}.zip" \
+      && printf '%s  %s\n' "$BUN_SHA256" "bun-linux-${BUN_ARCH}.zip" | sha256sum --check \
+      && unzip -q "bun-linux-${BUN_ARCH}.zip" \
+      && install -m 0755 "bun-linux-${BUN_ARCH}/bun" /usr/local/bin/bun \
+      && rm -rf "bun-linux-${BUN_ARCH}" "bun-linux-${BUN_ARCH}.zip"; \
+    fi \
     && curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
       | sh -s -- -y --default-toolchain "$RUST_TOOLCHAIN" --profile minimal \
     && cargo install --locked --version "$CARGO_CHEF_VERSION" cargo-chef \

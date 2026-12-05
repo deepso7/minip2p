@@ -1487,6 +1487,10 @@ const planFor = (mode: Mode): Effect.Effect<Plan, AffectedError> => {
 
 const main = (argv: readonly string[]): Effect.Effect<number, AffectedError> =>
   Effect.gen(function* cli() {
+    if (argv.includes("-h") || argv.includes("--help")) {
+      yield* Console.log(USAGE);
+      return 0;
+    }
     const args = yield* parseArgs(argv);
     const plan = yield* planFor(args.mode);
     if (args.githubOutput !== undefined) {
