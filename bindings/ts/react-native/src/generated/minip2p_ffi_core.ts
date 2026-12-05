@@ -2646,7 +2646,8 @@ Readonly<{capability: ConfigCapability; detail: string}> {
 Readonly<{detail: string}>
     };
     /**
-     * Secret key material was not exactly 32 bytes.
+     * Secret key material was not a valid libp2p `PrivateKey` protobuf, or
+     * its key type is unavailable in this build.
      */
     class InvalidKey_ extends UniffiError implements InvalidKey__interface {
         /**
