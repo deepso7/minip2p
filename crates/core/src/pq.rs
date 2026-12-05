@@ -12,9 +12,10 @@
 //! [`validate_pq_policy`] is the shared policy matrix checked before binding
 //! a socket or emitting a handshake byte, so an unprovable combination fails
 //! at construction rather than silently downgrading on the wire. Today
-//! `minip2p-quic` enforces [`PqKexPolicy`] for QUIC and WebTransport TLS
-//! handshakes (fixing authentication to [`PqAuthPolicy::Prefer`]); Noise
-//! handshakes and configurable post-quantum authentication are not wired yet.
+//! `minip2p-quic` enforces both: [`PqKexPolicy`] for QUIC and WebTransport
+//! TLS handshakes, and [`PqAuthPolicy`] for libp2p (ALPN `libp2p`) TLS
+//! handshakes, through ML-DSA-65 certificates for composite identities.
+//! Noise handshakes do not enforce either yet.
 //!
 //! See the crate docs for the pure-Rust implementation and audit policy.
 
@@ -49,9 +50,9 @@ pub enum PqKexPolicy {
 
 /// Post-quantum peer-authentication policy.
 ///
-/// Only [`Prefer`](Self::Prefer) is satisfiable today: post-quantum
-/// identities arrive in a later release, so [`Require`](Self::Require) is
-/// rejected until a local post-quantum identity exists.
+/// [`Require`](Self::Require) needs a local post-quantum (RFC 10073
+/// composite) identity. `minip2p-quic` enforces it on libp2p TLS handshakes;
+/// other transports do not offer it yet.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum PqAuthPolicy {
     /// Accepts classical and post-quantum peer identities alike.

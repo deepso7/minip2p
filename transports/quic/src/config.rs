@@ -1,4 +1,4 @@
-use minip2p_core::{PeerId, PqKexPolicy};
+use minip2p_core::{PeerId, PqAuthPolicy, PqKexPolicy};
 use minip2p_identity::Keypair;
 use minip2p_transport::ConnectionNamespace;
 use quinn_proto::VarInt;
@@ -264,7 +264,8 @@ impl Clone for WebTransportCertificates {
 /// remote peer's identity is verified inside each QUIC handshake.
 ///
 /// [`pq_kex`](Self::pq_kex) picks the TLS key exchange for every connection,
-/// libp2p and WebTransport alike.
+/// libp2p and WebTransport alike; [`pq_auth`](Self::pq_auth) what libp2p
+/// peers must prove of their identity.
 #[derive(Clone, Debug)]
 pub struct QuicNodeConfig {
     /// Post-quantum key-exchange policy for every QUIC and WebTransport TLS
@@ -282,6 +283,31 @@ pub struct QuicNodeConfig {
     /// - [`Classical`](PqKexPolicy::Classical): `ring`'s classical groups
     ///   only.
     pub pq_kex: PqKexPolicy,
+    /// Post-quantum peer-authentication policy for libp2p (ALPN `libp2p`)
+    /// handshakes. Defaults to [`PqAuthPolicy::Prefer`].
+    ///
+    /// - [`Prefer`](PqAuthPolicy::Prefer): accepts classical and
+    ///   post-quantum peers alike. An Ed25519 node serves an ECDSA P-256
+    ///   certificate (no extra bytes or round trips, interoperable with every
+    ///   libp2p implementation). With the crate's `pq` feature, a hybrid
+    ///   ([`Keypair::generate_hybrid`]) node also serves a throwaway ML-DSA-65
+    ///   certificate to peers that offer the `mldsa65` signature scheme, and
+    ///   every node accepts one.
+    /// - [`Require`](PqAuthPolicy::Require): serves only the ML-DSA-65
+    ///   certificate and accepts only peers presenting one whose host key is
+    ///   post-quantum, proven with an `mldsa65` CertificateVerify; others fail
+    ///   the TLS handshake. Needs the crate's `pq` feature,
+    ///   [`PqKexPolicy::Require`], a hybrid keypair, and no `/webtransport`
+    ///   listen address; [`QuicTransport::bind`](crate::QuicTransport::bind)
+    ///   refuses anything else before binding a socket.
+    ///
+    /// When a handshake selects the ML-DSA-65 certificate, the live
+    /// CertificateVerify is a single, pure ML-DSA-65 signature by that
+    /// throwaway certificate key (when [`Prefer`](PqAuthPolicy::Prefer) falls
+    /// back to the P-256 certificate, CertificateVerify uses ECDSA); in both
+    /// cases the libp2p extension's identity binding is the RFC 10073
+    /// composite host signature.
+    pub pq_auth: PqAuthPolicy,
     /// Host keypair for libp2p TLS identity.
     pub(crate) keypair: Keypair,
     /// Runtime resource and flow-control limits.
@@ -304,6 +330,7 @@ impl QuicNodeConfig {
     pub fn new(keypair: impl Into<Keypair>) -> Self {
         Self {
             pq_kex: PqKexPolicy::default(),
+            pq_auth: PqAuthPolicy::default(),
             keypair: keypair.into(),
             limits: QuicLimits::default(),
             webtransport_certificates: WebTransportCertificates::default(),
