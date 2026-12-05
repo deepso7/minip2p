@@ -40,11 +40,11 @@ docs() {
   RUSTDOCFLAGS="-D warnings" run cargo doc --workspace --lib --no-deps
   RUSTDOCFLAGS="-D warnings" run cargo doc -p minip2p-relay-server --no-deps
   RUSTDOCFLAGS="-D warnings" run cargo doc -p minip2p-rs --features relay,discovery,mdns,tcp,relay-server --no-deps
-  run cargo doc -p minip2p-tcp --features smoltcp --no-deps
-  run cargo doc -p minip2p-mdns --features smoltcp --no-deps
+  RUSTDOCFLAGS="-D warnings" run cargo doc -p minip2p-tcp --features smoltcp --no-deps
+  RUSTDOCFLAGS="-D warnings" run cargo doc -p minip2p-mdns --features smoltcp --no-deps
   local features
   for features in smoltcp smoltcp,pubsub autonat relay smoltcp,relay,discovery,relay-server; do
-    run cargo doc -p minip2p-rs --no-default-features --features "$features" --no-deps
+    RUSTDOCFLAGS="-D warnings" run cargo doc -p minip2p-rs --no-default-features --features "$features" --no-deps
   done
 }
 

@@ -432,6 +432,15 @@ class HygieneTest(FixtureTest):
         self.assertEqual(len(errors), 3, errors)
         self.assertIn("broken symlink docs/.claude/skills/gone", errors[0])
 
+    def test_markdown_links_pass_and_fail(self) -> None:
+        self.write("crates/demo/README.md", "See [root](../../README.md) and `inline [x](missing.md)`.\n```md\n[fenced](missing.md)\n```\n")
+        self.write("README.md", "External [site](https://example.com) and [anchor](#top).\n")
+        self.assertEqual(inv.check_markdown_links(self.root), [])
+        self.write("AGENTS.md", "Broken [doc](docs/missing.md#sec).\n")
+        errors = inv.check_markdown_links(self.root)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("AGENTS.md:1 broken link `docs/missing.md#sec`", errors[0])
+
 
 if __name__ == "__main__":
     unittest.main()

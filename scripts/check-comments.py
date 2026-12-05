@@ -348,7 +348,7 @@ def main(argv):
             print(f"  {p}: {baseline[p]} -> {counts.get(p, 0)}")
     if failed:
         print(
-            "\nImplementation comments are banned (see docs/adr and the delete-comment skill):"
+            "\nImplementation comments are banned (put rationale in rustdoc, clear names/types, or commit history):"
             "\nrecord decisions in an ADR, workarounds in an issue, and let the code say the rest."
             "\n`scripts/check-comments.py --list <path>` prints the offending comments."
         )

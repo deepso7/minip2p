@@ -4,7 +4,7 @@ This directory holds the relay container image (`Dockerfile`, published as `ghcr
 
 ## Architecture
 
-`relay.minip2p.com` runs as a multi-region relay mesh ([plan](../../docs/plans/relay-mesh.md), [ADR 0027](../../docs/adr/0027-relay-mesh-two-identities-and-single-hop-forwarding.md), [ADR 0028](../../docs/adr/0028-relay-mesh-identity-signed-membership.md)):
+`relay.minip2p.com` runs as a multi-region relay mesh:
 
 - **Default regions:** `ap-south-1` (Mumbai), `eu-central-1` (Frankfurt), `us-east-1` (N. Virginia), defined in `tofu/variables.tf`.
 - **Single public identity:** every node loads the same Ed25519 key (`12D3KooWNAHhp6rp11SvCDA84zua3hhEYTLNjgKmEDmt1BddtLdf`) from SSM Parameter Store (`/minip2p/relay/identity-key` in `ap-south-1`).

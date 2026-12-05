@@ -118,6 +118,8 @@ FUZZED_VIA_PARENT: dict[str, str] = {
 SKILL_DIRS = (".claude/skills", "docs/.claude/skills")
 ADR_DIR = "docs/adr"
 ADR_NAME = re.compile(r"^(\d{4})-[a-z0-9-]+\.md$")
+MD_LINK = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+MD_LINK_ROOTS = ("AGENTS.md", "README.md", "crates", "transports", "examples", "infra", "bindings/ts", "tests", "scripts")
 
 GATE_TEST = frozenset({"test"})
 GATE_STD = frozenset({"test", 'feature = "std"'})
@@ -613,6 +615,52 @@ def check_fuzz(root: Path, packages: list[Package]) -> list[str]:
     return errors
 
 
+def strip_markdown_code(text: str) -> str:
+    """Remove fenced and inline code spans so example syntax is not parsed as links."""
+    out = []
+    in_fence = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            out.append("")
+            continue
+        if in_fence:
+            out.append("")
+            continue
+        out.append(re.sub(r"`[^`]*`", "", line))
+    return "\n".join(out)
+
+
+def check_markdown_links(root: Path) -> list[str]:
+    """Relative markdown links in root instructions and READMEs resolve on disk."""
+    candidates: list[Path] = []
+    for entry in MD_LINK_ROOTS:
+        path = root / entry
+        if path.is_file():
+            candidates.append(path)
+        elif path.is_dir():
+            for md in sorted(path.rglob("README.md")):
+                if any(part in {"target", "node_modules", "dist", "build", "lib"} for part in md.parts):
+                    continue
+                candidates.append(md)
+    errors = []
+    for md in candidates:
+        rel = md.relative_to(root).as_posix()
+        cleaned = strip_markdown_code(md.read_text(encoding="utf-8"))
+        for line_no, line in enumerate(cleaned.splitlines(), start=1):
+            for match in MD_LINK.finditer(line):
+                target = match.group(1)
+                if target.startswith(("http://", "https://", "mailto:", "#")):
+                    continue
+                file_part = target.split("#", 1)[0].split("?", 1)[0]
+                if not file_part:
+                    continue
+                resolved = (md.parent / file_part).resolve()
+                if not resolved.exists():
+                    errors.append(f"markdown-links: {rel}:{line_no} broken link `{target}`")
+    return errors
+
+
 def check_hygiene(root: Path) -> list[str]:
     """Skill symlinks resolve, and ADR file names are well formed and unique."""
     errors = []
@@ -656,6 +704,7 @@ def run_checks(root: Path = ROOT) -> list[str]:
         *check_events(root),
         *check_fuzz(root, packages),
         *check_hygiene(root),
+        *check_markdown_links(root),
     ]
 
 
