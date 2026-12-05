@@ -349,7 +349,7 @@ def main(argv):
     if failed:
         print(
             "\nImplementation comments are banned (put rationale in rustdoc, clear names/types, or commit history):"
-            "\nrecord decisions in an ADR, workarounds in an issue, and let the code say the rest."
+            "\nrecord decisions in commit history, workarounds in an issue, and let the code say the rest."
             "\n`scripts/check-comments.py --list <path>` prints the offending comments."
         )
         return 1

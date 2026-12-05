@@ -1780,7 +1780,7 @@ mod tests {
     }
 
     /// Every value that would silently disable a limit is refused, each
-    /// naming its own field (ADR 0046), while the defaults are accepted.
+    /// naming its own field, while the defaults are accepted.
     #[test]
     fn each_limit_disabling_value_is_rejected_by_its_field() {
         let defaults = QuicLimits::default();
@@ -1894,7 +1894,7 @@ mod tests {
         }
     }
 
-    /// The boundaries ADR 0046 allows are themselves accepted.
+    /// Minimum and maximum allowed limit boundaries are themselves accepted.
     #[test]
     fn limit_boundaries_are_accepted() {
         let defaults = QuicLimits::default();

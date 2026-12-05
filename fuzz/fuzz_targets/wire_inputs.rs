@@ -383,7 +383,6 @@ fn expected_transport_kind(addr: &Multiaddr) -> Option<TransportKind> {
     }
 }
 
-/// Drives attacker-controlled bytes through both multiaddr codecs.
 /// Decodes a libp2p `PublicKey` protobuf, as carried by Noise handshake
 /// payloads, Identify, discovery beacons, and signed pubsub messages, and
 /// checks that its own encoding decodes back to the same key.
@@ -396,6 +395,7 @@ fn fuzz_public_key(data: &[u8]) {
     }
 }
 
+/// Drives attacker-controlled bytes through both multiaddr codecs.
 fn fuzz_multiaddr(data: &[u8]) {
     if let Ok(addr) = Multiaddr::from_bytes(data) {
         let reencoded = addr.to_bytes();
