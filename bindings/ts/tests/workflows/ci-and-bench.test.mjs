@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import {
   chmod,
+  mkdir,
   mkdtemp,
   readdir,
   readFile,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -118,6 +121,174 @@ test("setup actions skip caches of paths outside the workspace on self-hosted ru
     );
   }
 });
+
+const readSetupBun = async () =>
+  parse(
+    await readFile(
+      path.join(repoRoot, ".github/actions/setup-bun/action.yml"),
+      "utf-8"
+    )
+  );
+
+const readPins = async () =>
+  JSON.parse(await readFile(path.join(repoRoot, "bench/pins.json"), "utf-8"));
+
+test("setup-bun installs the Bun version pinned for the bench host", async () => {
+  const [action, pins] = await Promise.all([readSetupBun(), readPins()]);
+  const setupBun = action.runs.steps.find(({ uses }) =>
+    uses?.startsWith("oven-sh/setup-bun@")
+  );
+  assert.equal(setupBun?.with?.["bun-version"], pins.bun);
+});
+
+test("bench host cloud-init installs unzip", async () => {
+  const cloudInit = await readFile(
+    path.join(repoRoot, "infra/bench/cloud-init.yaml"),
+    "utf-8"
+  );
+  assert.match(cloudInit, /apt-get install -y [^\n]*\bunzip\b/u);
+});
+
+const FAKE_CURL = `#!/bin/bash
+set -euo pipefail
+printf '%s\\n' "\${@: -1}" >> "$FAKE_DIR/curl-calls"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = -o ]; then cp "$FAKE_DIR/bun.zip" "$2"; fi
+  shift
+done
+`;
+
+const BUN_ARCH = { arm64: "aarch64", x64: "x64" }[process.arch];
+
+const linkTools = (bin, tools) =>
+  Promise.all(
+    tools.map((tool) =>
+      symlink(
+        execFileSync("bash", ["-c", `command -v ${tool}`], {
+          encoding: "utf-8",
+        }).trim(),
+        path.join(bin, tool)
+      )
+    )
+  );
+
+const preinstallFixture = async () => {
+  const action = await readSetupBun();
+  const step = action.runs.steps.find(
+    ({ if: condition, run }) =>
+      run !== undefined && /runner\.os == 'Linux'/u.test(condition ?? "")
+  );
+  assert.ok(step, "setup-bun has no Linux pre-install step");
+  assert.equal(step.shell, "bash");
+  const setupBunIndex = action.runs.steps.findIndex(({ uses }) =>
+    uses?.startsWith("oven-sh/setup-bun@")
+  );
+  assert.ok(action.runs.steps.indexOf(step) < setupBunIndex);
+
+  const pins = await readPins();
+  const dir = await mkdtemp(path.join(tmpdir(), "setup-bun-"));
+  const bin = path.join(dir, "bin");
+  const home = path.join(dir, "home");
+  const workspace = path.join(dir, "workspace");
+  const staging = path.join(dir, "staging", `bun-linux-${BUN_ARCH}`);
+  await Promise.all([
+    mkdir(bin),
+    mkdir(home),
+    mkdir(path.join(workspace, "bench"), { recursive: true }),
+    mkdir(staging, { recursive: true }),
+  ]);
+  await writeFile(path.join(staging, "bun"), `#!/bin/sh\necho ${pins.bun}\n`);
+  execFileSync(
+    "python3",
+    ["-I", "-m", "zipfile", "-c", path.join(dir, "bun.zip"), staging],
+    { cwd: path.dirname(staging) }
+  );
+  const zipSha = createHash("sha256")
+    .update(await readFile(path.join(dir, "bun.zip")))
+    .digest("hex");
+  await writeFile(path.join(bin, "curl"), FAKE_CURL);
+  await chmod(path.join(bin, "curl"), 0o755);
+  await linkTools(bin, [
+    "bash",
+    "cp",
+    "install",
+    "jq",
+    "mktemp",
+    "python3",
+    "rm",
+    "sha256sum",
+    "uname",
+  ]);
+
+  const run = (sha256) =>
+    writeFile(
+      path.join(workspace, "bench/pins.json"),
+      JSON.stringify({ ...pins, bun_sha256: { [BUN_ARCH]: sha256 } })
+    ).then(() =>
+      spawnSync(path.join(bin, "bash"), ["-eo", "pipefail", "-c", step.run], {
+        cwd: workspace,
+        encoding: "utf-8",
+        env: { FAKE_DIR: dir, HOME: home, PATH: bin },
+      })
+    );
+  const curlCalls = async () => {
+    if (!existsSync(path.join(dir, "curl-calls"))) {
+      return [];
+    }
+    const calls = await readFile(path.join(dir, "curl-calls"), "utf-8");
+    return calls.trim().split("\n");
+  };
+  return {
+    curlCalls,
+    dir,
+    installed: path.join(home, ".bun/bin/bun"),
+    pins,
+    run,
+    zipSha,
+  };
+};
+
+test(
+  "setup-bun Linux pre-install installs pinned Bun without unzip",
+  { skip: process.platform !== "linux" },
+  async () => {
+    const { curlCalls, dir, installed, pins, run, zipSha } =
+      await preinstallFixture();
+    try {
+      const first = await run(zipSha);
+      assert.equal(first.status, 0, first.stderr);
+      assert.equal(
+        execFileSync(installed, ["--version"], { encoding: "utf-8" }).trim(),
+        pins.bun
+      );
+      assert.deepEqual(await curlCalls(), [
+        `https://github.com/oven-sh/bun/releases/download/bun-v${pins.bun}/bun-linux-${BUN_ARCH}.zip`,
+      ]);
+
+      const second = await run(zipSha);
+      assert.equal(second.status, 0, second.stderr);
+      const calls = await curlCalls();
+      assert.equal(calls.length, 1);
+    } finally {
+      await rm(dir, { force: true, recursive: true });
+    }
+  }
+);
+
+test(
+  "setup-bun Linux pre-install rejects a Bun zip with the wrong SHA-256",
+  { skip: process.platform !== "linux" },
+  async () => {
+    const { dir, installed, run } = await preinstallFixture();
+    try {
+      const result = await run("0".repeat(64));
+      assert.notEqual(result.status, 0);
+      assert.equal(existsSync(installed), false);
+    } finally {
+      await rm(dir, { force: true, recursive: true });
+    }
+  }
+);
 
 test("publish package-typescript matches ci ts-bindings rust-cache env and step order", async () => {
   const [ci, publish] = await Promise.all([
