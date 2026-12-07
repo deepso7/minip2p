@@ -585,6 +585,22 @@ impl InboundCircuit {
         }
     }
 
+    /// The connection of the current round's DCUtR stream, when the round
+    /// runs on `stream` — opened by either side.
+    fn round_conn(&self, stream: StreamId) -> Option<ConnectionId> {
+        match &self.phase {
+            Phase::Upgrading {
+                round: Round::Exchange(exchange),
+                ..
+            } if exchange.stream == stream => Some(exchange.conn),
+            Phase::Upgrading {
+                round: Round::Responding(responding),
+                ..
+            } if responding.stream == stream => Some(responding.conn),
+            _ => None,
+        }
+    }
+
     /// The current round's exchange, when it runs on `stream`.
     fn exchange_mut(&mut self, stream: StreamId) -> Option<&mut Exchange> {
         match &mut self.phase {
@@ -754,6 +770,12 @@ impl InboundCircuit {
         }
     }
 
+    /// Feeds the current round's DCUtR stream, whichever side opened it.
+    ///
+    /// A limit that fell due before this input is spent first: late
+    /// CONNECT/SYNC must not be answered or punched on a round the budget
+    /// already ended. The input is carried on only when that tick left the
+    /// same round running on `stream`.
     pub(crate) fn on_dcutr_stream_input(
         &mut self,
         stream: StreamId,
@@ -762,6 +784,18 @@ impl InboundCircuit {
         shared: &mut Shared,
         now: Now,
     ) {
+        let Some(conn) = self.round_conn(stream) else {
+            return;
+        };
+        if matches!(
+            &self.phase,
+            Phase::Upgrading { budget, .. } if budget.due(now.monotonic_ms).is_some()
+        ) {
+            self.on_tick(swarm, shared, now);
+            if self.round_conn(stream) != Some(conn) {
+                return;
+            }
+        }
         if matches!(
             &self.phase,
             Phase::Upgrading { round: Round::Responding(responding), .. }
@@ -769,22 +803,6 @@ impl InboundCircuit {
         ) {
             self.on_responder_input(stream, input, swarm, shared, now);
             return;
-        }
-        let Some(conn) = self.exchange_mut(stream).map(|exchange| exchange.conn) else {
-            return;
-        };
-        let expired = matches!(
-            &self.phase,
-            Phase::Upgrading { budget, .. } if budget.due(now.monotonic_ms).is_some()
-        );
-        if expired {
-            self.on_tick(swarm, shared, now);
-            if self
-                .exchange_mut(stream)
-                .is_none_or(|exchange| exchange.conn != conn)
-            {
-                return;
-            }
         }
         let Phase::Upgrading {
             source,

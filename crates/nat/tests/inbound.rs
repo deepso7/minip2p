@@ -581,3 +581,90 @@ fn inbound_dcutr_after_the_upgrade_deadline_is_reset() {
         "a DCUtR stream past the upgrade deadline was not reset"
     );
 }
+
+/// Opens a promoted inbound circuit and returns it, ready for DCUtR.
+fn upgrading_circuit(h: &mut Harness, stop: StreamId) -> minip2p_transport::ConnectionId {
+    inbound_stop_stream(h, stop, 0);
+    let target = h.target;
+    h.stream_data(stop, stop_connect(&target), at(10));
+    let promotion = drain_actions(&mut h.agent);
+    let circuit = complete_promotion(&mut h.agent, &target, &promotion, at(11));
+    let _ = drain_actions(&mut h.agent);
+    let _ = drain_events(&mut h.agent);
+    circuit
+}
+
+/// Delivers a source-opened DCUtR `StreamReady` on `circuit`.
+fn source_dcutr_stream(
+    h: &mut Harness,
+    circuit: minip2p_transport::ConnectionId,
+    stream: StreamId,
+    t: u64,
+) {
+    let target = h.target;
+    h.agent.handle_event(
+        &SwarmEvent::StreamReady {
+            conn_id: circuit,
+            peer_id: target,
+            stream_id: stream,
+            protocol_id: DCUTR_PROTOCOL_ID.to_string(),
+            initiated_locally: false,
+        },
+        false,
+        at(t),
+    );
+}
+
+/// Delivers `data` on a source-opened DCUtR stream.
+fn source_dcutr_data(
+    h: &mut Harness,
+    circuit: minip2p_transport::ConnectionId,
+    stream: StreamId,
+    data: Vec<u8>,
+    t: u64,
+) {
+    let target = h.target;
+    h.agent.handle_event(
+        &SwarmEvent::StreamData {
+            conn_id: circuit,
+            peer_id: target,
+            stream_id: stream,
+            data: Bytes::from(data),
+        },
+        false,
+        at(t),
+    );
+}
+
+/// A round whose budget ran out must not punch. An accepted stream can
+/// deliver SYNC late with no tick in between, so the deadline is checked on
+/// the input itself and not only when the source opens the stream. The
+/// exchange budget here runs out while the overall upgrade deadline is still
+/// live, so the round fails and the upgrade carries on.
+#[test]
+fn inbound_dcutr_responder_sync_after_the_exchange_deadline_does_not_punch() {
+    let mut h = inbound_harness(NatConfig::default());
+    let circuit = upgrading_circuit(&mut h, StreamId::new(STOP_STREAM));
+
+    let dcutr = StreamId::new(STOP_STREAM + 93);
+    source_dcutr_stream(&mut h, circuit, dcutr, 20);
+    let remote = maddr(REMOTE_OBSERVED_ADDR);
+    source_dcutr_data(
+        &mut h,
+        circuit,
+        dcutr,
+        dcutr_connect_reply(core::slice::from_ref(&remote)),
+        25,
+    );
+    assert!(
+        !sent_data_on(&drain_actions(&mut h.agent), dcutr).is_empty(),
+        "the responder sent no CONNECT reply"
+    );
+
+    let late = 20 + NatConfig::default().dcutr_exchange_timeout_ms + 1;
+    source_dcutr_data(&mut h, circuit, dcutr, dcutr_sync(), late);
+    assert!(
+        blast_targets(drain_actions(&mut h.agent)).is_empty(),
+        "SYNC past the exchange deadline opened a punch window"
+    );
+}
