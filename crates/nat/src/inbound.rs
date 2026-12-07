@@ -34,6 +34,7 @@
 //! circuit dialer opens a window of its own on SYNC (see `ConnectAttempt`);
 //! each machine's window is its own.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::dcutr::{
@@ -89,6 +90,11 @@ enum Phase {
         source: PeerId,
         circuit: ConnectionId,
         budget: UpgradeBudget,
+        /// The open punch window's UDP blasts. They outlive the round that
+        /// opened them, so a round starting meanwhile cannot cut the window
+        /// short; the window's own end drops them. Boxed to keep the
+        /// schedule off this variant, the enum's largest.
+        blast: Option<Box<BlastSchedule>>,
         round: Round,
     },
     /// Finished. A circuit it promoted stays its own until the agent reaps
@@ -103,11 +109,8 @@ enum Round {
     /// An exchange the source opened, which this side answers.
     Responding(Responding),
     /// SYNC was sent: the source punches until `until` while this side
-    /// blasts UDP at its addresses.
-    Punching {
-        until: u64,
-        blast: Option<BlastSchedule>,
-    },
+    /// blasts UDP at its addresses (see [`Phase::Upgrading::blast`]).
+    Punching { until: u64 },
 }
 
 /// One round's DCUtR exchange that the source initiated. The reserved peer
@@ -204,16 +207,20 @@ impl InboundCircuit {
             Phase::AwaitStop { deadline, .. } | Phase::Handshaking { deadline, .. } => {
                 Some(*deadline)
             }
-            Phase::Upgrading { budget, round, .. } => {
-                let round = match round {
-                    Round::Exchange(_) | Round::Responding(_) => None,
-                    Round::Punching { until, blast } => Some(
-                        blast
-                            .as_ref()
-                            .map_or(*until, |blast| blast.next_at.min(blast.until).min(*until)),
-                    ),
-                };
-                Some(round.map_or(budget.next_deadline(), |at| at.min(budget.next_deadline())))
+            Phase::Upgrading {
+                budget,
+                blast,
+                round,
+                ..
+            } => {
+                let mut at = budget.next_deadline();
+                if let Round::Punching { until } = round {
+                    at = at.min(*until);
+                }
+                if let Some(blast) = blast {
+                    at = at.min(blast.next_at.min(blast.until));
+                }
+                Some(at)
             }
             Phase::Done { .. } => None,
         }
@@ -382,6 +389,7 @@ impl InboundCircuit {
             Phase::Upgrading {
                 source,
                 budget,
+                blast,
                 round,
                 ..
             } => {
@@ -398,8 +406,9 @@ impl InboundCircuit {
                     }
                     None => {}
                 }
-                let Round::Punching { until, blast } = round else {
-                    return;
+                let until = match round {
+                    Round::Punching { until } => Some(*until),
+                    Round::Exchange(_) | Round::Responding(_) => None,
                 };
                 if let Some(schedule) = blast {
                     let interval = shared.config.blast_interval_ms.max(1);
@@ -426,7 +435,7 @@ impl InboundCircuit {
                         *blast = None;
                     }
                 }
-                if now.monotonic_ms >= *until {
+                if until.is_some_and(|until| now.monotonic_ms >= until) {
                     self.next_round(swarm, shared, now);
                 }
             }
@@ -513,6 +522,7 @@ impl InboundCircuit {
                 source,
                 circuit,
                 budget,
+                blast: None,
                 round,
             },
             None => Phase::Done {
@@ -562,6 +572,7 @@ impl InboundCircuit {
             circuit,
             budget,
             round,
+            ..
         } = &mut self.phase
         else {
             return;
@@ -747,23 +758,23 @@ impl InboundCircuit {
                             .monotonic_ms
                             .checked_add(shared.config.blast_interval_ms.max(1))
                             .filter(|next| *next <= blast_until)
-                            .map(|next_at| BlastSchedule {
-                                addrs,
-                                next_at,
-                                until: blast_until,
+                            .map(|next_at| {
+                                Box::new(BlastSchedule {
+                                    addrs,
+                                    next_at,
+                                    until: blast_until,
+                                })
                             });
                     }
-                    punching = Some(Round::Punching {
-                        until: blast_until,
-                        blast,
-                    });
+                    punching = Some((blast_until, blast));
                 }
             }
         }
-        if let Some(punching) = punching {
+        if let Some((until, schedule)) = punching {
             self.end_exchange(swarm, shared, now);
-            if let Phase::Upgrading { round, .. } = &mut self.phase {
-                *round = punching;
+            if let Phase::Upgrading { blast, round, .. } = &mut self.phase {
+                *round = Round::Punching { until };
+                *blast = schedule;
             }
         } else if remote_closed {
             self.fail_round(swarm, shared, now);
@@ -876,10 +887,12 @@ impl InboundCircuit {
                         } else {
                             Some(blast_start)
                         };
-                        blast = next_at.map(|next_at| BlastSchedule {
-                            addrs: remote_addrs,
-                            next_at,
-                            until: blast_until,
+                        blast = next_at.map(|next_at| {
+                            Box::new(BlastSchedule {
+                                addrs: remote_addrs,
+                                next_at,
+                                until: blast_until,
+                            })
                         });
                     }
                     if dcutr.send_sync().is_ok() {
@@ -892,17 +905,15 @@ impl InboundCircuit {
                             send(swarm, source, conn, stream, data, now);
                         }
                     }
-                    punching = Some(Round::Punching {
-                        until: blast_until,
-                        blast,
-                    });
+                    punching = Some((blast_until, blast));
                 }
             }
         }
-        if let Some(punching) = punching {
+        if let Some((until, schedule)) = punching {
             self.end_exchange(swarm, shared, now);
-            if let Phase::Upgrading { round, .. } = &mut self.phase {
-                *round = punching;
+            if let Phase::Upgrading { blast, round, .. } = &mut self.phase {
+                *round = Round::Punching { until };
+                *blast = schedule;
             }
         } else if remote_closed {
             self.fail_round(swarm, shared, now);

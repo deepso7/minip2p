@@ -668,3 +668,41 @@ fn inbound_dcutr_responder_sync_after_the_exchange_deadline_does_not_punch() {
         "SYNC past the exchange deadline opened a punch window"
     );
 }
+
+/// The punch window belongs to the upgrade, not to the round that opened it:
+/// the source may land its dial from any round, so a second round it starts
+/// while the window is open must not cut the remaining UDP blasts short.
+#[test]
+fn inbound_dcutr_a_round_opened_mid_punch_keeps_the_window_blasting() {
+    let mut h = inbound_harness(NatConfig::default());
+    let circuit = upgrading_circuit(&mut h, StreamId::new(STOP_STREAM));
+
+    let dcutr = StreamId::new(STOP_STREAM + 94);
+    source_dcutr_stream(&mut h, circuit, dcutr, 20);
+    let remote = maddr(REMOTE_OBSERVED_ADDR);
+    source_dcutr_data(
+        &mut h,
+        circuit,
+        dcutr,
+        dcutr_connect_reply(core::slice::from_ref(&remote)),
+        25,
+    );
+    let _ = drain_actions(&mut h.agent);
+    source_dcutr_data(&mut h, circuit, dcutr, dcutr_sync(), 30);
+    assert_eq!(
+        blast_targets(drain_actions(&mut h.agent)),
+        vec![remote.clone()],
+        "SYNC did not open a punch window"
+    );
+
+    source_dcutr_stream(&mut h, circuit, StreamId::new(STOP_STREAM + 95), 40);
+    let _ = drain_actions(&mut h.agent);
+
+    let next_blast = 30 + NatConfig::default().blast_interval_ms;
+    h.agent.handle_tick(at(next_blast));
+    assert_eq!(
+        blast_targets(drain_actions(&mut h.agent)),
+        vec![remote],
+        "the new round cut the open punch window's blasts short"
+    );
+}
