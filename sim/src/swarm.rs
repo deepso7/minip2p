@@ -1732,7 +1732,6 @@ impl SwarmNet {
     }
 
     pub fn check_invariants(&self) -> Result<(), Failure> {
-        // 1. no-over-ack
         {
             let net = self.net.lock().expect("lock");
             if let Some(err) = &net.over_ack_error {
@@ -1757,7 +1756,6 @@ impl SwarmNet {
             }
         }
 
-        // 2. connection-slot-consistency
         for peer in 0..2 {
             let other = self.peers[1 - peer].peer_id;
             let swarm = &self.peers[peer].swarm;
@@ -1817,7 +1815,6 @@ impl SwarmNet {
             }
         }
 
-        // 3. inbound-cap-respected
         if let Some(err) = &self.cap_violation {
             return Err(Failure::assert("inbound-cap-respected", err.clone()));
         }
@@ -1831,12 +1828,10 @@ impl SwarmNet {
             }
         }
 
-        // 4. stream-lifecycle-valid
         if let Some(err) = &self.lifecycle_violation {
             return Err(Failure::assert("stream-lifecycle-valid", err.clone()));
         }
 
-        // 5. reliable-bytes
         if let Some(err) = &self.bytes_violation {
             return Err(Failure::assert("reliable-bytes", err.clone()));
         }
@@ -1869,7 +1864,6 @@ impl SwarmNet {
             }
         }
 
-        // 6. no-immediate-livelock
         if let Some(err) = &self.livelock_violation {
             return Err(Failure::assert("no-immediate-livelock", err.clone()));
         }
@@ -2169,7 +2163,6 @@ mod tests {
         assert!(net.peers[0].swarm.is_peer_ready(&net.peers[1].peer_id));
         assert!(net.peers[1].swarm.is_peer_ready(&net.peers[0].peer_id));
 
-        // Open 2 capped streams concurrently so the second queues behind cap = 1.
         net.apply(SwarmSimAction::OpenStream {
             peer: 0,
             capped: true,
@@ -2182,7 +2175,6 @@ mod tests {
         net.check_invariants().expect("cap respected");
         assert_eq!(net.peers[1].admitted_capped.len(), 1);
 
-        // Send > STREAM_SEND_CAP bytes on first stream to trigger backpressure, then drain.
         net.apply(SwarmSimAction::SendData {
             peer: 0,
             stream_idx: 0,
@@ -2200,7 +2192,6 @@ mod tests {
             partial: false,
         });
         net.apply(SwarmSimAction::Quiesce);
-        // Send held tail, close both sides of stream 0 so stream 1 is promoted.
         net.apply(SwarmSimAction::SendData {
             peer: 0,
             stream_idx: 0,
@@ -2223,7 +2214,6 @@ mod tests {
         net.check_invariants().expect("stream 1 promoted cleanly");
         assert_eq!(net.peers[1].admitted_capped.len(), 1);
 
-        // Close second capped stream and confirm zero unacked bytes remain.
         net.apply(SwarmSimAction::CloseWrite {
             peer: 0,
             stream_idx: 0,
@@ -2256,13 +2246,11 @@ mod tests {
         net.apply(SwarmSimAction::Quiesce);
         assert_eq!(net.peers[1].total_app_unacked(), 12);
 
-        // Disconnect while peer 1 still holds unacked bytes.
         net.apply(SwarmSimAction::Disconnect { peer: 0 });
         net.apply(SwarmSimAction::Quiesce);
         net.check_invariants().expect("unsettled persists");
         assert_eq!(net.net.lock().expect("lock").total_unacked(), 12);
 
-        // Partial ack, then abandon_ended_stream settles the rest.
         net.apply(SwarmSimAction::AckData {
             peer: 1,
             stream_idx: 0,
