@@ -10,7 +10,8 @@ use minip2p_nat::{
 };
 use minip2p_relay::{
     HopRequest, HopResponder, HopResponderOutput, Reservation, Status, StopInitiator,
-    StopInitiatorOutcome, StopInitiatorOutput, StopMessage, decode_frame as relay_decode_frame,
+    StopInitiatorOutcome, StopInitiatorOutput, StopMessage, StopMessageType,
+    decode_frame as relay_decode_frame,
 };
 use minip2p_swarm::{DriverError, IdentifyMessage, SwarmError, SwarmEvent};
 use minip2p_transport::{
@@ -477,6 +478,7 @@ impl NatSwarm for SideSwarm {
 struct PendingDial {
     side: usize,
     token: Option<NatToken>,
+    connect_id: Option<ConnectId>,
     addr: PeerAddr,
     conn: Option<ConnectionId>,
     is_deferred: bool,
@@ -1282,8 +1284,10 @@ impl NatNet {
         let status_ok = !refusal.sent_bytes.is_empty()
             && match relay_decode_frame(&refusal.sent_bytes) {
                 minip2p_core::FrameDecode::Complete { payload, .. } => {
-                    StopMessage::decode(payload).ok().and_then(|m| m.status)
-                        == Some(Status::ResourceLimitExceeded)
+                    StopMessage::decode(payload).ok().is_some_and(|m| {
+                        m.kind == StopMessageType::Status
+                            && m.status == Some(Status::ResourceLimitExceeded)
+                    })
                 }
                 _ => false,
             };
@@ -1552,6 +1556,7 @@ impl NatNet {
                 self.pending_dials.push_back(PendingDial {
                     side,
                     token: Some(token),
+                    connect_id: None,
                     addr,
                     conn,
                     is_deferred,
@@ -2142,6 +2147,7 @@ impl NatNet {
                     self.pending_dials.push_back(PendingDial {
                         side: SIDE_A,
                         token: None,
+                        connect_id: Some(id),
                         addr,
                         conn: Some(conn),
                         is_deferred: false,
@@ -2158,6 +2164,7 @@ impl NatNet {
                     if let Some(t) = self.attempts.get_mut(&id) {
                         t.cancelled = true;
                     }
+                    self.pending_dials.retain(|d| d.connect_id != Some(id));
                     self.agents[SIDE_A].cancel(&mut self.swarms[SIDE_A], id, now);
                     self.drain_side(SIDE_A);
                 }

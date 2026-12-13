@@ -969,6 +969,7 @@ struct StreamTrack {
     stream_closed_event: bool,
     app_unacked: usize,
     held_tail: Bytes,
+    writable_notified: bool,
     next_byte_seq: u8,
 }
 
@@ -1307,7 +1308,7 @@ impl SwarmNet {
                     conn_id, stream_id, ..
                 } => {
                     let key = (conn_id, stream_id);
-                    let invalid = match self.peers[peer].streams.get(&key) {
+                    let invalid = match self.peers[peer].streams.get_mut(&key) {
                         Some(s)
                             if s.ready
                                 && !s.closed
@@ -1315,6 +1316,7 @@ impl SwarmNet {
                                 && !s.local_write_closed
                                 && !s.write_stopped =>
                         {
+                            s.writable_notified = true;
                             None
                         }
                         Some(s) => Some(format!(
@@ -1555,6 +1557,7 @@ impl SwarmNet {
                         if let Some(track) = self.peers[peer].streams.get_mut(&(conn_id, stream_id))
                         {
                             track.held_tail = unsent;
+                            track.writable_notified = false;
                         }
                     }
                     Err(err) => {
@@ -2192,6 +2195,11 @@ mod tests {
             partial: false,
         });
         net.apply(SwarmSimAction::Quiesce);
+        let first_stream = net.peers[0].ready_writable_streams()[0];
+        assert!(
+            net.peers[0].streams[&first_stream].writable_notified,
+            "StreamWritable must arrive after ACKs before retrying blocked send"
+        );
         net.apply(SwarmSimAction::SendData {
             peer: 0,
             stream_idx: 0,
@@ -2225,6 +2233,15 @@ mod tests {
         net.apply(SwarmSimAction::Quiesce);
         net.check_invariants().expect("settled cleanly");
         assert_eq!(net.net.lock().expect("lock").total_unacked(), 0);
+        assert_eq!(net.logical_streams.len(), 2);
+        for ls in net.logical_streams.values() {
+            assert!(!ls.tainted, "clean close should not taint stream");
+            assert_eq!(
+                ls.remote_fin_seen,
+                [true, true],
+                "both peers must receive EOF after CloseWrite"
+            );
+        }
     }
 
     #[test]
