@@ -176,6 +176,10 @@ impl ControlBuffer {
         true
     }
 
+    fn remove_graft(&mut self, topic: &str) {
+        self.graft.remove(topic);
+    }
+
     fn pop_first(&mut self) -> Option<ControlItem> {
         if let Some(topic) = self.graft.iter().next().cloned() {
             self.graft.remove(&topic);
@@ -1314,6 +1318,9 @@ impl GossipsubAgent {
             if let Some(fanout) = self.fanout.get_mut(&topic) {
                 fanout.remove(peer);
             }
+            if let Some(state) = self.peers.get_mut(peer) {
+                state.pending_control.remove_graft(&topic);
+            }
             self.events
                 .push_back(GossipsubEvent::PeerUnsubscribed { peer: *peer, topic });
         }
@@ -1380,6 +1387,9 @@ impl GossipsubAgent {
             }
             if let Some(mesh) = self.mesh.get_mut(&topic) {
                 mesh.remove(peer);
+            }
+            if let Some(state) = self.peers.get_mut(peer) {
+                state.pending_control.remove_graft(&topic);
             }
             let supplied = prune.backoff.unwrap_or(0).saturating_mul(1_000);
             let backoff = if supplied == 0 {
@@ -1787,12 +1797,21 @@ impl GossipsubAgent {
     }
 
     fn restore_commit(&mut self, peer: &PeerId, commit: FrameCommit) {
-        if let FrameCommit::Control(items) = commit
-            && let Some(state) = self.peers.get_mut(peer)
-        {
-            state
-                .pending_control
-                .restore_older(items, self.config.max_pending_per_peer);
+        if let FrameCommit::Control(items) = commit {
+            let live: Vec<ControlItem> = items
+                .into_iter()
+                .filter(|item| match item {
+                    ControlItem::Graft(topic) => {
+                        self.mesh.get(topic).is_some_and(|mesh| mesh.contains(peer))
+                    }
+                    _ => true,
+                })
+                .collect();
+            if let Some(state) = self.peers.get_mut(peer) {
+                state
+                    .pending_control
+                    .restore_older(live, self.config.max_pending_per_peer);
+            }
         }
     }
 
@@ -2418,6 +2437,78 @@ mod tests {
         assert!(
             agent.mesh_peers("room").is_empty(),
             "resubscribe must honour the longer remote backoff"
+        );
+    }
+
+    #[test]
+    fn inbound_prune_cancels_queued_graft() {
+        let (mut agent, peer) = agent_with_peer(&["room"]);
+        agent.subscribe("room", 0).unwrap();
+        assert!(
+            agent
+                .peers
+                .get(&peer)
+                .is_some_and(|state| state.pending_control.graft.contains("room")),
+            "GRAFT should be queued while sender has no ready stream"
+        );
+
+        agent.process_control(&peer, prune("room", 60), 1);
+        assert!(agent.mesh_peers("room").is_empty());
+        assert!(
+            agent
+                .peers
+                .get(&peer)
+                .is_some_and(|state| !state.pending_control.graft.contains("room")),
+            "inbound PRUNE must drop queued GRAFT for the topic"
+        );
+    }
+
+    #[test]
+    fn remote_unsubscribe_cancels_queued_graft() {
+        let (mut agent, peer) = agent_with_peer(&["room"]);
+        agent.subscribe("room", 0).unwrap();
+        assert!(
+            agent
+                .peers
+                .get(&peer)
+                .is_some_and(|state| state.pending_control.graft.contains("room"))
+        );
+
+        let subs = alloc::vec![SubOpts {
+            subscribe: Some(false),
+            topic_id: Some(String::from("room")),
+        }];
+        agent.apply_subscriptions(&peer, StreamId::new(1), &subs);
+        assert!(agent.mesh_peers("room").is_empty());
+        assert!(
+            agent
+                .peers
+                .get(&peer)
+                .is_some_and(|state| !state.pending_control.graft.contains("room")),
+            "remote unsubscribe must drop queued GRAFT for the topic"
+        );
+    }
+
+    #[test]
+    fn failed_in_flight_graft_not_restored_after_prune() {
+        let (mut agent, peer) = agent_with_peer(&["room"]);
+        agent.subscribe("room", 0).unwrap();
+        let (_, in_flight) = agent
+            .peers
+            .get_mut(&peer)
+            .expect("peer present")
+            .pending_control
+            .take_frame(MeshsubVersion::V11)
+            .expect("queued GRAFT frame");
+
+        agent.process_control(&peer, prune("room", 60), 1);
+        agent.restore_commit(&peer, FrameCommit::Control(in_flight));
+        assert!(
+            agent
+                .peers
+                .get(&peer)
+                .is_some_and(|state| !state.pending_control.graft.contains("room")),
+            "failed in-flight GRAFT must not be restored after peer left mesh"
         );
     }
 }

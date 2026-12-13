@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-exclude = ["fuzz", "bindings", "interop/pq-aws-lc"]
+exclude = ["fuzz", "bindings", "interop/pq-aws-lc", "sim"]
 members = [
   "crates/circuit",
   "crates/core",
