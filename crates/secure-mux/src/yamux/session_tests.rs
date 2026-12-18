@@ -1631,3 +1631,48 @@ fn a_window_past_the_initial_credit_is_granted_with_the_open() {
         .sum();
     assert_eq!(delivered, window);
 }
+
+#[test]
+fn a_reset_discards_queued_data_while_a_half_close_delivers_it() {
+    let mut reset_side = YamuxSession::new(YamuxRole::Server);
+    let stream = reset_side.open_stream().unwrap();
+    assert_eq!(
+        decode(&outbound(&mut reset_side)).flags() & FLAG_SYN,
+        FLAG_SYN
+    );
+    reset_side
+        .send(stream, Bytes::from_static(b"payload"))
+        .unwrap();
+    reset_side.reset(stream).unwrap();
+    let mut after_reset = Vec::new();
+    while let Some(bytes) = reset_side.poll_frame() {
+        let frame = decode(&bytes);
+        after_reset.push((frame.flags(), frame.payload().to_vec()));
+    }
+    assert_eq!(
+        after_reset,
+        vec![(FLAG_RST, Vec::new())],
+        "a reset must be understood to drop the stream's queued bytes"
+    );
+
+    let mut fin_side = YamuxSession::new(YamuxRole::Server);
+    let stream = fin_side.open_stream().unwrap();
+    assert_eq!(
+        decode(&outbound(&mut fin_side)).flags() & FLAG_SYN,
+        FLAG_SYN
+    );
+    fin_side
+        .send(stream, Bytes::from_static(b"payload"))
+        .unwrap();
+    fin_side.close_write(stream).unwrap();
+    let mut after_fin = Vec::new();
+    while let Some(bytes) = fin_side.poll_frame() {
+        let frame = decode(&bytes);
+        after_fin.push((frame.flags(), frame.payload().to_vec()));
+    }
+    assert_eq!(
+        after_fin,
+        vec![(FLAG_FIN, b"payload".to_vec())],
+        "a half-close must still deliver what was queued"
+    );
+}
