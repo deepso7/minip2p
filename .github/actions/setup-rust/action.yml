@@ -53,13 +53,13 @@ runs:
   using: composite
   steps:
     - id: rust
-      uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+      uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       with:
         toolchain: ${{ inputs.toolchain }}
         components: ${{ inputs.components }}
         targets: ${{ inputs.targets }}
     - if: inputs.cache == 'true'
-      uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         shared-key: ${{ inputs.shared-key }}
         workspaces: ${{ inputs.workspaces }}
@@ -68,12 +68,12 @@ runs:
       name: Install cargo-nextest
       shell: bash
       env:
-        NEXTEST_VERSION: "0.9.143"
+        NEXTEST_VERSION: "0.9.154"
       run: curl -sSLf "https://get.nexte.st/$NEXTEST_VERSION/linux" | tar zxf - -C "$HOME/.cargo/bin"
     - if: inputs.wasm-bindgen == 'true'
       name: Install wasm-bindgen-cli
       shell: bash
-      run: cargo install wasm-bindgen-cli --version 0.2.128 --locked
+      run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
     - if: inputs.cargo-ndk == 'true'
       name: Install cargo-ndk
       shell: bash

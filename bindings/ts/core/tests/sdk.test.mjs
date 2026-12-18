@@ -49,6 +49,7 @@ async function tick() {
 
 async function remainsPending(promise) {
   return Promise.race([
+    // oxlint-disable-next-line promise/prefer-catch -- A rejection must beat `tick()` by the same margin as a fulfilment.
     promise.then(
       () => false,
       () => false

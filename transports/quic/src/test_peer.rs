@@ -345,7 +345,7 @@ impl rustls::client::danger::ServerCertVerifier for AnyServer {
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::ring::default_provider()
+        crate::tls::ring_default_provider()
             .signature_verification_algorithms
             .supported_schemes()
     }
@@ -358,13 +358,12 @@ pub(crate) fn foreign_client_config(
     cert: Option<(Vec<u8>, Vec<u8>)>,
     server: Arc<AnyServer>,
 ) -> ClientConfig {
-    let builder = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .expect("tls13")
-    .dangerous()
-    .with_custom_certificate_verifier(server);
+    let builder =
+        rustls::ClientConfig::builder_with_provider(Arc::new(crate::tls::ring_default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("tls13")
+            .dangerous()
+            .with_custom_certificate_verifier(server);
     let mut tls = match cert {
         Some((cert, key)) => builder
             .with_client_auth_cert(

@@ -3500,6 +3500,7 @@ impl Test for NatTest {
             concurrency: None,
             allow_pending: None,
             processes: None,
+            cover: None,
         }
     }
 

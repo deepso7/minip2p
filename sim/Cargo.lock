@@ -437,7 +437,7 @@ dependencies = [
 [[package]]
 name = "tear-host"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/tear?tag=v0.3.1#0ec1fd441f5b0ab795ccaf195c20804da3d31a1a"
+source = "git+https://github.com/anomalyco/tear?tag=v0.4.0#5826b5cf4a0fd8bbbca91c3977c6ddde7ec1e434"
 dependencies = [
  "libc",
  "serde",
@@ -448,7 +448,7 @@ dependencies = [
 [[package]]
 name = "tear-protocol"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/tear?tag=v0.3.1#0ec1fd441f5b0ab795ccaf195c20804da3d31a1a"
+source = "git+https://github.com/anomalyco/tear?tag=v0.4.0#5826b5cf4a0fd8bbbca91c3977c6ddde7ec1e434"
 dependencies = [
  "serde",
  "serde_json",

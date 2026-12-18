@@ -20,4 +20,4 @@ minip2p = { package = "minip2p-rs", path = "../../crates/minip2p", default-featu
 ] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.5", features = ["fs", "process"] }
+rustix = { version = "1.1.6", features = ["fs", "process"] }

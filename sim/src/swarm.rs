@@ -1977,6 +1977,7 @@ impl Test for SwarmTest {
             concurrency: None,
             allow_pending: None,
             processes: None,
+            cover: None,
         }
     }
 

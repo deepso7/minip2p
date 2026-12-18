@@ -37,10 +37,10 @@ der = { version = "0.8.3", default-features = false, features = [
   "alloc",
   "oid",
 ] }
-x509-cert = { version = "0.3.0", default-features = false, features = [
+x509-cert = { version = "0.3.2", default-features = false, features = [
   "builder",
 ] }
-const-oid = { version = "0.10.2", default-features = false }
+const-oid = { version = "0.10.3", default-features = false }
 spki = { version = "0.8.1", default-features = false, features = ["alloc"] }
 thiserror = { workspace = true }
 p256 = { version = "0.14.0", default-features = false, features = [
@@ -48,7 +48,7 @@ p256 = { version = "0.14.0", default-features = false, features = [
   "pkcs8",
   "alloc",
 ] }
-ecdsa = { version = "0.17.0", default-features = false, features = [
+ecdsa = { version = "0.17.1", default-features = false, features = [
   "der",
   "alloc",
 ] }

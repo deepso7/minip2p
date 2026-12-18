@@ -99,6 +99,10 @@ impl ClientCertVerifier for AcceptAnything {
     }
 }
 
+#[expect(
+    deprecated,
+    reason = "rustls 0.23.48 deprecates it for lacking post-quantum groups; only its signature algorithms and CSPRNG are used"
+)]
 fn provider() -> rustls::crypto::CryptoProvider {
     rustls::crypto::ring::default_provider()
 }

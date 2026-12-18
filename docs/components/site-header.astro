@@ -26,12 +26,13 @@
 //   the sheet slides in from the right, the menu button's two bars turn into
 //   a cross, and the logo glides into place (the menu script below).
 import type { ComponentProps } from "astro/types";
-import data from "blume:data";
 import Icon from "blume/components/Icon.astro";
 import type BlumeHeader from "blume/components/layout/Header.astro";
 import Logo from "blume/components/layout/Logo.astro";
 import Search from "blume/components/layout/Search.astro";
 import { EN_UI } from "blume/core/i18n-ui.ts";
+import data from "blume:data";
+
 import SectionTabs from "./section-tabs.astro";
 
 type Props = ComponentProps<typeof BlumeHeader>;
@@ -82,7 +83,7 @@ const menuScript = `(()=>{if(window.__minip2pMenu){return;}window.__minip2pMenu=
   class:list={[
     "relative z-40 flex flex-wrap items-center gap-x-2 gap-y-6 px-6 pt-8 pb-2",
     landing
-      ? "lg:static lg:mx-auto lg:grid lg:h-auto lg:max-w-content lg:grid-cols-[minmax(0,1fr)_auto_auto] lg:items-center lg:gap-x-3 lg:gap-y-6 lg:px-0 lg:pt-20 lg:pb-4"
+      ? "lg:max-w-content lg:static lg:mx-auto lg:grid lg:h-auto lg:grid-cols-[minmax(0,1fr)_auto_auto] lg:items-center lg:gap-x-3 lg:gap-y-6 lg:px-0 lg:pt-20 lg:pb-4"
       : "lg:fixed lg:start-(--minip2p-side-x) lg:grid lg:h-(--minip2p-shell-pin) lg:w-(--minip2p-side-w) lg:grid-cols-[minmax(0,1fr)_auto] lg:content-start lg:gap-x-2 lg:gap-y-6 lg:ps-4 lg:pe-2 lg:pt-20 lg:pb-0",
   ]}
   data-blume-header
@@ -95,59 +96,70 @@ const menuScript = `(()=>{if(window.__minip2pMenu){return;}window.__minip2pMenu=
   >
     <Logo locale={locale} logo={logo} site={site} />
   </div>
-  {landing && <SectionTabs class="hidden lg:col-start-1 lg:row-start-2 lg:flex" route={route} />}
+  {landing && (
+    <SectionTabs
+      class="hidden lg:col-start-1 lg:row-start-2 lg:flex"
+      route={route}
+    />
+  )}
   <div class="flex-1 lg:hidden"></div>
-  {
-    searchEnabled && (
-      <div
-        class:list={[
-          "relative flex items-center lg:h-8 lg:gap-2 lg:rounded-full lg:border lg:border-border lg:px-3 lg:text-faint lg:text-sm lg:transition-colors lg:hover:border-faint lg:hover:text-muted-foreground",
-          landing
-            ? "lg:col-start-2 lg:row-start-2 lg:w-48"
-            : "lg:col-span-2 lg:row-start-2 lg:-ms-3 lg:w-[calc(100%+0.75rem)]",
-        ]}
-        data-site-search
-        transition:name="minip2p-search"
-      >
-        <Icon class="hidden shrink-0 lg:block" name="search" size={14} />
-        <span aria-hidden="true" class="hidden flex-1 lg:inline">Search</span>
-        <kbd aria-hidden="true" class="hidden font-mono text-xs lg:inline">⌘K</kbd>
-        <Search
-          assistantEnabled={assistantEnabled}
-          locale={searchLocale}
-          navigation={navigation}
-          popularPages={data.config.search.popular}
-          strings={searchStrings}
-          version={searchVersion}
-        />
-      </div>
-    )
-  }
-  {
-    data.config.theme.toggle && (
-      <button
-        aria-label={n.toggleTheme}
-        class:list={[
-          iconButton,
-          // Below `lg` it sits in the open menu's top row, clear of the fixed
-          // close button and without growing the row past the logo's height.
-          "-my-2 me-10 lg:my-0 lg:me-0 lg:size-8",
-          landing ? "lg:col-start-3 lg:row-start-2" : "lg:col-start-2 lg:row-start-1",
-        ]}
-        data-blume-theme-toggle
-        transition:name="minip2p-theme"
-        type="button"
-      >
-        <span class="inline-flex dark:hidden"><Icon name="sun" size={16} /></span>
-        <span class="hidden dark:inline-flex"><Icon name="moon" size={16} /></span>
-      </button>
-    )
-  }
+  {searchEnabled && (
+    <div
+      class:list={[
+        "lg:border-border lg:text-faint lg:hover:border-faint lg:hover:text-muted-foreground relative flex items-center lg:h-8 lg:gap-2 lg:rounded-full lg:border lg:px-3 lg:text-sm lg:transition-colors",
+        landing
+          ? "lg:col-start-2 lg:row-start-2 lg:w-48"
+          : "lg:col-span-2 lg:row-start-2 lg:-ms-3 lg:w-[calc(100%+0.75rem)]",
+      ]}
+      data-site-search
+      transition:name="minip2p-search"
+    >
+      <Icon class="hidden shrink-0 lg:block" name="search" size={14} />
+      <span aria-hidden="true" class="hidden flex-1 lg:inline">
+        Search
+      </span>
+      <kbd aria-hidden="true" class="hidden font-mono text-xs lg:inline">
+        ⌘K
+      </kbd>
+      <Search
+        assistantEnabled={assistantEnabled}
+        locale={searchLocale}
+        navigation={navigation}
+        popularPages={data.config.search.popular}
+        strings={searchStrings}
+        version={searchVersion}
+      />
+    </div>
+  )}
+  {data.config.theme.toggle && (
+    <button
+      aria-label={n.toggleTheme}
+      class:list={[
+        iconButton,
+        // Below `lg` it sits in the open menu's top row, clear of the fixed
+        // close button and without growing the row past the logo's height.
+        "-my-2 me-10 lg:my-0 lg:me-0 lg:size-8",
+        landing
+          ? "lg:col-start-3 lg:row-start-2"
+          : "lg:col-start-2 lg:row-start-1",
+      ]}
+      data-blume-theme-toggle
+      transition:name="minip2p-theme"
+      type="button"
+    >
+      <span class="inline-flex dark:hidden">
+        <Icon name="sun" size={16} />
+      </span>
+      <span class="hidden dark:inline-flex">
+        <Icon name="moon" size={16} />
+      </span>
+    </button>
+  )}
   <button
     aria-controls="blume-nav-drawer"
     aria-expanded="false"
     aria-label={n.toggleNavigation}
-    class="fixed end-4 top-6 z-50 inline-flex size-10 cursor-pointer items-center justify-center rounded-full border border-transparent text-foreground lg:hidden"
+    class="text-foreground fixed end-4 top-6 z-50 inline-flex size-10 cursor-pointer items-center justify-center rounded-full border border-transparent lg:hidden"
     data-blume-nav-toggle
     type="button"
   >
@@ -194,12 +206,17 @@ const menuScript = `(()=>{if(window.__minip2pMenu){return;}window.__minip2pMenu=
   const parts = (): Parts | null => {
     const field = document.querySelector<HTMLElement>("[data-site-search]");
     const search = field?.querySelector<BlumeSearch>("blume-search");
-    const dialog = field?.querySelector<HTMLDialogElement>("[data-blume-search-dialog]");
+    const dialog = field?.querySelector<HTMLDialogElement>(
+      "[data-blume-search-dialog]"
+    );
     const bar = dialog?.firstElementChild;
-    return field && search && dialog && bar instanceof HTMLElement ? { bar, dialog, field, search } : null;
+    return field && search && dialog && bar instanceof HTMLElement
+      ? { bar, dialog, field, search }
+      : null;
   };
 
-  const animates = () => "startViewTransition" in document && !reducedMotion.matches;
+  const animates = () =>
+    "startViewTransition" in document && !reducedMotion.matches;
 
   // Open: the dialog's search row carries the name and the field hides (theme.css).
   const mark = ({ bar, field }: Parts, open: boolean) => {
@@ -225,7 +242,9 @@ const menuScript = `(()=>{if(window.__minip2pMenu){return;}window.__minip2pMenu=
 
   const isField = (target: EventTarget | null) =>
     target instanceof HTMLElement &&
-    (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
+    (target.tagName === "INPUT" ||
+      target.tagName === "TEXTAREA" ||
+      target.isContentEditable);
 
   document.addEventListener(
     "click",
@@ -255,13 +274,15 @@ const menuScript = `(()=>{if(window.__minip2pMenu){return;}window.__minip2pMenu=
       // With no query the results are hidden (theme.css), but Blume still
       // lists and selects its popular pages; keep Enter and the arrows from
       // reaching rows nobody can see.
-      const {target} = event;
+      const { target } = event;
       if (
         p.dialog.open &&
         target instanceof HTMLInputElement &&
         target.matches("[data-blume-search-input]") &&
         target.value === "" &&
-        (event.key === "Enter" || event.key === "ArrowDown" || event.key === "ArrowUp")
+        (event.key === "Enter" ||
+          event.key === "ArrowDown" ||
+          event.key === "ArrowUp")
       ) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -275,7 +296,8 @@ const menuScript = `(()=>{if(window.__minip2pMenu){return;}window.__minip2pMenu=
         (event.metaKey || event.ctrlKey) &&
         !event.shiftKey &&
         !event.altKey;
-      const slash = event.key === "/" && !p.dialog.open && !isField(event.target);
+      const slash =
+        event.key === "/" && !p.dialog.open && !isField(event.target);
       if (chord || slash) {
         event.preventDefault();
         event.stopImmediatePropagation();

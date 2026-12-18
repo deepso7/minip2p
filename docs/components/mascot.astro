@@ -16,7 +16,13 @@ interface Props {
   label?: string;
 }
 
-const { directions, reactions, aspect = 1, class: className, label = "mascot" } = Astro.props;
+const {
+  directions,
+  reactions,
+  aspect = 1,
+  class: className,
+  label = "mascot",
+} = Astro.props;
 ---
 
 <button
@@ -27,9 +33,17 @@ const { directions, reactions, aspect = 1, class: className, label = "mascot" } 
   data-mascot
 >
   <span class="mascot-squash">
-    <span class="mascot-layer" data-layer="directions" style={`background-image: url(${directions}); background-position: 50% 50%`}></span>
+    <span
+      class="mascot-layer"
+      data-layer="directions"
+      style={`background-image: url(${directions}); background-position: 50% 50%`}
+    ></span>
     <!-- Always present so the sheet is fetched up front, never on the first click. -->
-    <span class="mascot-layer" data-layer="reactions" style={`background-image: url(${reactions}); opacity: 0`}></span>
+    <span
+      class="mascot-layer"
+      data-layer="reactions"
+      style={`background-image: url(${reactions}); opacity: 0`}
+    ></span>
   </span>
 </button>
 
@@ -62,13 +76,42 @@ const { directions, reactions, aspect = 1, class: className, label = "mascot" } 
 </style>
 
 <script>
-  const DIRECTIONS = ["up-left", "up", "up-right", "left", "center", "right", "down-left", "down", "down-right"] as const;
-  const REACTIONS = ["blink", "heart", "sparkle", "surprised", "wink", "bashful", "sleepy", "dizzy", "delighted"] as const;
+  const DIRECTIONS = [
+    "up-left",
+    "up",
+    "up-right",
+    "left",
+    "center",
+    "right",
+    "down-left",
+    "down",
+    "down-right",
+  ] as const;
+  const REACTIONS = [
+    "blink",
+    "heart",
+    "sparkle",
+    "surprised",
+    "wink",
+    "bashful",
+    "sleepy",
+    "dizzy",
+    "delighted",
+  ] as const;
   type Direction = (typeof DIRECTIONS)[number];
   type Reaction = (typeof REACTIONS)[number];
 
   // Clockwise from the right, matching atan2 with y pointing down.
-  const CLOCKWISE: Direction[] = ["right", "down-right", "down", "down-left", "left", "up-left", "up", "up-right"];
+  const CLOCKWISE: Direction[] = [
+    "right",
+    "down-right",
+    "down",
+    "down-left",
+    "left",
+    "up-left",
+    "up",
+    "up-right",
+  ];
   const SECTOR = (Math.PI * 2) / CLOCKWISE.length;
   const HYSTERESIS = 0.12;
   const DEAD_ZONE = 70;
@@ -83,15 +126,32 @@ const { directions, reactions, aspect = 1, class: className, label = "mascot" } 
   // squash on landing, settle.
   const HOP: Keyframe[] = [
     { easing: "ease-out", transform: "translateY(0) scale(1, 1)" },
-    { easing: "ease-out", offset: 0.14, transform: "translateY(0) scale(1.12, 0.84)" },
-    { easing: "ease-in", offset: 0.46, transform: "translateY(-24%) scale(0.94, 1.08)" },
-    { easing: "ease-out", offset: 0.7, transform: "translateY(0) scale(1.1, 0.88)" },
-    { easing: "ease-in-out", offset: 0.85, transform: "translateY(0) scale(0.98, 1.03)" },
+    {
+      easing: "ease-out",
+      offset: 0.14,
+      transform: "translateY(0) scale(1.12, 0.84)",
+    },
+    {
+      easing: "ease-in",
+      offset: 0.46,
+      transform: "translateY(-24%) scale(0.94, 1.08)",
+    },
+    {
+      easing: "ease-out",
+      offset: 0.7,
+      transform: "translateY(0) scale(1.1, 0.88)",
+    },
+    {
+      easing: "ease-in-out",
+      offset: 0.85,
+      transform: "translateY(0) scale(0.98, 1.03)",
+    },
     { transform: "translateY(0) scale(1, 1)" },
   ];
 
   // background-size 300% makes each cell a clean 0/50/100% step on both axes.
-  const cell = (index: number) => `${(index % 3) * 50}% ${Math.floor(index / 3) * 50}%`;
+  const cell = (index: number) =>
+    `${(index % 3) * 50}% ${Math.floor(index / 3) * 50}%`;
   const wrap = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle));
 
   // Wires one mascot. Every listener hangs off `signal`, so the next page
@@ -135,52 +195,65 @@ const { directions, reactions, aspect = 1, class: className, label = "mascot" } 
 
         // Hold the current sector until the pointer is well past its edge.
         const angle = Math.atan2(dy, dx);
-        if (sector !== -1 && Math.abs(wrap(angle - sector * SECTOR)) < SECTOR / 2 + HYSTERESIS) {
+        if (
+          sector !== -1 &&
+          Math.abs(wrap(angle - sector * SECTOR)) < SECTOR / 2 + HYSTERESIS
+        ) {
           return;
         }
 
-        sector = (Math.round(angle / SECTOR) + CLOCKWISE.length) % CLOCKWISE.length;
+        sector =
+          (Math.round(angle / SECTOR) + CLOCKWISE.length) % CLOCKWISE.length;
         look(CLOCKWISE[sector]);
       };
 
-      addEventListener("pointermove", (event) => {
-        pointer = { x: event.clientX, y: event.clientY };
-        aim();
-      }, { passive: true, signal });
+      addEventListener(
+        "pointermove",
+        (event) => {
+          pointer = { x: event.clientX, y: event.clientY };
+          aim();
+        },
+        { passive: true, signal }
+      );
       addEventListener("scroll", aim, { passive: true, signal });
     }
 
     let timers: number[] = [];
     const boops = { at: 0, count: 0 };
 
-    button.addEventListener("click", () => {
-      for (const timer of timers) {
-        clearTimeout(timer);
-      }
-      timers = [];
-      const later = (ms: number, next: Reaction | null) => timers.push(setTimeout(() => react(next), ms));
+    button.addEventListener(
+      "click",
+      () => {
+        for (const timer of timers) {
+          clearTimeout(timer);
+        }
+        timers = [];
+        const later = (ms: number, next: Reaction | null) =>
+          timers.push(setTimeout(() => react(next), ms));
 
-      const now = Date.now();
-      boops.count = now - boops.at < DIZZY_WINDOW ? boops.count + 1 : 1;
-      boops.at = now;
+        const now = Date.now();
+        boops.count = now - boops.at < DIZZY_WINDOW ? boops.count + 1 : 1;
+        boops.at = now;
 
-      if (boops.count >= DIZZY_AFTER) {
-        boops.count = 0;
-        react("dizzy");
-        later(DIZZY_END, null);
-      } else {
-        react("blink");
-        later(BOOP_PAYOFF, PAYOFFS[(boops.count - 1) % PAYOFFS.length]);
-        later(BOOP_END, null);
-      }
+        if (boops.count >= DIZZY_AFTER) {
+          boops.count = 0;
+          react("dizzy");
+          later(DIZZY_END, null);
+        } else {
+          react("blink");
+          later(BOOP_PAYOFF, PAYOFFS[(boops.count - 1) % PAYOFFS.length]);
+          later(BOOP_END, null);
+        }
 
-      if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        return;
-      }
-      // Per-keyframe easing with the effect itself linear: an easing on the effect
-      // would reinterpret every offset and front-load the whole bounce.
-      squash.animate(HOP, { duration: 620, easing: "linear" });
-    }, { signal });
+        if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+          return;
+        }
+        // Per-keyframe easing with the effect itself linear: an easing on the effect
+        // would reinterpret every offset and front-load the whole bounce.
+        squash.animate(HOP, { duration: 620, easing: "linear" });
+      },
+      { signal }
+    );
   };
 
   // Blume's client router swaps pages without rerunning this module, so wire
@@ -189,7 +262,9 @@ const { directions, reactions, aspect = 1, class: className, label = "mascot" } 
   document.addEventListener("astro:page-load", () => {
     live?.abort();
     live = new AbortController();
-    for (const button of document.querySelectorAll<HTMLButtonElement>("[data-mascot]")) {
+    for (const button of document.querySelectorAll<HTMLButtonElement>(
+      "[data-mascot]"
+    )) {
       setup(button, live.signal);
     }
   });

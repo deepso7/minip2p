@@ -48,29 +48,29 @@ keywords = ["libp2p", "peer-to-peer", "p2p", "networking", "sans-io"]
 # (no_std-capable) crates turn default features off here and each member
 # enables what it needs. Internal minip2p-* crates stay path dependencies.
 [workspace.dependencies]
-bytes = { version = "1.12.1", default-features = false }
+bytes = { version = "1.12.2", default-features = false }
 criterion = "0.8.2"
-getrandom = { version = "0.4.3", default-features = false }
-gungraun = "=0.19.4"
+getrandom = { version = "0.4.4", default-features = false }
+gungraun = "=0.20.1"
 mio = { version = "1.2", features = ["net", "os-poll"] }
-ml-dsa = { version = "0.1.2", default-features = false, features = [
+ml-dsa = { version = "0.1.3", default-features = false, features = [
   "alloc",
   "zeroize",
   "rand_core",
 ] }
-ml-kem = { version = "=0.3.4", default-features = false, features = [
+ml-kem = { version = "=0.3.8", default-features = false, features = [
   "alloc",
   "zeroize",
 ] }
 rand_core = { version = "0.10.1", default-features = false }
-serde = { version = "1.0.229", default-features = false }
-serde_json = "1.0.154"
-sha2 = { version = "0.11.1", default-features = false }
-socket2 = "0.6.5"
+serde = { version = "1.0.230", default-features = false }
+serde_json = "1.0.157"
+sha2 = { version = "0.11.3", default-features = false }
+socket2 = "0.6.7"
 stats_alloc = "0.1.10"
 thiserror = { version = "2.0.21", default-features = false }
 uniffi = "=0.31.2"
-zeroize = { version = "1.9.1", default-features = false }
+zeroize = { version = "1.9.2", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

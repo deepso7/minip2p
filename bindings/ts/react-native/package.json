@@ -79,14 +79,14 @@
   },
   "dependencies": {
     "@minip2p/core": "workspace:*",
-    "@ubjs/core": "0.31.0-5",
-    "uniffi-bindgen-react-native": "0.31.0-5"
+    "@ubjs/core": "0.31.0-8",
+    "uniffi-bindgen-react-native": "0.31.0-8"
   },
   "devDependencies": {
     "@minip2p/test-fixtures": "workspace:*",
     "@react-native-community/cli": "20.2.0",
-    "@react-native/babel-preset": "0.88.0",
-    "@react-native/typescript-config": "0.88.0",
+    "@react-native/babel-preset": "0.88.2",
+    "@react-native/typescript-config": "0.88.2",
     "@types/react": "catalog:",
     "del-cli": "catalog:",
     "react": "catalog:",

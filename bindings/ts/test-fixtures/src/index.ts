@@ -83,25 +83,17 @@ export class MockBackend implements Minip2pBackend {
     return false;
   }
 
-  peerInfo(): undefined {
-    return undefined;
-  }
+  peerInfo(): undefined {}
 
   knownPeers(): [] {
     return [];
   }
 
-  discoveryNowMs(): undefined {
-    return undefined;
-  }
+  discoveryNowMs(): undefined {}
 
-  activeReservation(): undefined {
-    return undefined;
-  }
+  activeReservation(): undefined {}
 
-  path(): undefined {
-    return undefined;
-  }
+  path(): undefined {}
 
   connectionInfo(peerId: string): BackendConnectionInfo | undefined {
     return this.connections.get(peerId);

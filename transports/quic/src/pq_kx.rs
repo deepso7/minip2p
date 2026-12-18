@@ -68,7 +68,7 @@ fn invalid_share<E>(_error: E) -> Error {
 
 /// Fills `buf` from the `ring` provider's CSPRNG.
 fn fill_random(buf: &mut [u8]) -> Result<(), Error> {
-    rustls::crypto::ring::default_provider()
+    crate::tls::ring_default_provider()
         .secure_random
         .fill(buf)?;
     Ok(())

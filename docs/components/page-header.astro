@@ -13,4 +13,6 @@ interface Props {
 const { route } = Astro.props;
 ---
 
-{route === "/" && <SectionTabs class="mx-auto mb-10 max-w-content lg:hidden" route={route} />}
+{route === "/" && (
+  <SectionTabs class="max-w-content mx-auto mb-10 lg:hidden" route={route} />
+)}

@@ -11,10 +11,12 @@ const { title } = Astro.props;
 ---
 
 <div
-  class="relative ps-10 pb-8 [counter-increment:minip2p-step] last:pb-0 before:absolute before:start-0 before:top-0 before:font-mono before:text-xs before:leading-6 before:text-accent before:content-[counter(minip2p-step,decimal-leading-zero)] after:absolute after:start-1.5 after:top-8 after:bottom-2 after:w-px after:bg-border last:after:hidden"
+  class="before:text-accent after:bg-border relative ps-10 pb-8 [counter-increment:minip2p-step] before:absolute before:start-0 before:top-0 before:font-mono before:text-xs before:leading-6 before:content-[counter(minip2p-step,decimal-leading-zero)] after:absolute after:start-1.5 after:top-8 after:bottom-2 after:w-px last:pb-0 last:after:hidden"
   data-blume-step
 >
-  {title && <p class="m-0! text-base leading-6 font-medium text-foreground">{title}</p>}
+  {title && (
+    <p class="text-foreground m-0! text-base leading-6 font-medium">{title}</p>
+  )}
   <div class="mt-2 [&>:first-child]:mt-0! [&>:last-child]:mb-0!">
     <slot />
   </div>

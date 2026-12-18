@@ -20,7 +20,7 @@ minip2p-pubsub = { path = "../pubsub", default-features = false, optional = true
 zeroize = { workspace = true, features = ["alloc"] }
 serde = { workspace = true, features = ["std", "derive"], optional = true }
 thiserror = { workspace = true, features = ["std"] }
-# Must remain paired with crates/ffi, ubrn and @ubjs/core 0.31.0-5.
+# Must remain paired with crates/ffi, ubrn and @ubjs/core 0.31.0-8.
 uniffi = { workspace = true, optional = true }
 
 [features]

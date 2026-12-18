@@ -37,6 +37,10 @@ pub fn aws_lc_hybrid_only() -> CryptoProvider {
 
 /// rustls's `ring` provider with the groups `minip2p-quic` uses under
 /// `policy`, `X25519MLKEM768` among them.
+#[expect(
+    deprecated,
+    reason = "rustls 0.23.48 deprecates ring's provider for lacking post-quantum groups; minip2p-quic supplies them"
+)]
 pub fn minip2p(policy: minip2p_quic::PqKexPolicy) -> CryptoProvider {
     CryptoProvider {
         kx_groups: minip2p_quic::tls_kx_groups(policy).expect("pq kx groups"),

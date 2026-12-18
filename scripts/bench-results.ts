@@ -574,26 +574,15 @@ export const collectVitest = (
     yield* writeResults(gitSha, rows, output);
   });
 
+/** Reads the Callgrind total `Ir` from a Gungraun v7 `summary.json`. */
 const callgrindIr = (summary: Json): unknown => {
   let ir: unknown;
   for (const profile of arrayOf(summary.profiles)) {
     const record = object(profile);
-    if (record.tool !== "Callgrind") {
-      continue;
-    }
-    const metrics = object(
-      object(
-        object(object(object(object(record.summaries).total).summary).Callgrind)
-          .Ir
-      ).metrics
-    );
-    ir = metrics.Left;
-    if (ir === undefined || ir === null) {
-      const both = arrayOf(metrics.Both);
-      ir = both.length > 0 ? both[0] : undefined;
-    }
-    if (typeof ir === "object" && ir !== null) {
-      ir = object(ir).Int;
+    if (record.tool === "Callgrind") {
+      ir = object(
+        object(object(object(object(record.data).total).metrics).Ir).values
+      ).new;
     }
   }
   return ir;
@@ -614,6 +603,11 @@ export const collectGungraun = (
         continue;
       }
       const summary = object(yield* loadJson(file));
+      if (summary.version !== "7") {
+        return yield* new BenchError({
+          message: `unsupported Gungraun summary version ${quoteValue(summary.version)} in ${file}`,
+        });
+      }
       const identifier = summary.id || summary.function_name;
       const name =
         typeof identifier === "string" &&

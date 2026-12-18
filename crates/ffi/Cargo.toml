@@ -17,7 +17,7 @@ workspace = true
 
 [dependencies]
 minip2p-ffi-core = { path = "../ffi-core", features = ["uniffi"] }
-# Must remain paired with ubrn and @ubjs/core 0.31.0-5.
+# Must remain paired with ubrn and @ubjs/core 0.31.0-8.
 uniffi = { workspace = true }
 
 [dev-dependencies]

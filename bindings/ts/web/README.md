@@ -55,7 +55,7 @@ With `relays` (WebTransport addresses) the browser holds a reservation on the re
 
 ```bash
 rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.128
+cargo install wasm-bindgen-cli --version 0.2.130
 pnpm wasm:build    # crates/web → wasm/
 pnpm test          # unit tests (runs wasm:build first)
 pnpm test:e2e      # Playwright: Chromium and Firefox against native nodes
