@@ -37,8 +37,10 @@ pub(crate) enum StreamRole {
     DcutrAttempt(ConnectId),
     /// Locally opened DCUtR stream handled by the reserved peer.
     DcutrInbound(u64),
-    /// Inbound NAT control stream this node does not serve. Kept owned until
-    /// terminal close so its reset lifecycle cannot leak into the application.
+    /// NAT control stream draining to its terminal close (rejected inbound
+    /// control, refused STOP, or a half-closed completed DCUtR exchange). Kept
+    /// owned until terminal close so its shutdown cannot leak into the
+    /// application.
     RejectedControl,
 }
 

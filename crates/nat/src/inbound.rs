@@ -691,7 +691,7 @@ impl InboundCircuit {
             }
         }
         if let Some(punching) = punching {
-            self.end_exchange(swarm, shared, now);
+            self.finish_exchange(swarm, shared, now);
             if let Phase::Upgrading { round, .. } = &mut self.phase {
                 *round = punching;
             }
@@ -704,6 +704,30 @@ impl InboundCircuit {
     fn fail_round(&mut self, swarm: &mut dyn NatSwarm, shared: &mut Shared, now: Now) {
         self.end_exchange(swarm, shared, now);
         self.next_round(swarm, shared, now);
+    }
+
+    /// Ends a completed round's exchange after SYNC was queued. The stream is
+    /// half-closed, not reset: a FIN follows SYNC (and any held tail of it),
+    /// whereas an immediate reset can discard held bytes or abort the peer's
+    /// read before it sees SYNC. The stream stays owned until terminal close
+    /// so nothing leaks to the application.
+    fn finish_exchange(&mut self, swarm: &mut dyn NatSwarm, shared: &mut Shared, now: Now) {
+        if let Phase::Upgrading {
+            source,
+            budget,
+            round: Round::Exchange(exchange),
+            ..
+        } = &mut self.phase
+        {
+            budget.end_exchange();
+            close_write(swarm, source, exchange.conn, exchange.stream, now);
+            shared.own_stream(
+                source,
+                exchange.conn,
+                exchange.stream,
+                StreamRole::RejectedControl,
+            );
+        }
     }
 
     /// Ends the current round's exchange, if one runs, resetting its stream.

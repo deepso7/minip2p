@@ -380,9 +380,7 @@ fn peer_supplied_punch_targets_must_be_global_unicast_quic_ips() {
         ],
         20,
     );
-    let sync = drain_actions(&mut h.agent);
-    assert!(has_reset_for(&sync, stream));
-    assert!(!h.agent.owns_stream(conn, stream));
+    drain_actions(&mut h.agent);
     h.agent.handle_tick(at(24));
     let targets = blast_targets(drain_actions(&mut h.agent));
     assert_eq!(targets, vec![maddr("/ip4/8.8.8.8/udp/4001/quic-v1")]);
@@ -1255,4 +1253,83 @@ fn a_replacement_circuit_from_the_same_source_reports_its_own_rounds() {
     let (_, events) = fail_blasts(&mut h);
 
     assert_eq!(rounds_reported(&events, h.target), [1]);
+}
+
+/// After queueing SYNC, the holder half-closes its write side with a FIN
+/// rather than resetting the stream, so the peer reads SYNC instead of a
+/// stream reset. The stream stays owned until terminal close so nothing leaks
+/// to the application.
+#[test]
+fn inbound_dcutr_half_closes_after_sync_instead_of_resetting() {
+    let mut h = inbound_harness(NatConfig::default());
+    let (conn, actions) = drive_to_relayed(&mut h);
+    let stream = open_dcutr(&mut h, conn, &actions);
+    drain_actions(&mut h.agent);
+
+    answer_dcutr_at(&mut h, conn, stream, &["/ip4/8.8.8.8/udp/4001/quic-v1"], 20);
+    let actions = drain_actions(&mut h.agent);
+    assert!(refused_with_fin(&actions, stream), "{actions:?}");
+    assert!(h.agent.owns_stream(conn, stream));
+
+    assert!(h.agent.handle_event(
+        &SwarmEvent::StreamData {
+            conn_id: conn,
+            peer_id: h.target,
+            stream_id: stream,
+            data: Bytes::from_static(b"trailing"),
+        },
+        false,
+        at(21),
+    ));
+    assert!(drain_actions(&mut h.agent).is_empty());
+
+    assert!(h.agent.handle_event(
+        &SwarmEvent::StreamClosed {
+            conn_id: conn,
+            peer_id: h.target,
+            stream_id: stream,
+        },
+        false,
+        at(22),
+    ));
+    assert!(!h.agent.owns_stream(conn, stream));
+}
+
+/// When the circuit stream refuses SYNC as Full, the deferred FIN waits
+/// behind the held SYNC and both flush in order once the stream becomes
+/// writable, instead of being discarded by a stream reset.
+#[test]
+fn a_held_dcutr_sync_is_flushed_before_closing_the_stream() {
+    let mut h = inbound_harness(NatConfig::default());
+    let (conn, actions) = drive_to_relayed(&mut h);
+    let stream = open_dcutr(&mut h, conn, &actions);
+    drain_actions(&mut h.agent);
+
+    h.agent.swarm.full_sends = true;
+    answer_dcutr_at(&mut h, conn, stream, &["/ip4/8.8.8.8/udp/4001/quic-v1"], 20);
+    h.agent.swarm.full_sends = false;
+    let first = drain_actions(&mut h.agent);
+    assert!(
+        !has_reset_for(&first, stream),
+        "held SYNC was discarded by a reset: {first:?}"
+    );
+    assert!(
+        !first
+            .iter()
+            .any(|action| matches!(action, Out::CloseStreamWrite { stream_id, .. } if *stream_id == stream)),
+        "FIN must wait behind the held SYNC: {first:?}"
+    );
+
+    assert!(h.agent.handle_event(
+        &SwarmEvent::StreamWritable {
+            peer_id: h.target,
+            conn_id: conn,
+            stream_id: stream,
+        },
+        false,
+        at(21),
+    ));
+    let flushed = drain_actions(&mut h.agent);
+    assert!(refused_with_fin(&flushed, stream), "{flushed:?}");
+    assert_eq!(sent_data_on(&flushed, stream), dcutr_sync());
 }
