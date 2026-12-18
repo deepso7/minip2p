@@ -691,7 +691,7 @@ impl InboundCircuit {
             }
         }
         if let Some(punching) = punching {
-            self.end_exchange(swarm, shared, now);
+            self.close_exchange(swarm, now);
             if let Phase::Upgrading { round, .. } = &mut self.phase {
                 *round = punching;
             }
@@ -704,6 +704,28 @@ impl InboundCircuit {
     fn fail_round(&mut self, swarm: &mut dyn NatSwarm, shared: &mut Shared, now: Now) {
         self.end_exchange(swarm, shared, now);
         self.next_round(swarm, shared, now);
+    }
+
+    /// Ends the round's exchange once its SYNC is away, half-closing the
+    /// stream instead of resetting it.
+    ///
+    /// The source dials on receiving that SYNC (DCUtR step 5), so it has to
+    /// arrive: a reset discards the bytes still queued behind it, and the
+    /// SYNC is among them, which leaves the source with nothing to dial on.
+    /// The half-closed stream stays owned and inert for the punch window --
+    /// the round is no longer an [`Round::Exchange`], so later input on it is
+    /// ignored -- and goes when the circuit's connection is forgotten.
+    fn close_exchange(&mut self, swarm: &mut dyn NatSwarm, now: Now) {
+        if let Phase::Upgrading {
+            source,
+            budget,
+            round: Round::Exchange(exchange),
+            ..
+        } = &mut self.phase
+        {
+            budget.end_exchange();
+            close_write(swarm, &*source, exchange.conn, exchange.stream, now);
+        }
     }
 
     /// Ends the current round's exchange, if one runs, resetting its stream.

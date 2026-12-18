@@ -381,8 +381,8 @@ fn peer_supplied_punch_targets_must_be_global_unicast_quic_ips() {
         20,
     );
     let sync = drain_actions(&mut h.agent);
-    assert!(has_reset_for(&sync, stream));
-    assert!(!h.agent.owns_stream(conn, stream));
+    assert!(sent_then_fin_without_reset(&sync, stream), "{sync:?}");
+    assert!(h.agent.owns_stream(conn, stream));
     h.agent.handle_tick(at(24));
     let targets = blast_targets(drain_actions(&mut h.agent));
     assert_eq!(targets, vec![maddr("/ip4/8.8.8.8/udp/4001/quic-v1")]);
@@ -1255,4 +1255,32 @@ fn a_replacement_circuit_from_the_same_source_reports_its_own_rounds() {
     let (_, events) = fail_blasts(&mut h);
 
     assert_eq!(rounds_reported(&events, h.target), [1]);
+}
+
+/// The source dials on receiving SYNC (DCUtR step 5), so the SYNC has to
+/// reach it. Ending the round's exchange with a reset discarded the bytes
+/// still queued behind it -- the SYNC among them -- leaving the source with
+/// nothing to dial on, so the holder's punch could never land.
+#[test]
+fn the_rounds_sync_is_not_discarded_by_ending_its_exchange() {
+    let mut h = inbound_harness(NatConfig::default());
+    let (conn, actions) = drive_to_relayed(&mut h);
+    let stream = open_dcutr(&mut h, conn, &actions);
+    drain_actions(&mut h.agent);
+
+    answer_dcutr_at(&mut h, conn, stream, &["/ip4/8.8.8.8/udp/4001/quic-v1"], 20);
+    let sync = drain_actions(&mut h.agent);
+
+    assert!(
+        !sent_data_on(&sync, stream).is_empty(),
+        "the round sent no SYNC: {sync:?}"
+    );
+    assert!(
+        sent_then_fin_without_reset(&sync, stream),
+        "the SYNC was reset instead of half-closed: {sync:?}"
+    );
+    assert!(
+        h.agent.owns_stream(conn, stream),
+        "the half-closed stream was released mid-punch"
+    );
 }
