@@ -16,26 +16,33 @@ const Tag = href ? "a" : "div";
 ---
 
 <Tag
-  class="group block rounded-blume border border-border p-4 font-normal text-inherit no-underline! transition-colors [&[href]]:hover:border-faint"
+  class="group rounded-blume border-border [&[href]]:hover:border-faint block border p-4 font-normal text-inherit no-underline! transition-colors"
   href={href}
   target={external ? "_blank" : undefined}
   rel={external ? "noopener noreferrer" : undefined}
   data-blume-card
 >
-  {icon && <Icon class="mb-3 text-faint transition-colors group-hover:text-foreground" name={icon} size={16} />}
-  {
-    title && (
-      <p class="m-0! flex items-baseline justify-between gap-2 text-base leading-6 font-medium text-foreground">
-        {title}
-        {showArrow && (
-          <span class="text-sm text-faint transition-colors group-hover:text-foreground" aria-hidden="true">
-            {external ? "↗" : "→"}
-          </span>
-        )}
-      </p>
-    )
-  }
-  <div class="mt-1 text-sm leading-6 text-muted-foreground [&>*]:my-0!">
+  {icon && (
+    <Icon
+      class="text-faint group-hover:text-foreground mb-3 transition-colors"
+      name={icon}
+      size={16}
+    />
+  )}
+  {title && (
+    <p class="text-foreground m-0! flex items-baseline justify-between gap-2 text-base leading-6 font-medium">
+      {title}
+      {showArrow && (
+        <span
+          class="text-faint group-hover:text-foreground text-sm transition-colors"
+          aria-hidden="true"
+        >
+          {external ? "↗" : "→"}
+        </span>
+      )}
+    </p>
+  )}
+  <div class="text-muted-foreground mt-1 text-sm leading-6 [&>*]:my-0!">
     <slot />
   </div>
 </Tag>

@@ -17,7 +17,7 @@ default = ["pq"]
 pq = ["minip2p/pq", "minip2p-example-common/pq", "minip2p-tls/pq"]
 
 [dependencies]
-clap = { version = "4.6.7", default-features = false, features = [
+clap = { version = "4.6.10", default-features = false, features = [
   "std",
   "help",
   "usage",
@@ -34,9 +34,9 @@ minip2p-example-common = { path = "../common", default-features = false }
 minip2p-tls = { path = "../../crates/tls", default-features = false, features = [
   "std",
 ] }
-rustls-pki-types = "1.15.1"
+rustls-pki-types = "1.16.0"
 serde = { workspace = true, features = ["derive", "std"] }
-toml = { version = "0.9.12", default-features = false, features = [
+toml = { version = "1.2.3", default-features = false, features = [
   "parse",
   "serde",
   "std",
@@ -51,4 +51,4 @@ mimalloc = { version = "0.1.52", default-features = false }
 tempfile = "3.27.0"
 
 [target.'cfg(unix)'.dev-dependencies]
-rustix = { version = "1.1.5", features = ["process"] }
+rustix = { version = "1.1.6", features = ["process"] }

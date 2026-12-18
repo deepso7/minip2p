@@ -1,13 +1,13 @@
 {
-  "rust": "1.98.0",
+  "rust": "1.100.1",
   "profile": "release",
   "cargo_chef": "0.1.78",
-  "gungraun": "0.19.4",
+  "gungraun": "0.20.1",
   "valgrind": "3.27.1",
   "valgrind_sha256": "5d589152eb8071c02feab8ce6ab719e431a1fbc3e2b1700f5432632a8b9264dc",
-  "bun": "1.4.4",
+  "bun": "1.4.5",
   "bun_sha256": {
-    "aarch64": "baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e",
-    "x64": "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c"
+    "aarch64": "18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84",
+    "x64": "94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb"
   }
 }

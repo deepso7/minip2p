@@ -272,16 +272,18 @@ pub struct QuicNodeConfig {
     /// handshake. Defaults to [`PqKexPolicy::Prefer`].
     ///
     /// - [`Prefer`](PqKexPolicy::Prefer): with the crate's `pq` feature,
-    ///   offers hybrid `X25519MLKEM768` (RFC 10024) first, then X25519, P-256
-    ///   and P-384; a peer without it negotiates X25519 in one round trip (no
-    ///   HelloRetryRequest). Without `pq`, behaves as `Classical`.
+    ///   offers hybrid `X25519MLKEM768` (RFC 10024) first, then X25519 and
+    ///   P-256; a peer without it negotiates X25519 in one round trip (no
+    ///   HelloRetryRequest). As a listener it picks `X25519MLKEM768` whenever
+    ///   the dialer offers it, and otherwise follows the dialer's order.
+    ///   Without `pq`, behaves as `Classical`.
     /// - [`Require`](PqKexPolicy::Require): offers and accepts only
     ///   `X25519MLKEM768`, so a handshake with a classical peer fails.
     ///   [`QuicTransport::bind`](crate::QuicTransport::bind) refuses it with
     ///   [`QuicBindError::PqPolicy`](crate::QuicBindError::PqPolicy), before
     ///   binding any socket, when the crate is built without `pq`.
-    /// - [`Classical`](PqKexPolicy::Classical): `ring`'s classical groups
-    ///   only.
+    /// - [`Classical`](PqKexPolicy::Classical): X25519 and P-256 only, in
+    ///   that order.
     pub pq_kex: PqKexPolicy,
     /// Post-quantum peer-authentication policy for libp2p (ALPN `libp2p`)
     /// handshakes. Defaults to [`PqAuthPolicy::Prefer`].

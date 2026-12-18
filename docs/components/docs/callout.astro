@@ -8,21 +8,27 @@ import type { CalloutProps } from "blume/components";
 type Props = CalloutProps;
 
 const { color, type = "info", title } = Astro.props;
-const tones: Record<string, string> = { danger: "text-danger", warning: "text-warning" };
+const tones: Record<string, string> = {
+  danger: "text-danger",
+  warning: "text-warning",
+};
 ---
 
 <aside
-  class="my-6 flow-root rounded-blume border border-dashed border-border px-3.5 py-2.5 text-sm leading-6 text-muted-foreground"
+  class="rounded-blume border-border text-muted-foreground my-6 flow-root border border-dashed px-3.5 py-2.5 text-sm leading-6"
   data-blume-callout={type}
 >
   <span
-    class:list={["float-start me-2 font-mono text-xs leading-6 lowercase", tones[type] ?? "text-accent"]}
+    class:list={[
+      "float-start me-2 font-mono text-xs leading-6 lowercase",
+      tones[type] ?? "text-accent",
+    ]}
     style={color ? `color:${color}` : undefined}
   >
     {type}
   </span>
   <div class="[&>*]:mt-2! [&>*]:mb-0! [&>:first-child]:mt-0!">
-    {title && <p class="font-medium text-foreground">{title}</p>}
+    {title && <p class="text-foreground font-medium">{title}</p>}
     <slot />
   </div>
 </aside>

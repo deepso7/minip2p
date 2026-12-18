@@ -41,10 +41,10 @@ Copyright Mozilla and UniFFI contributors.
 Licensed under the Mozilla Public License, Version 2.0:
 https://github.com/mozilla/uniffi-rs/blob/v0.31.0/LICENSE
 
-uniffi-bindgen-react-native 0.31.0-3 and @ubjs/core 0.31.0-3
+uniffi-bindgen-react-native 0.31.0-8 and @ubjs/core 0.31.0-8
 ----------------------------------------------------------------
 
 Copyright James Hugman and contributors.
 
 Licensed under the Mozilla Public License, Version 2.0:
-https://github.com/jhugman/uniffi-bindgen-react-native/blob/v0.31.0-3/LICENSE
+https://github.com/jhugman/uniffi-bindgen-react-native/blob/v0.31.0-8/LICENSE

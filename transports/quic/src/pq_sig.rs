@@ -49,7 +49,7 @@ impl rand_core::TryRng for RustlsRandom {
     }
 
     fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
-        rustls::crypto::ring::default_provider()
+        crate::tls::ring_default_provider()
             .secure_random
             .fill(dst)?;
         Ok(())

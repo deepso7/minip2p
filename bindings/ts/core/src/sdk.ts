@@ -1588,6 +1588,7 @@ export class Minip2pBase {
       operation = this.#runPing(peerId);
       this.#pings.set(peerId, operation);
       const current = operation;
+      // oxlint-disable-next-line promise/prefer-catch -- One step on either outcome; `.catch` would defer cleanup a microtask on rejection.
       void operation.promise.then(
         () => this.#removePing(peerId, current),
         () => this.#removePing(peerId, current)
@@ -2647,6 +2648,7 @@ function withOptions<Value>(
         });
       }, timeoutMs);
     }
+    // oxlint-disable-next-line promise/prefer-catch -- Settles in the same microtask as `promise`; `.catch` would delay rejections one step.
     void promise.then(
       (value) => {
         finish(() => resolve(value));

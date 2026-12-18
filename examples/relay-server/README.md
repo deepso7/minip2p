@@ -196,7 +196,7 @@ On a systemd host with certbot, for `relay.example.com` (also on the docs site a
    ```toml
    # relay.toml
    hostname = "relay.example.com"
-   
+
    [webtransport]
    cert = "/etc/minip2p-relay/tls/fullchain.pem"
    key = "/etc/minip2p-relay/tls/privkey.pem"

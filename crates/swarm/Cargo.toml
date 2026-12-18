@@ -39,4 +39,3 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # `Ed25519Keypair::generate` in tests, which bare builds lack.
 minip2p-identity = { path = "../identity" }
-

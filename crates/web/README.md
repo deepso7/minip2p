@@ -23,7 +23,7 @@ The constructor rejects, with `InvalidConfig` and a reason, what a browser canno
 
 ```bash
 rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.128   # matches the pinned crate
+cargo install wasm-bindgen-cli --version 0.2.130   # matches the pinned crate
 pnpm --filter @minip2p/web wasm:build                # cargo build + wasm-bindgen
 ```
 

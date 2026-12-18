@@ -12,7 +12,7 @@ publish = false
 unsafe_code = "forbid"
 
 [dependencies]
-bytes = "1.12.1"
+bytes = "1.12.2"
 minip2p-core = { path = "../../crates/core" }
 minip2p-identity = { path = "../../crates/identity" }
 minip2p-quic = { path = "../../transports/quic", features = ["pq"] }
@@ -21,7 +21,7 @@ minip2p-transport = { path = "../../crates/transport" }
 quinn-proto = { version = "0.11.19", default-features = false, features = [
   "rustls-ring",
 ] }
-rustls = { version = "=0.23.46", default-features = false, features = [
+rustls = { version = "=0.23.49", default-features = false, features = [
   "aws_lc_rs",
   "prefer-post-quantum",
   "ring",

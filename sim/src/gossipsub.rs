@@ -1266,6 +1266,7 @@ impl Test for GossipsubTest {
             concurrency: None,
             allow_pending: None,
             processes: None,
+            cover: None,
         }
     }
 

@@ -150,6 +150,28 @@ const compareOne = (
   return [row?.classification ?? "", row?.direction ?? ""];
 };
 
+/** A minimal Gungraun v7 `summary.json` with one Callgrind profile. */
+const gungraunSummary = (identifier: string, version: string) => ({
+  function_name: "bench",
+  id: identifier,
+  profiles: [
+    {
+      data: {
+        parts: [],
+        total: {
+          metrics: {
+            EstimatedCycles: { values: { new: 99 } },
+            Ir: { change: null, values: { new: 42, old: 40 } },
+          },
+          regressions: [],
+        },
+      },
+      tool: "Callgrind",
+    },
+  ],
+  version,
+});
+
 describe("bench results", () => {
   test("A/B rows match by key and tolerate unknown metrics", () => {
     const rows = new Map(
@@ -526,33 +548,32 @@ describe("bench results", () => {
     ).rejects.toThrow("row set mismatch");
   });
 
-  test("Gungraun collector reads tagged integer metrics", async () => {
+  test("Gungraun collector reads v7 summary metrics", async () => {
     const root = path.join(directory, "gungraun");
     const marker = path.join(directory, "started");
     const output = path.join(directory, "results.json");
     writeFileSync(marker, "");
     backdate(marker);
-    for (const identifier of Object.keys(GUNGRAUN_NAMES)) {
-      writeJson(path.join(root, identifier, "summary.json"), {
-        id: identifier,
-        profiles: [
-          {
-            summaries: {
-              total: {
-                summary: {
-                  Callgrind: { Ir: { metrics: { Left: { Int: 42 } } } },
-                },
-              },
-            },
-            tool: "Callgrind",
-          },
-        ],
-      });
+    const identifiers = Object.keys(GUNGRAUN_NAMES);
+    for (const identifier of identifiers) {
+      writeJson(
+        path.join(root, identifier, "summary.json"),
+        gungraunSummary(identifier, "7")
+      );
     }
     await run(collectGungraun(root, output, "sha", marker));
     const { rows } = readJson(output);
-    expect(rows).toHaveLength(Object.keys(GUNGRAUN_NAMES).length);
+    expect(rows).toHaveLength(identifiers.length);
     expect(rows.every((row) => row.value === 42)).toBe(true);
+
+    const [first = ""] = identifiers;
+    writeJson(
+      path.join(root, first, "summary.json"),
+      gungraunSummary(first, "6")
+    );
+    await expect(
+      run(collectGungraun(root, output, "sha", marker))
+    ).rejects.toThrow("unsupported Gungraun summary version");
   });
 
   test("renderer escapes benchmark names", () => {

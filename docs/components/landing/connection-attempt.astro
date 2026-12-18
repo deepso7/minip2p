@@ -30,32 +30,42 @@ const node =
 // An invisible track a pulse runs along; its runner spans it, so moving the
 // runner by 100% lands the dot (centred on the runner's start) on the far end.
 const track = "absolute bottom-8 h-0.5";
-const dot = "absolute top-1/2 -left-1 size-2 -translate-y-1/2 rounded-full bg-accent";
+const dot =
+  "absolute top-1/2 -left-1 size-2 -translate-y-1/2 rounded-full bg-accent";
 // The same dot on the far end, for a pulse that runs backwards.
-const dotEnd = "absolute top-1/2 -right-1 size-2 -translate-y-1/2 rounded-full bg-accent";
-const row = "flex items-baseline justify-between gap-3 border-t border-border px-4 py-1.5";
+const dotEnd =
+  "absolute top-1/2 -right-1 size-2 -translate-y-1/2 rounded-full bg-accent";
+const row =
+  "flex items-baseline justify-between gap-3 border-t border-border px-4 py-1.5";
 // `m-0!`, not `m-0`: Blume's unlayered `.prose :where(p, ul, ol)` margins
 // beat utilities, even inside `not-prose`.
 ---
 
-<div class="group/scene not-prose my-8" data-scene data-durations="2800,2800,3000,2600">
-  <figure class="m-0 flex flex-col" aria-label="A Connection attempt from dial to ConnectSettled">
+<div
+  class="group/scene not-prose my-8"
+  data-scene
+  data-durations="2800,2800,3000,2600"
+>
+  <figure
+    class="m-0 flex flex-col"
+    aria-label="A Connection attempt from dial to ConnectSettled"
+  >
     <div class="flex flex-col gap-4">
       <div class="flex grow flex-col">
         {/* The network: you and the peer, each behind a NAT, and a relay. */}
         <div class="relative h-40 overflow-x-clip">
           {/* Relay route: up from each node and across, through the relay. */}
-          <div class="absolute inset-x-8 top-3.5 bottom-8 rounded-t-3xl border-2 border-b-0 border-dashed border-border" />
+          <div class="border-border absolute inset-x-8 top-3.5 bottom-8 rounded-t-3xl border-2 border-b-0 border-dashed" />
           <div
-            class="absolute inset-x-8 top-3.5 bottom-8 rounded-t-3xl border-2 border-b-0 border-dashed border-accent data-on:animate-draw"
+            class="border-accent data-on:animate-draw absolute inset-x-8 top-3.5 bottom-8 rounded-t-3xl border-2 border-b-0 border-dashed"
             data-show="2"
             data-hide="4"
           />
-          <span class="absolute top-3.5 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-border bg-background px-2.5 py-1 font-mono text-xs text-muted-foreground">
+          <span class="border-border bg-background text-muted-foreground absolute top-3.5 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border px-2.5 py-1 font-mono text-xs">
             relay
           </span>
           <span
-            class="absolute top-3.5 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-accent bg-background px-2.5 py-1 font-mono text-xs text-accent"
+            class="border-accent bg-background text-accent absolute top-3.5 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border px-2.5 py-1 font-mono text-xs"
             data-show="2"
             data-hide="4"
           >
@@ -63,26 +73,41 @@ const row = "flex items-baseline justify-between gap-3 border-t border-border px
           </span>
 
           {/* Direct route, and the punched path that replaces the relay. */}
-          <div class="absolute inset-x-8 bottom-8 h-0.5 bg-border" />
-          <div class="absolute inset-x-8 bottom-8 h-0.5 bg-accent data-on:animate-grow" data-show="3" />
+          <div class="bg-border absolute inset-x-8 bottom-8 h-0.5" />
+          <div
+            class="bg-accent data-on:animate-grow absolute inset-x-8 bottom-8 h-0.5"
+            data-show="3"
+          />
 
           {/* Each side's NAT. */}
-          <span class="absolute bottom-8 left-1/4 h-8 w-1.5 -translate-x-1/2 translate-y-1/2 rounded-full bg-muted-foreground/40" />
-          <span class="absolute bottom-14 left-1/4 -translate-x-1/2 font-mono text-xs text-muted-foreground">NAT</span>
-          <span class="absolute right-1/4 bottom-8 h-8 w-1.5 translate-x-1/2 translate-y-1/2 rounded-full bg-muted-foreground/40" />
-          <span class="absolute right-1/4 bottom-14 translate-x-1/2 font-mono text-xs text-muted-foreground">NAT</span>
+          <span class="bg-muted-foreground/40 absolute bottom-8 left-1/4 h-8 w-1.5 -translate-x-1/2 translate-y-1/2 rounded-full" />
+          <span class="text-muted-foreground absolute bottom-14 left-1/4 -translate-x-1/2 font-mono text-xs">
+            NAT
+          </span>
+          <span class="bg-muted-foreground/40 absolute right-1/4 bottom-8 h-8 w-1.5 translate-x-1/2 translate-y-1/2 rounded-full" />
+          <span class="text-muted-foreground absolute right-1/4 bottom-14 translate-x-1/2 font-mono text-xs">
+            NAT
+          </span>
 
           {/* Step 1: QUIC then TCP die at the peer's NAT. */}
           <div class={`${track} right-1/4 left-8`} data-show="1" data-hide="2">
-            <div class="absolute inset-0 data-on:animate-travel" data-show="1" data-hide="2">
+            <div
+              class="data-on:animate-travel absolute inset-0"
+              data-show="1"
+              data-hide="2"
+            >
               <span class={dot} />
             </div>
-            <div class="absolute inset-0 data-on:animate-travel-late" data-show="1" data-hide="2">
+            <div
+              class="data-on:animate-travel-late absolute inset-0"
+              data-show="1"
+              data-hide="2"
+            >
               <span class={dot} />
             </div>
           </div>
           <span
-            class="absolute right-1/4 bottom-8 mr-2 translate-y-1/2 font-mono text-sm text-accent data-on:animate-pop-late"
+            class="text-accent data-on:animate-pop-late absolute right-1/4 bottom-8 mr-2 translate-y-1/2 font-mono text-sm"
             role="img"
             aria-label="no route"
             data-show="1"
@@ -93,51 +118,83 @@ const row = "flex items-baseline justify-between gap-3 border-t border-border px
 
           {/* Step 3: both sides punch at once and meet in the middle. */}
           <div class={`${track} right-1/2 left-8`} data-show="3" data-hide="4">
-            <div class="absolute inset-0 data-on:animate-travel" data-show="3" data-hide="4">
+            <div
+              class="data-on:animate-travel absolute inset-0"
+              data-show="3"
+              data-hide="4"
+            >
               <span class={dot} />
             </div>
           </div>
           <div class={`${track} right-8 left-1/2`} data-show="3" data-hide="4">
-            <div class="absolute inset-0 data-on:animate-travel-back" data-show="3" data-hide="4">
+            <div
+              class="data-on:animate-travel-back absolute inset-0"
+              data-show="3"
+              data-hide="4"
+            >
               <span class={dotEnd} />
             </div>
           </div>
           <span
-            class="absolute bottom-8 left-1/2 size-3 -translate-x-1/2 translate-y-1/2 rounded-full bg-accent opacity-0 data-on:animate-flash"
+            class="bg-accent data-on:animate-flash absolute bottom-8 left-1/2 size-3 -translate-x-1/2 translate-y-1/2 rounded-full opacity-0"
             data-show="3"
             data-hide="4"
-           
           />
 
           <span class={`${node} left-0`}>you</span>
-          <span class={`${node} right-0`} data-show="1" data-hide="4">peer</span>
+          <span class={`${node} right-0`} data-show="1" data-hide="4">
+            peer
+          </span>
           <span
-            class={`${node} right-0 border-accent text-accent`}
+            class={`${node} border-accent text-accent right-0`}
             data-show="4"
           >
             peer ✓
           </span>
         </div>
-
       </div>
 
-      <div class="overflow-hidden rounded-blume border border-border">
+      <div class="rounded-blume border-border overflow-hidden border">
         {/* What the attempt looks like from outside, then each `wait` call. */}
-        <div class={`${mono} flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 bg-muted px-4 py-2 text-muted-foreground`}>
+        <div
+          class={`${mono} bg-muted text-muted-foreground flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 py-2`}
+        >
           <span class="flex gap-4">
             <span>
               attempt{" "}
-              <span class="inline-grid text-foreground">
-                <span class="col-start-1 row-start-1" data-show="1" data-hide="4">pending</span>
-                <span class="col-start-1 row-start-1 text-accent" data-show="4">settled</span>
+              <span class="text-foreground inline-grid">
+                <span
+                  class="col-start-1 row-start-1"
+                  data-show="1"
+                  data-hide="4"
+                >
+                  pending
+                </span>
+                <span class="text-accent col-start-1 row-start-1" data-show="4">
+                  settled
+                </span>
               </span>
             </span>
             <span>
               path{" "}
-              <span class="inline-grid text-foreground">
-                <span class="col-start-1 row-start-1" data-show="1" data-hide="2">none yet</span>
-                <span class="col-start-1 row-start-1" data-show="2" data-hide="3">Relayed</span>
-                <span class="col-start-1 row-start-1 text-accent" data-show="3">Punched</span>
+              <span class="text-foreground inline-grid">
+                <span
+                  class="col-start-1 row-start-1"
+                  data-show="1"
+                  data-hide="2"
+                >
+                  none yet
+                </span>
+                <span
+                  class="col-start-1 row-start-1"
+                  data-show="2"
+                  data-hide="3"
+                >
+                  Relayed
+                </span>
+                <span class="text-accent col-start-1 row-start-1" data-show="3">
+                  Punched
+                </span>
               </span>
             </span>
           </span>
@@ -148,19 +205,38 @@ const row = "flex items-baseline justify-between gap-3 border-t border-border px
             connect(peer) → ConnectId
           </li>
           <li class={row} data-show="2" data-rise>
-            <span><span class="text-muted-foreground">wait → </span>ConnectionEstablished</span><span class="text-muted-foreground">circuit</span>
+            <span>
+              <span class="text-muted-foreground">wait → </span>
+              ConnectionEstablished
+            </span>
+            <span class="text-muted-foreground">circuit</span>
           </li>
           <li class={`${row} delay-300`} data-show="2" data-rise>
-            <span><span class="text-muted-foreground">wait → </span>Nat(PathEstablished)</span><span class="text-muted-foreground">Relayed</span>
+            <span>
+              <span class="text-muted-foreground">wait → </span>
+              Nat(PathEstablished)
+            </span>
+            <span class="text-muted-foreground">Relayed</span>
           </li>
           <li class={row} data-show="3" data-rise>
-            <span><span class="text-muted-foreground">wait → </span>ConnectionReplaced</span><span class="text-muted-foreground">circuit → direct</span>
+            <span>
+              <span class="text-muted-foreground">wait → </span>
+              ConnectionReplaced
+            </span>
+            <span class="text-muted-foreground">circuit → direct</span>
           </li>
           <li class={`${row} delay-300`} data-show="3" data-rise>
-            <span><span class="text-muted-foreground">wait → </span>Nat(PathUpgraded)</span><span class="text-muted-foreground">→ Punched</span>
+            <span>
+              <span class="text-muted-foreground">wait → </span>
+              Nat(PathUpgraded)
+            </span>
+            <span class="text-muted-foreground">→ Punched</span>
           </li>
           <li class={`${row} text-accent`} data-show="4" data-rise>
-            <span><span class="text-muted-foreground">wait → </span>ConnectSettled</span><span>Connected</span>
+            <span>
+              <span class="text-muted-foreground">wait → </span>ConnectSettled
+            </span>
+            <span>Connected</span>
           </li>
         </ol>
       </div>

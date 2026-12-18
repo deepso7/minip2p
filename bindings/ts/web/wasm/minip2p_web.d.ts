@@ -84,7 +84,7 @@ export class WebEndpoint {
      * Validates the key and config and builds the endpoint over `io`,
      * without driving it yet.
      */
-    constructor(secret_key: Uint8Array, config: any, io: any);
+    constructor(secret_key: Uint8Array | number[], config: any, io: any);
     /**
      * Starts opening an application stream.
      */
@@ -108,7 +108,7 @@ export class WebEndpoint {
     /**
      * Publishes one pubsub payload.
      */
-    publish(topic: string, data: Uint8Array): void;
+    publish(topic: string, data: Uint8Array | number[]): void;
     /**
      * Polls the endpoint once and returns the milliseconds until it needs
      * polling again (`0` at once), or `undefined` when nothing is
@@ -132,7 +132,7 @@ export class WebEndpoint {
      * Sends bytes on a stream: `true` once all are accepted, `false` while
      * the tail is held and `StreamWriteAccepted` is still to come.
      */
-    sendStream(conn_id: bigint, stream_id: bigint, data: Uint8Array): boolean;
+    sendStream(conn_id: bigint, stream_id: bigint, data: Uint8Array | number[]): boolean;
     /**
      * Starts driving; `doorbell` is called when events become ready to drain.
      */
@@ -173,7 +173,7 @@ export function generateSecretKey(): Uint8Array;
  * Derives a peer ID from a secret key: a canonical libp2p `PrivateKey`
  * protobuf.
  */
-export function peerIdFromSecretKey(secret_key: Uint8Array): string;
+export function peerIdFromSecretKey(secret_key: Uint8Array | number[]): string;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
@@ -218,11 +218,11 @@ export interface InitOutput {
     readonly webendpoint_unsubscribe: (a: number, b: number, c: number) => [number, number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_exn_store: (a: number) => void;
     readonly __externref_table_alloc: () => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __externref_table_dealloc: (a: number) => void;
-    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __externref_drop_slice: (a: number, b: number) => void;
     readonly __wbindgen_start: () => void;
 }

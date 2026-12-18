@@ -44,11 +44,11 @@ minip2p-ffi-core = { path = "../ffi-core", default-features = false, features = 
 minip2p-pubsub = { path = "../pubsub", default-features = false, optional = true }
 minip2p-webtransport = { path = "../../transports/webtransport", default-features = false }
 getrandom = { workspace = true }
-js-sys = "0.3.105"
+js-sys = "0.3.107"
 serde = { workspace = true, features = ["std", "derive"] }
 serde-wasm-bindgen = "0.6.5"
 serde_bytes = "0.11.19"
-wasm-bindgen = "=0.2.128"
+wasm-bindgen = "=0.2.130"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # `crypto.getRandomValues`; getrandom 0.4 needs no RUSTFLAGS for it.

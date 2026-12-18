@@ -19,9 +19,9 @@
 //! only ML-DSA-65 certificates carrying post-quantum identities.
 //!
 //! The provider's key-exchange groups follow the node's [`PqKexPolicy`]: with
-//! the `pq` feature, `Prefer` offers `X25519MLKEM768` first and keeps the
-//! classical groups, `Require` offers it alone, and `Classical` (or a build
-//! without `pq`) keeps `ring`'s default groups. TLS 1.3 resumption is off on
+//! the `pq` feature, `Prefer` offers `X25519MLKEM768` first, then X25519 and
+//! P-256, `Require` offers it alone, and `Classical` (or a build without `pq`)
+//! offers X25519 and P-256. TLS 1.3 resumption is off on
 //! both sides (no session storage, no tickets, no client resumption), so every
 //! handshake runs a fresh key exchange under the configured groups.
 
@@ -57,21 +57,24 @@ pub(crate) const H3_ALPN: &[u8] = b"h3";
 /// offers and accepts under `policy`, in preference order.
 ///
 /// With the `pq` feature: [`PqKexPolicy::Prefer`] is `X25519MLKEM768`
-/// (RFC 10024, pure-Rust ML-KEM-768 with `ring`'s X25519), X25519, P-256,
-/// P-384; [`PqKexPolicy::Require`] is `X25519MLKEM768` alone; and
-/// [`PqKexPolicy::Classical`] is `ring`'s default groups. Without `pq`,
-/// [`PqKexPolicy::Prefer`] and [`PqKexPolicy::Classical`] yield `ring`'s
-/// defaults, while [`PqKexPolicy::Require`] fails with
-/// [`PqPolicyError::NotCompiledIn`]. Useful for building a rustls config that
-/// matches the transport, such as a test client.
+/// (RFC 10024, pure-Rust ML-KEM-768 with `ring`'s X25519), X25519, P-256;
+/// [`PqKexPolicy::Require`] is `X25519MLKEM768` alone; and
+/// [`PqKexPolicy::Classical`] is X25519, P-256. Without `pq`,
+/// [`PqKexPolicy::Prefer`] and [`PqKexPolicy::Classical`] yield X25519, P-256,
+/// while [`PqKexPolicy::Require`] fails with [`PqPolicyError::NotCompiledIn`].
+/// P-384 is never offered. A listener picks `X25519MLKEM768` over any
+/// classical group the dialer offers (rustls 0.23.48+ ranks post-quantum
+/// hybrids first) and breaks ties among classical groups by the dialer's
+/// order. Useful for building a rustls config that matches the transport,
+/// such as a test client.
 #[cfg(feature = "pq")]
 pub fn kx_groups(policy: PqKexPolicy) -> Result<Vec<&'static dyn SupportedKxGroup>, PqPolicyError> {
-    use rustls::crypto::ring::kx_group::{SECP256R1, SECP384R1, X25519};
+    use rustls::crypto::ring::kx_group::{SECP256R1, X25519};
     validate_pq_policy(policy, PqAuthPolicy::Prefer, false, true)?;
     Ok(match policy {
-        PqKexPolicy::Prefer => vec![&crate::pq_kx::X25519_MLKEM768, X25519, SECP256R1, SECP384R1],
+        PqKexPolicy::Prefer => vec![&crate::pq_kx::X25519_MLKEM768, X25519, SECP256R1],
         PqKexPolicy::Require => vec![&crate::pq_kx::X25519_MLKEM768],
-        PqKexPolicy::Classical => rustls::crypto::ring::default_provider().kx_groups,
+        PqKexPolicy::Classical => vec![X25519, SECP256R1],
     })
 }
 
@@ -79,19 +82,33 @@ pub fn kx_groups(policy: PqKexPolicy) -> Result<Vec<&'static dyn SupportedKxGrou
 /// offers and accepts under `policy`, in preference order.
 ///
 /// This build lacks the `pq` feature, so [`PqKexPolicy::Prefer`] and
-/// [`PqKexPolicy::Classical`] yield `ring`'s default groups, while
+/// [`PqKexPolicy::Classical`] yield X25519, P-256, while
 /// [`PqKexPolicy::Require`] fails with [`PqPolicyError::NotCompiledIn`].
 #[cfg(not(feature = "pq"))]
 pub fn kx_groups(policy: PqKexPolicy) -> Result<Vec<&'static dyn SupportedKxGroup>, PqPolicyError> {
+    use rustls::crypto::ring::kx_group::{SECP256R1, X25519};
     validate_pq_policy(policy, PqAuthPolicy::Prefer, false, false)?;
-    Ok(rustls::crypto::ring::default_provider().kx_groups)
+    Ok(vec![X25519, SECP256R1])
+}
+
+/// rustls's `ring` provider with `ring`'s default key-exchange groups.
+///
+/// Every TLS config the transport builds replaces those groups with
+/// [`kx_groups`]; other callers use only the provider's cipher suites,
+/// signature algorithms and CSPRNG.
+#[expect(
+    deprecated,
+    reason = "rustls 0.23.48 deprecates it for lacking post-quantum groups; callers set their own"
+)]
+pub(crate) fn ring_default_provider() -> CryptoProvider {
+    rustls::crypto::ring::default_provider()
 }
 
 /// The `ring` provider with the key-exchange groups `policy` allows.
 pub(crate) fn crypto_provider(policy: PqKexPolicy) -> Result<CryptoProvider, PqPolicyError> {
     Ok(CryptoProvider {
         kx_groups: kx_groups(policy)?,
-        ..rustls::crypto::ring::default_provider()
+        ..ring_default_provider()
     })
 }
 
@@ -694,7 +711,7 @@ mod tests {
 
     /// A certificate and key that are not a valid libp2p identity pair.
     fn certified(cert: Vec<u8>, key: Vec<u8>) -> Arc<CertifiedKey> {
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = ring_default_provider();
         let key = provider
             .key_provider
             .load_private_key(PrivateKeyDer::try_from(key).expect("pkcs8"))
@@ -790,14 +807,13 @@ mod tests {
     fn a_listener_requires_a_client_certificate() {
         let time = Arc::new(HostTime::default());
         let (listener, _) = identity(&time);
-        let anonymous = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .expect("tls13")
-        .dangerous()
-        .with_custom_certificate_verifier(listener.verifier(None, true))
-        .with_no_client_auth();
+        let anonymous =
+            rustls::ClientConfig::builder_with_provider(Arc::new(ring_default_provider()))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .expect("tls13")
+                .dangerous()
+                .with_custom_certificate_verifier(listener.verifier(None, true))
+                .with_no_client_auth();
         let result = handshake(anonymous, listener.server_config().expect("server"));
         assert!(
             matches!(result, Err(rustls::Error::NoCertificatesPresented)),
@@ -843,7 +859,7 @@ mod tests {
             })
             .collect();
         let verifier = Libp2pVerifier {
-            algorithms: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            algorithms: ring_default_provider().signature_verification_algorithms,
             expected: None,
             client_auth_mandatory: true,
             pq_auth: PqAuthPolicy::Prefer,
@@ -905,7 +921,7 @@ mod tests {
         let keypair = Keypair::from(Ed25519Keypair::from_secret_key_bytes([7; 32]));
         let (cert, key) =
             minip2p_tls::webtransport::webtransport_certificate(&keypair, 2_000).expect("cert");
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = ring_default_provider();
         CertifiedKey::from_der(
             vec![CertificateDer::from(cert)],
             PrivateKeyDer::try_from(key).expect("pkcs8"),
@@ -1025,12 +1041,14 @@ mod tests {
                 [
                     NamedGroup::X25519MLKEM768,
                     NamedGroup::X25519,
-                    NamedGroup::secp256r1,
-                    NamedGroup::secp384r1
+                    NamedGroup::secp256r1
                 ]
             );
             assert_eq!(groups(PqKexPolicy::Require), [NamedGroup::X25519MLKEM768]);
-            assert!(!groups(PqKexPolicy::Classical).contains(&NamedGroup::X25519MLKEM768));
+            assert_eq!(
+                groups(PqKexPolicy::Classical),
+                [NamedGroup::X25519, NamedGroup::secp256r1]
+            );
         }
 
         #[test]
@@ -1181,7 +1199,7 @@ mod tests {
     }
 
     fn classical_schemes() -> Vec<SignatureScheme> {
-        rustls::crypto::ring::default_provider()
+        ring_default_provider()
             .signature_verification_algorithms
             .supported_schemes()
     }
@@ -1212,7 +1230,7 @@ mod tests {
     fn verify_tls12_signature_rejects_every_scheme_including_ml_dsa_65() {
         use rustls::internal::msgs::codec::{Codec, Reader};
         let verifier = Libp2pVerifier {
-            algorithms: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            algorithms: ring_default_provider().signature_verification_algorithms,
             expected: None,
             client_auth_mandatory: true,
             pq_auth: PqAuthPolicy::Prefer,
@@ -1248,7 +1266,7 @@ mod tests {
     #[test]
     fn verifier_schemes_follow_the_feature_and_policy() {
         let verifier = |pq_auth| Libp2pVerifier {
-            algorithms: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            algorithms: ring_default_provider().signature_verification_algorithms,
             expected: None,
             client_auth_mandatory: true,
             pq_auth,

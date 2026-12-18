@@ -4,8 +4,8 @@
 
 Pinned versions (recorded in `golden-go/go.mod`):
 
-- github.com/libp2p/go-libp2p **v0.48.0**
-- github.com/libp2p/go-libp2p-pubsub **v0.15.0**
+- github.com/libp2p/go-libp2p **v0.54.0**
+- github.com/libp2p/go-libp2p-pubsub **v0.20.0**
 
 Facts the capture confirmed about what current go emits:
 
