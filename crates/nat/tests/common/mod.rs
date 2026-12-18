@@ -391,9 +391,10 @@ pub fn has_reset_for(actions: &[Out], stream: StreamId) -> bool {
         .any(|action| matches!(action, Out::ResetStream { stream_id, .. } if *stream_id == stream))
 }
 
-/// Whether a refusal on `stream` went out as its status then a FIN, with no
-/// reset to discard the status.
-pub fn refused_with_fin(actions: &[Out], stream: StreamId) -> bool {
+/// Whether what was written on `stream` went out as data then a FIN, with no
+/// reset behind it to discard that data. Holds for a refusal's status and for
+/// a DCUtR round's SYNC alike.
+pub fn sent_then_fin_without_reset(actions: &[Out], stream: StreamId) -> bool {
     let on = |action: &Out| match action {
         Out::SendStream { stream_id, .. }
         | Out::CloseStreamWrite { stream_id, .. }

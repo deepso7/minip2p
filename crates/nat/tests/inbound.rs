@@ -279,7 +279,7 @@ fn unparsable_source_peer_id_is_rejected() {
         1,
         "a rejection STATUS goes back to the relay"
     );
-    assert!(refused_with_fin(&actions, stream), "{actions:?}");
+    assert!(sent_then_fin_without_reset(&actions, stream), "{actions:?}");
     assert!(drain_events(&mut h.agent).is_empty());
     assert!(h.agent.is_idle());
 }
@@ -311,7 +311,10 @@ fn a_stop_past_the_circuit_limit_is_refused_until_a_slot_frees() {
         stop_status(&sent_data_on(&actions, refused)),
         Some(Status::ResourceLimitExceeded)
     );
-    assert!(refused_with_fin(&actions, refused), "{actions:?}");
+    assert!(
+        sent_then_fin_without_reset(&actions, refused),
+        "{actions:?}"
+    );
     let conn = minip2p_transport::ConnectionId::new(1);
     assert!(h.agent.owns_stream(conn, refused));
     h.stream_data(refused, vec![1, 2, 3], at(35));
