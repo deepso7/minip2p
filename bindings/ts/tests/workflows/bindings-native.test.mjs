@@ -83,6 +83,11 @@ test("weekly workflow executes the suite on native runners and musl containers",
     ({ name }) => name === "Build and test musl addon"
   );
   assert.match(muslStep.run, /scripts\/build-node-musl\.sh .* --test/u);
+  assert.match(muslScript, /docker image inspect "\$image"/u);
+  assert.match(
+    muslScript,
+    /for attempt in 1 2 3; do[\s\S]*docker pull "\$image"/u
+  );
   assert.match(muslScript, /PATH=\/opt\/pnpm\/bin:\/usr\/bin:/u);
   assert.match(
     muslScript,

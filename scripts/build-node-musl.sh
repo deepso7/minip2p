@@ -30,6 +30,21 @@ esac
 repository="$(cd "$(dirname "$0")/.." && pwd)"
 image="${NAPI_BUILD_IMAGE:-ghcr.io/napi-rs/napi-rs/nodejs-rust@sha256:caac2d1b9194eada0c69e669e72763869701351d8957ab805cc45a43999d8be2}"
 
+if ! docker image inspect "$image" >/dev/null 2>&1; then
+  for attempt in 1 2 3; do
+    if docker pull "$image"; then
+      break
+    fi
+    if [[ "$attempt" -eq 3 ]]; then
+      echo "Failed to pull $image after $attempt attempts" >&2
+      exit 1
+    fi
+    delay=$((attempt * 10))
+    echo "docker pull failed (attempt $attempt/3); retrying in ${delay}s" >&2
+    sleep "$delay"
+  done
+fi
+
 docker run --rm \
   --env OUTPUT="$output" \
   --env RUN_TESTS="$run_tests" \
