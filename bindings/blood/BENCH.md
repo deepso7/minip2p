@@ -64,17 +64,19 @@ The workspace forbids `unsafe`, so the baseline cannot `poll(2)` both descriptor
 
 ## Results
 
-2026-12-25, i7-9750H laptop at a fixed 2.6 GHz (turbo off), Linux 7.0, both programs pinned to CPU 4. Release builds without LTO, both from the tree of the commit that adds this file, on top of `9138b3a6`. Fourteen alternating pairs, median (interquartile range):
+2026-12-25, i7-9750H laptop at a fixed 2.6 GHz (turbo off), Linux 7.0, both programs pinned to CPU 4. Release builds without LTO, both built fresh from `50b98ea8` plus two then uncommitted changes: the `mp_consumed` credit accounting in `crates/blood-cabi/src/{batch,host}.rs` and the remote FIN handling in `echo/peer.blood`. Fourteen alternating pairs, median (interquartile range):
 
 |  | Rust | Blood | Blood / Rust, paired median (95% bootstrap CI) |
 | --- | --- | --- | --- |
-| RTT p50, µs | 61.16 (60.22–61.72) | 62.84 (62.41–62.99) | 1.028 (1.010–1.036) |
-| RTT p99, µs | 82.88 (79.06–87.72) | 85.99 (82.98–89.71) | 1.040 (0.989–1.090) |
-| Bulk, MiB/s | 263.18 (260.41–263.99) | 252.22 (251.41–253.66) | 0.959 (0.954–0.970) |
+| RTT p50, µs | 60.48 (60.00–61.47) | 65.00 (64.58–65.35) | 1.080 (1.051–1.094) |
+| RTT p99, µs | 80.65 (78.49–85.78) | 86.18 (81.42–88.61) | 1.034 (0.995–1.099) |
+| Bulk, MiB/s | 262.62 (261.38–263.19) | 252.25 (251.37–252.68) | 0.960 (0.955–0.964) |
 
-- Through the binding, p50 is about 3% higher (11 of 14 pairs) and bulk about 4% slower (14 of 14). The p99 interval includes 1, so it shows no clear difference.
-- The machine was not idle: all CPUs together were about 15% busy, of which the benchmark itself is 8%. A pair started only when nothing was compiling and the core was quiet, and was dropped if the sibling hyperthread was over 10% busy during either program: 4 more pairs were dropped. With them, the ratios are 1.027, 1.020 and 0.960.
-- Neither program slept while timed, and `strace -c` counts the same socket and epoll calls in both to within two (49,656 `sendmsg`, 94,825 `recvmmsg`, 46,870 `epoll_wait` in Rust), so the difference is in user space. Likely causes, not profiled: for bulk, the payload copies into `mp_send` and out through `mp_poll_batch`, where the baseline shares `Bytes`; for RTT, the per-call handle lookup, lock and record encoding.
+- Through the binding, p50 is about 8% higher (14 of 14 pairs) and bulk about 4% slower (14 of 14). The p99 interval includes 1, so it shows no clear difference.
+- Blood's p50 rose with the credit change. Blood built from `50b98ea8` against Blood with that change but not the FIN one, 12 alternating pairs under the same rules: 62.50 to 64.89 µs, ratio 1.040 (1.030–1.048), slower in 12 of 12. Bulk is 0.991 (0.986–1.000) and p99 1.007 (0.942–1.062), neither a clear difference. The cause within the change was not profiled.
+- The machine was not idle: all CPUs together were about 15% busy, of which the benchmark itself is 8%. A pair started only when nothing was compiling and the core was quiet, and was dropped if the sibling hyperthread was over 10% busy during either program: 1 more pair was dropped. With it, the ratios are 1.081, 1.034 and 0.960.
+- Two earlier runs of 14 kept pairs agree on p50 and bulk. Without the FIN change (12 more pairs dropped): 1.076, 1.057 and 0.956. With it, but while other builds and tests ran on the machine (10 more dropped): 1.074, 1.029 and 0.956.
+- Neither program slept while timed, and `strace -c` counts the same socket and epoll calls in both to within two (49,656 `sendmsg`, 94,825 `recvmmsg`, 46,870 `epoll_wait` in Rust), so the difference is in user space. Other likely causes, not profiled: for bulk, the payload copies into `mp_send` and out through `mp_poll_batch`, where the baseline shares `Bytes`; for RTT, the per-call handle lookup, lock and record encoding.
 - Both endpoints share one thread on loopback, so the rates include both sides' QUIC work and say nothing about a real network.
 
 ## Toolchain

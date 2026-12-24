@@ -1,4 +1,4 @@
-_blood_here=$(CDPATH= cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+_blood_here=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 _blood_repo=$(cd "$_blood_here/../.." && pwd)
 _blood_root=${MINIP2P_BLOOD_TOOLCHAIN:-$(cat "$_blood_here/.toolchain" 2>/dev/null || true)}
 if [[ -z $_blood_root || ! -f $_blood_root/.complete ]]; then
@@ -19,6 +19,8 @@ _blood_prepend() {
 _blood_prepend PATH "$_blood_root/clang/usr/lib/llvm-21/bin"
 _blood_prepend PATH "$_blood_root/blood"
 _blood_prepend LD_LIBRARY_PATH "$_blood_root/clang/usr/lib/x86_64-linux-gnu"
-_blood_prepend LIBRARY_PATH "${CARGO_TARGET_DIR:-$_blood_repo/target}/release"
+_blood_target=${CARGO_TARGET_DIR:-target}
+[[ $_blood_target == /* ]] || _blood_target=$_blood_repo/$_blood_target
+_blood_prepend LIBRARY_PATH "$_blood_target/release"
 unset -f _blood_prepend
-unset _blood_here _blood_repo _blood_root
+unset _blood_here _blood_repo _blood_root _blood_target

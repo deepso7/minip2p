@@ -9,7 +9,7 @@ pub enum Reason {
     /// An address that doesn't parse.
     InvalidArgument,
     BufferTooSmall,
-    /// This one call can't be done, as when acknowledging more than arrived. The endpoint still works.
+    /// This one call can't be done, as when acknowledging more than is owed. The endpoint still works.
     Refused,
     /// The stream or connection has ended, perhaps before its event was polled, or never existed.
     /// Only that stream or connection is affected.
@@ -78,6 +78,12 @@ pub fn Endpoint.connect(mut e: Endpoint, addr: str) -> ConnectId needs { Native 
 
 /// Starts opening a stream on `conn`. It is ready once [[Event.StreamOpened]] carries the returned
 /// key. [[Event.Failed]] with that key, or the connection closing, means it never will be.
+///
+/// The open first waits for a free stream slot on this side and for the peer to allow another
+/// stream. That wait alone has no limit; agreeing on the protocol afterwards has 30 seconds. Set your
+/// own deadline for the whole open: [[Endpoint.timeout_ns]] doesn't cover the first wait. Giving up
+/// doesn't cancel the open, as there is no stream reset yet: [[Event.StreamOpened]] or
+/// [[Event.Failed]] can still come later, the latter also when the late negotiation times out.
 pub fn Endpoint.open_stream(mut e: Endpoint, conn: u64) -> StreamKey needs { Native } fails { Error } {
     StreamKey { conn, stream: checked("mp_open_stream", Native.open_stream(e.handle, conn))? }
 }
@@ -90,6 +96,8 @@ pub fn Endpoint.send(mut e: Endpoint, key: StreamKey, data: [u8]) -> u64 needs {
 
 /// Returns receive credit for `n` bytes of [[Event.Data]], letting the peer send that many more.
 /// Owed for every byte, handled or dropped, and still accepted after the stream or connection closed.
+/// More than [[Endpoint.poll]] has returned and is still owed fails with [[Reason.Refused]] and
+/// returns nothing.
 pub fn Endpoint.consumed(mut e: Endpoint, key: StreamKey, n: u64) needs { Native } fails { Error } {
     let _ = checked("mp_consumed", Native.consumed(e.handle, key.conn, key.stream, n).to_i64())?
 }

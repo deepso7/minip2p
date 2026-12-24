@@ -374,6 +374,87 @@ fn closing_one_side_reports_the_connection_closed_on_the_other() {
     );
 }
 
+/// Drives both ends until the server has written out a batch of `MIN_BATCH`
+/// bytes holding data, and returns that batch's events.
+fn first_data_batch(pair: &mut Pair) -> Vec<Event> {
+    let started = Instant::now();
+    loop {
+        assert!(started.elapsed() < GIVE_UP, "never arrived");
+        pair.client.drain(4096);
+        let batch = read_out(MIN_BATCH, |out| host::poll_batch(pair.server.handle, out));
+        let events = decode(&batch.expect("poll"));
+        if events.iter().any(|event| event.kind == 3) {
+            return events;
+        }
+        if events.is_empty() && pair.client.idle() && pair.server.idle() {
+            pair.outer.wait(&[&pair.client, &pair.server]);
+        }
+    }
+}
+
+/// The endpoint hands over whole chunks, so it counts a split chunk's tail as
+/// delivered while the caller has seen only the head.
+#[test]
+fn credit_is_only_taken_for_bytes_a_batch_has_returned() {
+    const TAIL: usize = 100;
+    let mut pair = Pair::open();
+    let refused = Status::Refused.code();
+    let (conn, stream) = pair.client_stream;
+    let head = MIN_BATCH - HEADER;
+    let payload = vec![7u8; head + TAIL];
+    let sent = host::send(pair.client.handle, conn, stream, &payload);
+    assert_eq!(usize::try_from(sent), Ok(payload.len()));
+
+    let events = first_data_batch(&mut pair);
+    let (conn, stream) = pair.server_stream;
+    let server = pair.server.handle;
+    let consumed = |bytes| host::consumed(server, conn, stream, bytes);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].payload.len(), head, "the tail is still queued");
+    assert_eq!(consumed(head + 1), refused, "one byte into the tail");
+    assert_eq!(consumed(head), 0, "the refusal took nothing");
+    assert_eq!(consumed(1), refused, "all that is left is queued");
+
+    let tail = first_data_batch(&mut pair);
+    assert_eq!(tail[0].payload.len(), TAIL);
+    assert_eq!(consumed(TAIL + 1), refused);
+    assert_eq!(consumed(TAIL - 1), 0);
+    assert_eq!(consumed(1), 0);
+    assert_eq!(consumed(1), refused, "open, and nothing owed");
+    assert_eq!(consumed(0), 0);
+}
+
+#[test]
+fn a_closed_connection_takes_credit_until_its_streams_settle() {
+    let mut pair = Pair::open();
+    let (conn, stream) = pair.client_stream;
+    assert_eq!(host::send(pair.client.handle, conn, stream, b"ping"), 4);
+    assert_eq!(first_data_batch(&mut pair)[0].payload, b"ping");
+
+    let Pair {
+        client,
+        server,
+        server_stream: (conn, stream),
+        ..
+    } = pair;
+    drop(client);
+    let mut outer = Outer::over(&[&server]);
+    let started = Instant::now();
+    while !server
+        .drain(4096)
+        .iter()
+        .any(|event| (event.kind, event.conn, event.stream) == (4, conn, NO_STREAM))
+    {
+        assert!(started.elapsed() < GIVE_UP, "never closed");
+        outer.wait(&[&server]);
+    }
+    let consumed = |stream, bytes| host::consumed(server.handle, conn, stream, bytes);
+    assert_eq!(consumed(stream, 5), Status::Refused.code());
+    assert_eq!(consumed(stream + 4, 5), 0, "never existed");
+    assert_eq!(consumed(stream, 4), 0);
+    assert_eq!(consumed(stream, 5), 0, "settled");
+}
+
 /// The close must not wait behind the data a closed sender still holds, or
 /// the peer learns of it only from its 30 s idle timeout.
 #[test]

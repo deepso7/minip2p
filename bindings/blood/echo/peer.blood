@@ -41,7 +41,8 @@ pub linear struct Peer {
     pub key: Option<minip2p.StreamKey>,
     /// Whether `key` has finished opening.
     pub ready: bool,
-    /// Set once `conn` or `key` has closed.
+    /// Set once `conn` or `key` has closed, or the other side has finished writing and this peer
+    /// isn't an [[Role.Echo]], which may still have bytes to send.
     pub closed: bool,
     /// Whether the stream may have room. Cleared by a refused send, set again by `Writable`, so a
     /// full stream isn't offered the same bytes on every turn.
@@ -148,7 +149,8 @@ pub fn Peer.step(mut p: Peer) -> bool needs { minip2p.Native } fails { minip2p.E
                     }
                     if handled > 0 { p.endpoint.consumed(key, handled)? }
                 }
-                .StreamClosed { key } | .RemoteFinished { key } => { if p.key == .Some(key) { p.closed = true } }
+                .StreamClosed { key } => { if p.key == .Some(key) { p.closed = true } }
+                .RemoteFinished { key } => { remote_finished(mut p, key) }
                 .ConnClosed { conn } => { if p.conn == .Some(conn) { p.closed = true } }
                 .Failed { conn, stream, message } => {
                     let our_stream = stream.is_none() || (p.key is .Some(key) && stream == .Some(key.stream))
@@ -173,6 +175,12 @@ pub fn Peer.step(mut p: Peer) -> bool needs { minip2p.Native } fails { minip2p.E
         }
     }
     worked
+}
+
+/// The other side will send no more, but may still be reading: an echo goes on until its outbox is
+/// empty. In the other roles there is nothing left to receive, so the stream counts as closed.
+priv fn remote_finished(mut p: Peer, key: minip2p.StreamKey) {
+    if p.key == .Some(key) && p.role != .Echo { p.closed = true }
 }
 
 priv fn check(expected: [u8], from: u64, got: [u8]) fails { Fault } {

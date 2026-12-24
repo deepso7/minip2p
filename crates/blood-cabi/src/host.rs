@@ -65,6 +65,10 @@ struct Host {
     /// Records pulled from the endpoint and not written out yet. The
     /// endpoint is driven only once this is empty, which bounds it.
     queue: VecDeque<Record>,
+    /// Data bytes written out and not yet consumed, by stream; no entry is
+    /// zero. The endpoint's own count also covers bytes the caller has not
+    /// seen: here in `queue`, or still inside the endpoint.
+    owed: BTreeMap<StreamKey, usize>,
 }
 
 struct Table {
@@ -147,6 +151,7 @@ fn bind() -> Result<Host, Status> {
         endpoint,
         address,
         queue: VecDeque::new(),
+        owed: BTreeMap::new(),
     })
 }
 
@@ -242,11 +247,27 @@ pub(crate) fn send(handle: u64, conn: u64, stream: u64, data: &[u8]) -> i32 {
 }
 
 /// See `mp_consumed`.
+///
+/// More than is owed must take nothing, yet be a no-op on a settled or unknown
+/// stream, which only the endpoint can tell. So it is passed on as
+/// `usize::MAX`, which the endpoint refuses on every other stream: none has
+/// that much delivered.
 pub(crate) fn consumed(handle: u64, conn: u64, stream: u64, bytes: usize) -> i32 {
     code(with_host(handle, |host| {
+        let stream = key(conn, stream);
+        let owed = host.owed.get(&stream).copied().unwrap_or(0);
+        let left = owed.checked_sub(bytes);
         host.endpoint
-            .stream_consumed(key(conn, stream), bytes)
+            .stream_consumed(stream, left.map_or(usize::MAX, |_| bytes))
             .map_err(stream_failure)?;
+        match left {
+            Some(left) if left > 0 => {
+                host.owed.insert(stream, left);
+            }
+            _ => {
+                host.owed.remove(&stream);
+            }
+        }
         Ok(0)
     }))
 }
@@ -265,7 +286,15 @@ pub(crate) fn poll_batch(handle: u64, out: &mut [impl Slot]) -> i32 {
         }
         let mut writer = Writer::new(out);
         while let Some(record) = host.queue.front_mut() {
-            if !writer.record(record) {
+            let data = record.unwritten_data();
+            let finished = writer.record(record);
+            if let Some((stream, before)) = data {
+                let after = record.unwritten_data().map_or(0, |(_, after)| after);
+                if before > after {
+                    *host.owed.entry(stream).or_default() += before - after;
+                }
+            }
+            if !finished {
                 break;
             }
             host.queue.pop_front();

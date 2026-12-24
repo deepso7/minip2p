@@ -12,15 +12,31 @@ llvm-21-linker-tools 51e9cecdb44252d9fed8209ce8d3194455210905068fbbf7c08dd016e3e
 libllvm21 9e758998dcb4aa27abbe64f2dee7bc490d9eb0721afa334a82a2b1bf6c7648f9
 lld-21 eb4f4208329364938c91d958fcdc3226db032c88ae3529adce13c4f3983c0603
 "
+RUNTIME_PACKAGES="libedit2 libffi8 libxml2-16"
 
-here=$(CDPATH= cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+here=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 pointer=$here/.toolchain
 
 if [[ $(uname -sm) != "Linux x86_64" ]]; then
   echo "setup.sh: only Linux x86_64 is supported" >&2
   exit 1
 fi
+
+check_clang() {
+  local libs=$1/clang/usr/lib/x86_64-linux-gnu tool output
+  for tool in clang ld.lld; do
+    if ! output=$(LD_LIBRARY_PATH=$libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
+      "$1/clang/usr/lib/llvm-21/bin/$tool" --version 2>&1); then
+      echo "setup.sh: $tool in $1 does not run:" >&2
+      echo "$output" >&2
+      echo "If a shared library is missing, run 'sudo apt-get install $RUNTIME_PACKAGES', then setup.sh again." >&2
+      return 1
+    fi
+  done
+}
+
 if [[ -f $pointer && -f $(<"$pointer")/.complete ]]; then
+  check_clang "$(<"$pointer")"
   echo "already set up: $(<"$pointer")"
   exit 0
 fi
@@ -51,7 +67,8 @@ while read -r package sha256; do
   dpkg -x "$deb" "$root/clang"
 done <<<"$DEBS"
 
-rm -r "$root/debs" "$root/$archive"
+rm -r "${root:?}/debs" "${root:?}/${archive:?}"
+check_clang "$root"
 touch "$root/.complete"
 echo "$root" >"$pointer"
 echo "ready: $root"

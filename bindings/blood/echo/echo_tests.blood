@@ -150,6 +150,55 @@ test "an echo cut off by a close drops its outbox and returns all the credit" {
     }
 }
 
+/// Sends from the client's `expected` until the server has received everything sent and still holds
+/// some of the echo. The client checks what it gets but keeps the credit. Returns the bytes sent.
+priv fn clog_unread(mut pair: Pair) -> u64 needs { minip2p.Native, std.sys.Poll, std.sys.Clock } fails { minip2p.Error, std.sys.IoError, Fault } {
+    let end = std.sys.Clock.now() + 5 * SECOND
+    let sent: u64 = 0
+    while pair.server.outbox.is_empty() || pair.server.received < sent {
+        if std.sys.Clock.now() >= end { fail Fault.Stalled }
+        // One small chunk at a time, so that the last one still fits the server's receive window.
+        let n = if pair.server.received == sent { pair.client.send(pair.client.expected[sent..sent + 16_384])? } else { 0 }
+        sent += n
+        let polled = pair.client.endpoint.poll(mut pair.client.batch)?
+        let events = pair.client.batch.events()
+        while events.next()? is .Some(event) {
+            match event {
+                .Data { payload, .. } => {
+                    check(pair.client.expected, pair.client.received, payload)?
+                    pair.client.received += payload.len()
+                }
+                .Writable { .. } => { pair.client.writable = true }
+                _ => {}
+            }
+        }
+        let served = pair.server.step()?
+        if n == 0 && !polled && !served { pair.wait(SECOND)? }
+    }
+    sent
+}
+
+test "an echo still queued when the client finishes writing is delivered" {
+    provide { std.sys.Host, minip2p.Native } {
+        let pair = Pair.connect()?
+        defer pair.close()
+        pair.client.expected = pattern(16 * 1_048_576)
+        let sent = clog_unread(mut pair)?
+        assert pair.client.received < sent
+        // A Blood peer can't half-close, so the event is handed over directly.
+        let .Some(served) = pair.server.key else { fail Fault.Closed }
+        remote_finished(mut pair.server, served)
+        let _ = pair.server.step()?
+        assert !pair.server.outbox.is_empty()
+        // Now the client reads on: its credit lets the server send the rest.
+        let .Some(key) = pair.client.key else { fail Fault.Closed }
+        pair.client.endpoint.consumed(key, pair.client.received)?
+        while pair.client.received < sent { pair.advance(false)? }
+        assert pair.client.received == sent
+        assert pair.server.outbox.is_empty()
+    }
+}
+
 test "redialing a connected peer settles on the same connection" {
     provide { std.sys.Host, minip2p.Native } {
         let pair = Pair.connect()?

@@ -28,7 +28,11 @@ blood test
 
 After rebuilding the Rust library, build `out/echo` again: it is linked in statically.
 
+`env.sh` looks for the library in `CARGO_TARGET_DIR` if it is set. A relative value counts from the repository root, so run `cargo build` there.
+
 `setup.sh` supports Ubuntu 26.04 on x86-64. It downloads Blood and clang 21 into a new directory under `~/tmp`, installs nothing system-wide, and records the directory in `.toolchain`. The clang packages are pinned to `1:21.1.8-6ubuntu1`: once Ubuntu's archive drops that version, setup fails until `LLVM_VERSION` and the checksums in `setup.sh` are updated.
+
+Clang also needs `libedit2`, `libffi8` and `libxml2-16` from the system, which a minimal Ubuntu may lack: `sudo apt-get install libedit2 libffi8 libxml2-16`. `setup.sh` runs clang and `ld.lld` each time, also when already set up, and fails if either doesn't start.
 
 To use another toolchain directory made by `setup.sh`, set `MINIP2P_BLOOD_TOOLCHAIN` to its path before sourcing `env.sh`. It takes precedence over `.toolchain`.
 

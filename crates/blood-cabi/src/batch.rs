@@ -2,7 +2,7 @@
 
 use core::mem::MaybeUninit;
 
-use minip2p::{Bytes, ConnectOutcome, EndpointEvent, StreamKey};
+use minip2p::{Bytes, ConnectOutcome, ConnectionId, EndpointEvent, StreamId, StreamKey};
 
 /// `kind: u32, payload_len: u32, conn: u64, stream: u64`, little endian.
 pub(crate) const HEADER: usize = 24;
@@ -64,6 +64,14 @@ impl Record {
             stream,
             payload: message.into(),
         }
+    }
+
+    /// The stream and payload length still to be written, for a data record.
+    pub(crate) fn unwritten_data(&self) -> Option<(StreamKey, usize)> {
+        (self.kind == Kind::Data).then(|| {
+            let stream = StreamKey::new(ConnectionId::new(self.conn), StreamId::new(self.stream));
+            (stream, self.payload.len())
+        })
     }
 
     /// Queues what the ABI reports for `event`; most events have no record.
@@ -209,7 +217,6 @@ impl<'a, S: Slot> Writer<'a, S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use minip2p::{ConnectionId, StreamId};
 
     #[test]
     fn a_data_record_splits_at_the_buffer_end_and_keeps_its_tail() {

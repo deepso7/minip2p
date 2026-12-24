@@ -18,7 +18,8 @@ pub enum Event {
     /// The one answer to a dial. `conn` is the connection to use, new or not. It is `.None` when
     /// the dial failed, and `message` then says why, in UTF-8.
     ConnectSettled { id: ConnectId, conn: Option<u64>, message: [u8] },
-    /// A stream is ready. When `initiated_locally`, `key` is what [[Endpoint.open_stream]] returned.
+    /// A stream is ready. When `initiated_locally`, `key` is what [[Endpoint.open_stream]] returned,
+    /// perhaps long ago: an open waits without limit for a stream slot and the peer's permission.
     StreamOpened { key: StreamKey, initiated_locally: bool },
     /// Bytes from the peer. Give the credit back with [[Endpoint.consumed]] once they're handled or
     /// dropped, also after the stream has closed. Otherwise the peer stalls after one receive
