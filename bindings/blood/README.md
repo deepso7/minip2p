@@ -1,0 +1,64 @@
+# minip2p for Blood
+
+A [Blood](https://github.com/anomalyco/blood) 0.0.22 binding for minip2p, and a program that echoes bytes between two peers over loopback QUIC. This is a validation spike for Linux x86-64: endpoints listen on `127.0.0.1` and speak one protocol, `/echo/1`.
+
+| Path | What it is |
+| --- | --- |
+| `minip2p/` | The package: a linear `Endpoint`, typed errors, and a reusable event `Batch` |
+| `echo/` | The consumer, its benchmark mode and the live tests |
+| `ABI.md` | The C functions, from `crates/blood-cabi` |
+| `BENCH.md` | The workload `echo bench` shares with the Rust baseline |
+
+## Run it
+
+From the repository root, in bash:
+
+```sh
+bindings/blood/setup.sh
+cargo build --release -p minip2p-blood-cabi
+cd bindings/blood
+source env.sh
+
+mkdir -p out
+blood build echo.main -o out/echo
+./out/echo        # 1 MiB echo, every byte checked
+./out/echo bench  # 64-byte round trips, then 64 KiB writes one way
+blood test
+```
+
+After rebuilding the Rust library, build `out/echo` again: it is linked in statically.
+
+`setup.sh` supports Ubuntu 26.04 on x86-64. It downloads Blood and clang 21 into a new directory under `~/tmp`, installs nothing system-wide, and records the directory in `.toolchain`. The clang packages are pinned to `1:21.1.8-6ubuntu1`: once Ubuntu's archive drops that version, setup fails until `LLVM_VERSION` and the checksums in `setup.sh` are updated.
+
+To use another toolchain directory made by `setup.sh`, set `MINIP2P_BLOOD_TOOLCHAIN` to its path before sourcing `env.sh`. It takes precedence over `.toolchain`.
+
+## Use it
+
+```blood
+Dep { name: "minip2p", allow_ffi: true, caps: [.Net] }
+```
+
+`allow_ffi` is needed because the package links native code. The linker finds `libminip2p_blood_cabi.a` through `LIBRARY_PATH`, which `env.sh` sets. The package itself uses no `std.Unsafe`, and every native function is private to it.
+
+Nothing calls back into Blood. The caller drives each endpoint:
+
+1. `provide { std.sys.Host, minip2p.Native }` at the root.
+2. `Endpoint.open()`, then `register` it on a `std.sys.Poll` queue.
+3. `poll(mut batch)` until it returns `false`, handling `batch.events()` each time.
+4. `std.sys.Poll.wait` for at most `timeout_ns()`, then go to 3. With several endpoints on one queue, combine their timeouts with `minip2p.sooner`.
+
+- `send` may take only part of the data. `0` means the stream is full: wait for `Writable`.
+- `connect` and `open_stream` return ids at once. Match them against `ConnectSettled`, which answers every dial exactly once, and `StreamOpened`. `Connected` only announces new connections, so redialing a connected peer doesn't cause one.
+- Call `consumed` for every byte of a `Data` event once it is handled, or the sender stalls. Bytes you drop count too, also after the stream or connection has closed: until then a closed connection keeps its slot.
+- `Failed`, `StreamClosed` and `ConnClosed` name what they are about. Ignore the ones about connections you don't use: anyone can cause a failed handshake.
+- A `Native` error with reason `Gone` means that one stream or connection has ended. `DriveFailed`, from `poll`, is about the whole endpoint.
+- To cancel a wait from another thread, use `Poller.waker`.
+- `Endpoint` is linear, so the compiler insists on `close`. Deregister it, or close the poller, first.
+
+`echo/peer.blood` does all of this.
+
+## Known limits
+
+- Closing an endpoint drops data the other peer hasn't received yet. To be sure data arrived, have the peer answer before you close.
+- The other peer normally sees a close within a fraction of a second, also in the middle of a transfer. The close is sent once, in one UDP packet: if the packet is lost, or the socket has no room for it, the other peer notices only after the 30-second QUIC idle timeout.
+- There is no half-close, stream reset or per-dial cancellation in the ABI.

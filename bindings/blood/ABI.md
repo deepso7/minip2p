@@ -1,0 +1,74 @@
+# minip2p Blood C ABI (Linux validation spike)
+
+Owner: the Rust crate `minip2p-blood-cabi` (`crates/blood-cabi`). There is no version check, so relink after rebuilding the library.
+
+Static library: `target/release/libminip2p_blood_cabi.a`, from `cargo build --release -p minip2p-blood-cabi`. Link it with `-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc`.
+
+All functions are `extern "C"`. Handles, connection ids and stream ids are `u64`, sizes are `usize` (64-bit).
+
+| Function | Result |
+| --- | --- |
+| `mp_open() -> u64` | handle, 0 on failure. Fresh key, QUIC on 127.0.0.1 UDP port 0, protocol `/echo/1` |
+| `mp_fd(h) -> i32` | borrowed epoll fd, level-triggered readable when there is socket work. Do not close or read it |
+| `mp_deadline_ms(h) -> i32` | ms until the next drive; -1 infinite, 0 now, -2 error |
+| `mp_addr(h, out, cap) -> i32` | byte count of the dialable UTF-8 address (with `/p2p/<id>`, no NUL) |
+| `mp_connect(h, ptr, len) -> i64` | connect id (at least 1) of the started dial; event kind 8 answers it |
+| `mp_open_stream(h, conn: u64) -> i64` | stream id (0 is valid) of the started open; usable from event kind 2 on |
+| `mp_send(h, conn: u64, stream: u64, ptr, len) -> i32` | accepted bytes, may be short; 0 = backpressure |
+| `mp_consumed(h, conn: u64, stream: u64, n) -> i32` | 0; returns receive credit for n delivered bytes |
+| `mp_poll_batch(h, out, cap) -> i32` | bytes written; 0 = drained |
+| `mp_close(h) -> i32` | 0; the handle is dead afterwards |
+
+Negative results are errors:
+
+| Code | Meaning |
+| --- | --- |
+| -1 | unknown or closed handle |
+| -2 | internal panic; the handle is good only for `mp_close`. Also every `mp_deadline_ms` failure |
+| -3 | invalid argument: null pointer, bad UTF-8 or address |
+| -4 | output buffer too small |
+| -5 | this one call was refused (stream still opening, more credit than was delivered); the endpoint still works |
+| -6 | the stream or connection has ended or never existed; nothing else is affected. Its kind-4 event may still be queued. `mp_consumed`, and `mp_send` with `len = 0`, return 0 instead |
+| -7 | `mp_poll_batch` only: driving the endpoint failed, which concerns all its connections. Queued events are kept for the next call |
+
+## Event batch
+
+`mp_poll_batch` writes whole records back to back, packed, little endian, no padding:
+
+`kind: u32, payload_len: u32, conn: u64, stream: u64, payload[payload_len]` (24-byte header)
+
+| Kind | Event | `conn` | `stream` | Payload |
+| --- | --- | --- | --- | --- |
+| 1 | new connection, dialed by either side | id | 0, meaning nothing | empty |
+| 2 | stream opened | id | id | one byte: 1 opened by this side, 0 by the peer |
+| 3 | data | id | id | the bytes |
+| 4 | closed | id | id, or 2^64-1 for the whole connection | empty |
+| 5 | error | id, or 0 for no particular one | id, or 2^64-1 for no particular one | UTF-8 message |
+| 6 | stream has room again after a short send | id | id | empty |
+| 7 | the remote finished its write side (this ABI can't, so a Blood peer never does) | id | id | empty |
+| 8 | dial settled | id, or 0 when the dial failed | **connect id** | empty, or a UTF-8 message when the dial failed |
+
+Skip any unknown kind by its `payload_len`. Connection ids are never 0; stream ids can be.
+
+- **Every successful `mp_connect` gets exactly one kind 8.** Kind 1 is separate: it announces a new connection once, before the kind 8 of the dial that made it. Dialing an already connected peer gives a kind 8 with the existing connection and no kind 1. The connection may have closed again by the time its kind 8 is read; its kind 4 then comes first, and opening a stream on it returns -6.
+- **An open ends in one kind 2, or in a kind 5 with its stream id**, unless its connection closes first. Both sides may open at once: match kind 2 by the pair (`conn`, `stream`), as stream ids repeat across connections.
+- **Kind 5 can be about a connection never announced**, such as an inbound handshake that failed. Ignore ids you don't use, or any stranger can end your session.
+
+## Drive loop
+
+1. Call `mp_poll_batch` until it returns 0.
+2. Call `mp_deadline_ms`; 0 means go to 1.
+3. Wait for `mp_fd` to be readable or for the deadline, whichever is first, then go to 1.
+
+After commands (`mp_connect`, `mp_send`, `mp_consumed`, ...) go to 1 before waiting.
+
+## Rules
+
+- **`mp_poll_batch` needs `cap >= 280`**, else -4. Use 64 KiB or more for throughput. It runs at most one drive per call. One data chunk may be split over several kind-3 records.
+- **`mp_send` copies at most 256 KiB per call.** Keep calling until everything is accepted or it returns 0. Only then does a kind-6 event follow. On a working handle `len = 0` returns 0 and sends nothing, without looking at the ids: it is 0 for an ended or unknown stream too, so it can't test whether a stream is alive.
+- **`mp_consumed` is required.** Kind-3 data is not acknowledged by `mp_poll_batch`; an unacknowledged stream stalls its sender after one receive window. The credit is owed for dropped bytes too, and **after a kind 4**: a closed stream or connection keeps its slot until every delivered byte is returned, and the endpoint refuses new ones once the slots run out. Once an ended stream's bytes are all returned, further calls return 0 and do nothing, as do calls for a stream or connection that never existed: on a working handle `mp_consumed` never returns -6. Returning more than is owed on a stream that is open or still owes bytes is -5 and returns nothing.
+- **`mp_deadline_ms` is relative to the call**, so call it right before waiting.
+- **Remove the fd from any outer epoll set before `mp_close`.** At most 64 handles are open at once.
+- Calls are thread safe: one handle's calls run one at a time, different handles run in parallel.
+- **`mp_close` does not wait for calls running on other threads.** New calls get -1 at once. Running ones finish normally, and only when the last returns are the endpoint, its socket and its fd freed and its peers told. To be sure of that when `mp_close` returns, join the other threads first.
+- **`mp_close` aborts.** Accepted bytes the peer has not received yet are dropped: to be sure data arrived, have the peer answer at application level before closing. QUIC's close is sent at once, also in the middle of a transfer, and the peer reports kind 4 with `stream = 2^64-1` about 0.1 s after it next runs (it waits out QUIC's closing period). The close is one UDP packet, sent once. If it is lost, or the socket has no room for it at that moment, the peer notices only at its 30 s idle timeout.

@@ -1,0 +1,4 @@
+Workspace {
+    members: ["minip2p", "echo"]
+    toolchain: "0.0.22"
+}

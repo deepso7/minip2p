@@ -1,0 +1,12 @@
+/// `minip2p`: libp2p endpoints over the caller-driven `minip2p-blood-cabi` static library.
+///
+/// Linking runs native Rust code with the host process's privileges, so a consumer opts in with
+/// `Dep { name: "minip2p", allow_ffi: true }` and wires `provide { minip2p.Native }` at a root. The
+/// linker finds `libminip2p_blood_cabi.a` through `LIBRARY_PATH`.
+Package {
+    name: "minip2p"
+    ffi: Ffi {
+        symbols: ["mp_*"]
+        linux: Link { libs: ["minip2p_blood_cabi", "gcc_s", "m"] }
+    }
+}

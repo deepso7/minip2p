@@ -414,6 +414,22 @@ impl SharedPoll {
     }
 }
 
+/// The poll's own epoll descriptor, for a host that waits in an event loop
+/// of its own instead of blocking in [`harvest`](SharedPoll::harvest).
+///
+/// It is readable while readiness is waiting to be harvested, and a harvest
+/// that leaves nothing behind makes it unreadable again, so it can be nested
+/// in another epoll set or passed to `poll(2)`. Prefer level-triggered
+/// interest: a harvest takes a bounded batch and may leave readiness behind.
+/// The poll owns the descriptor: only wait on it, and stop before the poll is
+/// dropped. Timers are not visible on it.
+#[cfg(target_os = "linux")]
+impl std::os::fd::AsRawFd for SharedPoll {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.poll.as_raw_fd()
+    }
+}
+
 /// The `index`-th top-level space of the shared poll.
 fn top_level(index: usize) -> TokenSpace {
     TokenSpace::full()
@@ -572,6 +588,45 @@ mod tests {
         assert!(!poll.take_interrupt());
         assert!(poll.take_wake());
         assert_eq!(first.dispatched, 0, "the waker is nobody's socket");
+    }
+
+    /// Whether an epoll set that has just added `fd` reports it readable: a
+    /// fresh registration reports the current level.
+    #[cfg(target_os = "linux")]
+    fn readable(fd: std::os::fd::RawFd) -> bool {
+        let mut outer = Poll::new().expect("outer poll");
+        outer
+            .registry()
+            .register(
+                &mut mio::unix::SourceFd(&fd),
+                Token(0),
+                mio::Interest::READABLE,
+            )
+            .expect("nest the descriptor");
+        let mut events = Events::with_capacity(1);
+        outer
+            .poll(&mut events, Some(Duration::ZERO))
+            .expect("outer wait");
+        !events.is_empty()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_descriptor_is_readable_exactly_while_readiness_is_unharvested() {
+        use std::os::fd::AsRawFd;
+
+        let mut poll = SharedPoll::new().expect("poll");
+        let mut source = Socketless::default();
+        poll.attach(&mut source).expect("attach");
+        let fd = poll.as_raw_fd();
+        assert!(!readable(fd), "idle");
+        poll.wake_handle().wake();
+        assert!(readable(fd), "a wake is waiting");
+        assert!(readable(fd), "looking does not consume it");
+        poll.harvest(&mut source, Duration::ZERO).expect("harvest");
+        assert!(!readable(fd), "harvested, so no busy loop");
+        poll.wake_handle().wake();
+        assert!(readable(fd), "a later wake is not lost");
     }
 
     #[test]

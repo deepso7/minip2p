@@ -1,0 +1,128 @@
+//! The exported symbols: pointer checks, then a call into [`crate::host`].
+//!
+//! Every pointer is valid only for the duration of its call. A null pointer
+//! or a length above `isize::MAX` is refused; anything else about the
+//! pointer is the caller's promise.
+#![expect(
+    unsafe_code,
+    reason = "a C ABI exports unmangled symbols and reads caller-supplied buffers"
+)]
+
+use core::mem::MaybeUninit;
+
+use crate::host::{self, Status};
+
+/// Whether `ptr` and `len` can describe a buffer at all.
+fn plausible<T>(ptr: *const T, len: usize) -> bool {
+    !ptr.is_null() && isize::try_from(len).is_ok()
+}
+
+/// Opens an endpoint and returns its handle, or 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn mp_open() -> u64 {
+    host::open()
+}
+
+/// The epoll descriptor to wait on; the handle keeps owning it.
+#[unsafe(no_mangle)]
+pub extern "C" fn mp_fd(handle: u64) -> i32 {
+    host::fd(handle)
+}
+
+/// Milliseconds until the next drive is due; -1 for never, -2 for an error.
+#[unsafe(no_mangle)]
+pub extern "C" fn mp_deadline_ms(handle: u64) -> i32 {
+    host::deadline_ms(handle)
+}
+
+/// Writes the dialable address and returns its length.
+///
+/// # Safety
+///
+/// `out` must be null or writable for `cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mp_addr(handle: u64, out: *mut u8, cap: usize) -> i32 {
+    if !plausible(out, cap) {
+        return Status::InvalidArgument.code();
+    }
+    // SAFETY: non-null and at most `isize::MAX` bytes, checked above; the
+    // caller promises `cap` writable bytes nothing else touches meanwhile.
+    let out = unsafe { core::slice::from_raw_parts_mut(out.cast::<MaybeUninit<u8>>(), cap) };
+    host::address(handle, out)
+}
+
+/// Starts dialing a complete peer address and returns the attempt's id.
+///
+/// # Safety
+///
+/// `address` must be null or readable for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mp_connect(handle: u64, address: *const u8, len: usize) -> i64 {
+    if !plausible(address, len) {
+        return Status::InvalidArgument.code().into();
+    }
+    // SAFETY: non-null and at most `isize::MAX` bytes, checked above; the
+    // caller promises `len` initialized bytes that do not change meanwhile.
+    let address = unsafe { core::slice::from_raw_parts(address, len) };
+    host::connect(handle, address)
+}
+
+/// Starts opening an `/echo/1` stream on a connection and returns its id.
+#[unsafe(no_mangle)]
+pub extern "C" fn mp_open_stream(handle: u64, conn: u64) -> i64 {
+    host::open_stream(handle, conn)
+}
+
+/// Sends a prefix of the payload and returns its length; 0 is backpressure.
+///
+/// # Safety
+///
+/// `data` must be null or readable for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mp_send(
+    handle: u64,
+    conn: u64,
+    stream: u64,
+    data: *const u8,
+    len: usize,
+) -> i32 {
+    if len == 0 {
+        return host::send(handle, conn, stream, &[]);
+    }
+    if !plausible(data, len) {
+        return Status::InvalidArgument.code();
+    }
+    // SAFETY: non-null and at most `isize::MAX` bytes, checked above; the
+    // caller promises `len` initialized bytes that do not change meanwhile.
+    let data = unsafe { core::slice::from_raw_parts(data, len) };
+    host::send(handle, conn, stream, data)
+}
+
+/// Returns receive credit for `bytes` delivered bytes.
+#[unsafe(no_mangle)]
+pub extern "C" fn mp_consumed(handle: u64, conn: u64, stream: u64, bytes: usize) -> i32 {
+    host::consumed(handle, conn, stream, bytes)
+}
+
+/// Drives the endpoint once if nothing is queued and writes event records.
+///
+/// # Safety
+///
+/// `out` must be null or writable for `cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mp_poll_batch(handle: u64, out: *mut u8, cap: usize) -> i32 {
+    if !plausible(out, cap) {
+        return Status::InvalidArgument.code();
+    }
+    // SAFETY: non-null and at most `isize::MAX` bytes, checked above; the
+    // caller promises `cap` writable bytes nothing else touches meanwhile.
+    let out = unsafe { core::slice::from_raw_parts_mut(out.cast::<MaybeUninit<u8>>(), cap) };
+    host::poll_batch(handle, out)
+}
+
+/// Closes the endpoint; the handle is dead afterwards, and so is its
+/// descriptor once any call still running on another thread returns.
+#[unsafe(no_mangle)]
+pub extern "C" fn mp_close(handle: u64) -> i32 {
+    host::close(handle)
+}

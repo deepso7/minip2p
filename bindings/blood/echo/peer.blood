@@ -1,0 +1,309 @@
+/// One endpoint, what it does with the bytes it receives, and the pair of them under one poller.
+namespace echo
+
+@derive(Eq, Show)
+pub enum Fault {
+    /// Nothing moved for [[STALL_NS]].
+    Stalled,
+    /// The stream or connection closed in the middle of the work.
+    Closed,
+    /// The received byte at offset `at` isn't the one that was sent, or wasn't sent at all.
+    Mismatch { at: u64 },
+    /// The library reported a failure.
+    Failed { message: str },
+}
+
+/// What a peer does with received bytes. Every variant gives the credit back only afterwards.
+@derive(Copy, Eq)
+pub enum Role {
+    /// Sends them back.
+    Echo,
+    /// Only counts them.
+    Count,
+    /// Checks them against [[Peer.expected]], starting where `received` stands.
+    Compare,
+}
+
+pub const BATCH_BYTES: u64 = 262_144
+pub const STALL_NS: u64 = 10_000_000_000
+
+pub linear struct Peer {
+    pub endpoint: minip2p.Endpoint,
+    priv batch: minip2p.Batch,
+    pub role: Role,
+    pub expected: Vec<u8>,
+    pub received: u64,
+    /// The dial whose answer is awaited.
+    pub dialing: Option<minip2p.ConnectId>,
+    /// The connection this peer dialed, or the one its stream came in on.
+    pub conn: Option<u64>,
+    /// The stream in use: the one opened here, or else the first the other side opened.
+    pub key: Option<minip2p.StreamKey>,
+    /// Whether `key` has finished opening.
+    pub ready: bool,
+    /// Set once `conn` or `key` has closed.
+    pub closed: bool,
+    /// Whether the stream may have room. Cleared by a refused send, set again by `Writable`, so a
+    /// full stream isn't offered the same bytes on every turn.
+    priv writable: bool,
+    /// Echoed bytes the stream had no room for yet. At most one receive window, because their
+    /// credit is still held.
+    priv outbox: std.bytes.Bytes,
+}
+
+pub fn Peer.open(role: Role) -> Peer needs { minip2p.Native } fails { minip2p.Error } {
+    Peer {
+        endpoint: minip2p.Endpoint.open()?,
+        batch: minip2p.Batch.with_capacity(BATCH_BYTES),
+        role,
+        expected: [],
+        received: 0,
+        dialing: .None,
+        conn: .None,
+        key: .None,
+        ready: false,
+        closed: false,
+        writable: true,
+        outbox: std.bytes.Bytes.new(),
+    }
+}
+
+pub fn Peer.close(move p: Peer) needs { minip2p.Native } {
+    let Peer { endpoint, .. } = move p
+    endpoint.close()
+}
+
+/// Starts dialing `addr`. The peer's [[Peer.conn]] is set once this dial settles.
+pub fn Peer.dial(mut p: Peer, addr: str) needs { minip2p.Native } fails { minip2p.Error } {
+    p.dialing = .Some(p.endpoint.connect(addr)?)
+}
+
+/// Starts opening the peer's stream on `conn`. It is `ready` once open.
+pub fn Peer.open_stream(mut p: Peer, conn: u64) needs { minip2p.Native } fails { minip2p.Error } {
+    p.key = .Some(p.endpoint.open_stream(conn)?)
+}
+
+/// Sends a prefix of `data` on the peer's stream and returns its length.
+pub fn Peer.send(mut p: Peer, data: [u8]) -> u64 needs { minip2p.Native } fails { minip2p.Error, Fault } {
+    if !p.writable { return 0 }
+    let .Some(key) = p.key else { fail Fault.Closed }
+    let sent = p.endpoint.send(key, data)?
+    if sent == 0 && !data.is_empty() { p.writable = false }
+    sent
+}
+
+/// Like [[minip2p.Endpoint.send]], but `.None` when the stream has already ended: its close may still
+/// be on its way in a later event.
+priv fn send_if_open(mut e: minip2p.Endpoint, key: minip2p.StreamKey, data: [u8]) -> Option<u64> needs { minip2p.Native } fails { minip2p.Error } {
+    try { .Some(e.send(key, data)?) } catch {
+        minip2p.Error.Native { reason: .Gone, .. } => .None,
+        other => fail other,
+    }
+}
+
+/// Drains the endpoint and handles every event. `false` means there was nothing to do.
+///
+/// Only events about this peer's own dial, connection and stream count. Others, such as a
+/// stranger's failed handshake, are ignored, except that their data still has to be acknowledged.
+pub fn Peer.step(mut p: Peer) -> bool needs { minip2p.Native } fails { minip2p.Error, Fault } {
+    let worked = false
+    while p.endpoint.poll(mut p.batch)? {
+        worked = true
+        let events = p.batch.events()
+        while events.next()? is .Some(event) {
+            match event {
+                .Connected { .. } => {}
+                .ConnectSettled { id, conn, message } => {
+                    if p.dialing == .Some(id) {
+                        p.dialing = .None
+                        if conn.is_none() { fail Fault.Failed { message: std.text.from_utf8_lossy(message) } }
+                        p.conn = conn
+                    }
+                }
+                .StreamOpened { key, initiated_locally } => {
+                    if !initiated_locally && p.key.is_none() {
+                        p.conn = .Some(key.conn)
+                        p.key = .Some(key)
+                    }
+                    if p.key == .Some(key) { p.ready = true }
+                }
+                .Data { key, payload } => {
+                    let handled = payload.len()
+                    if p.key == .Some(key) {
+                        match p.role {
+                            .Count => {}
+                            .Compare => { check(p.expected, p.received, payload)? }
+                            .Echo => {
+                                // Queued bytes go first, or the echo would be out of order.
+                                let sent: Option<u64> = if p.outbox.is_empty() { send_if_open(mut p.endpoint, key, payload)? } else { .Some(0) }
+                                if sent is .Some(n) {
+                                    handled = n
+                                    p.outbox.push_bytes(payload[n..])
+                                } else {
+                                    p.closed = true
+                                }
+                            }
+                        }
+                        p.received += payload.len()
+                    }
+                    if handled > 0 { p.endpoint.consumed(key, handled)? }
+                }
+                .StreamClosed { key } | .RemoteFinished { key } => { if p.key == .Some(key) { p.closed = true } }
+                .ConnClosed { conn } => { if p.conn == .Some(conn) { p.closed = true } }
+                .Failed { conn, stream, message } => {
+                    let our_stream = stream.is_none() || (p.key is .Some(key) && stream == .Some(key.stream))
+                    let ours = conn.is_some() && conn == p.conn && our_stream
+                    if ours { fail Fault.Failed { message: std.text.from_utf8_lossy(message) } }
+                }
+                .Writable { key } => { if p.key == .Some(key) { p.writable = true } }
+            }
+        }
+    }
+    if !p.outbox.is_empty() && p.key is .Some(key) {
+        let sent: Option<u64> = if p.closed { .None } else if p.writable { send_if_open(mut p.endpoint, key, p.outbox.view_of())? } else { .Some(0) }
+        // After a close nobody will take the rest. It is dropped, and its credit still goes back.
+        let done = sent ?? p.outbox.len()
+        if sent.is_none() { p.closed = true }
+        if done > 0 {
+            p.outbox.consume(done)
+            p.endpoint.consumed(key, done)?
+            worked = true
+        } else {
+            p.writable = false
+        }
+    }
+    worked
+}
+
+priv fn check(expected: [u8], from: u64, got: [u8]) fails { Fault } {
+    let to = from + got.len()
+    if to <= expected.len() && std.bytes.eq(expected[from..to], got) { return }
+    for i in 0..got.len() {
+        if from + i >= expected.len() || expected[from + i] != got[i] { fail Fault.Mismatch { at: from + i } }
+    }
+}
+
+const CLIENT: std.sys.Token = std.sys.Token { raw: 1 }
+const SERVER: std.sys.Token = std.sys.Token { raw: 2 }
+
+/// A client and a server on one thread, watched by one poller.
+pub linear struct Pair {
+    pub client: Peer,
+    pub server: Peer,
+    pub poller: std.sys.Poller,
+    pub ready: Vec<std.sys.PollEvent>,
+    /// When to give up, set by the first wait after something last moved.
+    priv stall_at: Option<u64>,
+    /// How many times [[Pair.wait]] has asked the poller to block.
+    pub waits: u64,
+}
+
+priv fn Pair.open() -> Pair needs { minip2p.Native, std.sys.Poll } fails { minip2p.Error, std.sys.IoError } {
+    let client = Peer.open(.Compare)?
+    errdefer client.close()
+    let server = Peer.open(.Echo)?
+    errdefer server.close()
+    let poller = std.sys.Poll.open()?
+    Pair { client, server, poller, ready: Vec.with_capacity(8), stall_at: .None, waits: 0 }
+}
+
+/// Opens both peers, dials the server from the client and opens the client's stream.
+pub fn Pair.connect() -> Pair needs { minip2p.Native, std.sys.Poll, std.sys.Clock } fails { minip2p.Error, std.sys.IoError, Fault } {
+    let pair = Pair.open()?
+    errdefer pair.close()
+    pair.client.endpoint.register(mut pair.poller, CLIENT)?
+    pair.server.endpoint.register(mut pair.poller, SERVER)?
+    let addr = pair.server.endpoint.addr()?
+    pair.client.dial(addr)?
+    while !pair.client.ready || !pair.server.ready {
+        pair.advance(false)?
+        if pair.client.key.is_none() && pair.client.conn is .Some(conn) {
+            pair.client.open_stream(conn)?
+            let _ = pair.step()?
+        }
+    }
+    pair
+}
+
+/// Deregisters and frees everything.
+pub fn Pair.close(move p: Pair) needs { minip2p.Native, std.sys.Poll } {
+    let Pair { client, server, poller, .. } = move p
+    // Closing the poller drops both registrations, so it goes before the descriptors it watches.
+    close_poller(mut poller)
+    client.close()
+    server.close()
+}
+
+/// A failed close has already spent the poller, so there is nothing left to do about it.
+pub fn close_poller(mut poller: std.sys.Poller) needs { std.sys.Poll } {
+    let _ = try std.sys.Poll.close(mut poller)
+}
+
+/// Steps both peers, and fails when either stream has closed. The server goes first, as in the Rust
+/// baseline: a request then comes back within one step, with no extra polls inside the timed trip.
+pub fn Pair.step(mut p: Pair) -> bool needs { minip2p.Native } fails { minip2p.Error, Fault } {
+    let server = p.server.step()?
+    let client = p.client.step()?
+    if p.client.closed || p.server.closed { fail Fault.Closed }
+    client || server
+}
+
+/// Steps both peers, then waits if neither had work and the caller did none either (`worked`).
+pub fn Pair.advance(mut p: Pair, worked: bool) needs { minip2p.Native, std.sys.Poll, std.sys.Clock } fails { minip2p.Error, std.sys.IoError, Fault } {
+    if p.step()? || worked {
+        p.stall_at = .None
+        return
+    }
+    let now = std.sys.Clock.now()
+    let stall_at = p.stall_at ?? (now + STALL_NS)
+    p.stall_at = .Some(stall_at)
+    if now >= stall_at { fail Fault.Stalled }
+    p.wait(stall_at - now)?
+}
+
+/// Blocks until either endpoint has work, a deadline passes, or `limit_ns` runs out.
+pub fn Pair.wait(mut p: Pair, limit_ns: u64) needs { minip2p.Native, std.sys.Poll } fails { minip2p.Error, std.sys.IoError } {
+    let due = minip2p.sooner(p.client.endpoint.timeout_ns()?, p.server.endpoint.timeout_ns()?)
+    let timeout = minip2p.sooner(due, .Some(limit_ns))
+    if timeout == .Some(0) { return }
+    p.waits += 1
+    let _ = std.sys.Poll.wait(mut p.poller, mut p.ready, timeout)?
+}
+
+/// Sends the client's `expected` bytes and returns once the server has echoed them all back.
+pub fn Pair.round_trip(mut p: Pair) needs { minip2p.Native, std.sys.Poll, std.sys.Clock } fails { minip2p.Error, std.sys.IoError, Fault } {
+    p.client.received = 0
+    let total = p.client.expected.len()
+    let sent: u64 = 0
+    while p.client.received < total {
+        let n = if sent < total { p.send_expected(sent)? } else { 0 }
+        sent += n
+        p.advance(n > 0)?
+    }
+}
+
+priv fn Pair.send_expected(mut p: Pair, from: u64) -> u64 needs { minip2p.Native } fails { minip2p.Error, Fault } {
+    if !p.client.writable { return 0 }
+    let .Some(key) = p.client.key else { fail Fault.Closed }
+    let sent = p.client.endpoint.send(key, p.client.expected.view_of()[from..])?
+    if sent == 0 { p.client.writable = false }
+    sent
+}
+
+/// Sends `chunk` `times` times and returns once the server has counted every byte.
+pub fn Pair.one_way(mut p: Pair, chunk: [u8], times: u64) needs { minip2p.Native, std.sys.Poll, std.sys.Clock } fails { minip2p.Error, std.sys.IoError, Fault } {
+    p.server.role = .Count
+    p.server.received = 0
+    let total = chunk.len() * times
+    let sent: u64 = 0
+    while p.server.received < total {
+        let before = sent
+        while sent < total {
+            let n = p.client.send(chunk[sent % chunk.len()..])?
+            if n == 0 { break }
+            sent += n
+        }
+        p.advance(sent > before)?
+    }
+    if p.server.received != total { fail Fault.Mismatch { at: total } }
+}

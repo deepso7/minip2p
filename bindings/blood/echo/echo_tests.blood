@@ -1,0 +1,216 @@
+/// Two live endpoints over loopback QUIC.
+namespace echo
+
+priv const SECOND: u64 = 1_000_000_000
+
+test "an echo larger than the receive window comes back byte for byte" {
+    provide { std.sys.Host, minip2p.Native } {
+        let pair = Pair.connect()?
+        defer pair.close()
+        pair.client.expected = pattern(8 * 1_048_576)
+        pair.round_trip()?
+        assert pair.client.received == 8 * 1_048_576
+        assert pair.server.received == 8 * 1_048_576
+        // The same stream still works afterwards, so all the credit came back.
+        pair.client.expected = pattern(64)
+        pair.round_trip()?
+    }
+}
+
+test "a wrong byte is caught at its offset" {
+    let expected: [u8; 4] = [1, 2, 3, 4]
+    let wrong: Option<Fault> = try { check(expected, 1, [2u8, 9u8])?; .None } catch { e => .Some(e) }
+    assert wrong == .Some(.Mismatch { at: 2 })
+    let extra: Option<Fault> = try { check(expected, 3, [4u8, 5u8])?; .None } catch { e => .Some(e) }
+    assert extra == .Some(.Mismatch { at: 4 })
+}
+
+test "an idle pair sleeps instead of spinning, and still works after" {
+    provide { std.sys.Host, minip2p.Native } {
+        let pair = Pair.connect()?
+        defer pair.close()
+        pair.client.expected = pattern(64)
+        pair.round_trip()?
+        let end = std.sys.Clock.now() + SECOND
+        let turns: u64 = 0
+        while std.sys.Clock.now() < end {
+            while pair.step()? {}
+            pair.wait(SECOND)?
+            turns += 1
+        }
+        // Timers and acknowledgements wake it a few times. A busy loop would turn many thousands.
+        assert turns < 200
+        pair.round_trip()?
+    }
+}
+
+test "another task cancels a wait through a waker" {
+    provide { std.sys.Host, minip2p.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let pair = Pair.connect()?
+        defer pair.close()
+        let token = std.sys.Token { raw: 9 }
+        let waker = pair.poller.waker(token)?
+        defer waker.release()
+        let start = std.sys.Clock.now()
+        let cancelled = false
+        scope {
+            let task = fork { waker.wake() }
+            errdefer { let _ = task.join_ok() }
+            while !cancelled && std.sys.Clock.now() - start < 10 * SECOND {
+                while pair.step()? {}
+                pair.wait(10 * SECOND)?
+                for event in pair.ready { if event.token == token { cancelled = true } }
+            }
+            task.join_ok()
+        }
+        assert cancelled
+        pair.client.expected = pattern(64)
+        pair.round_trip()?
+    }
+}
+
+/// A pair whose client has filled its stream, so data is still in flight.
+priv fn mid_transfer() -> Pair needs { minip2p.Native, std.sys.Poll, std.sys.Clock } fails { minip2p.Error, std.sys.IoError, Fault } {
+    let pair = Pair.connect()?
+    errdefer pair.close()
+    pair.server.role = .Count
+    let chunk = pattern(65_536)
+    while pair.client.send(chunk)? > 0 {}
+    let _ = pair.client.step()?
+    pair
+}
+
+priv fn leave(move peer: Peer, mut poller: std.sys.Poller) needs { minip2p.Native, std.sys.Poll } fails { std.sys.IoError } {
+    defer peer.close()
+    peer.endpoint.deregister(mut poller)?
+}
+
+test "closing one peer tells the other at once" {
+    provide { std.sys.Host, minip2p.Native } {
+        let Pair { client, server, poller, ready, .. } = Pair.connect()?
+        defer server.close()
+        defer close_poller(mut poller)
+        leave(move client, mut poller)?
+        wait_closed(mut server, mut poller, mut ready)?
+    }
+}
+
+/// Steps `server` alone until it has closed, or for five seconds: far less than QUIC's 30 s idle timeout.
+priv fn wait_closed(mut server: Peer, mut poller: std.sys.Poller, mut ready: Vec<std.sys.PollEvent>) needs { minip2p.Native, std.sys.Poll, std.sys.Clock } fails { minip2p.Error, std.sys.IoError, Fault } {
+    let end = std.sys.Clock.now() + 5 * SECOND
+    while !server.closed && std.sys.Clock.now() < end {
+        if !server.step()? {
+            let timeout = minip2p.sooner(server.endpoint.timeout_ns()?, .Some(SECOND))
+            let _ = std.sys.Poll.wait(mut poller, mut ready, timeout)?
+        }
+    }
+    assert server.closed
+}
+
+test "closing in the middle of a transfer tells the other peer at once" {
+    provide { std.sys.Host, minip2p.Native } {
+        let Pair { client, server, poller, ready, .. } = mid_transfer()?
+        defer server.close()
+        defer close_poller(mut poller)
+        leave(move client, mut poller)?
+        wait_closed(mut server, mut poller, mut ready)?
+    }
+}
+
+/// A pair whose server holds echoed bytes it can't send, because the client never acknowledges any.
+priv fn clogged_echo() -> Pair needs { minip2p.Native, std.sys.Poll, std.sys.Clock } fails { minip2p.Error, std.sys.IoError, Fault } {
+    let pair = Pair.connect()?
+    errdefer pair.close()
+    let chunk = pattern(65_536)
+    let end = std.sys.Clock.now() + 5 * SECOND
+    while pair.server.outbox.is_empty() && std.sys.Clock.now() < end {
+        pair.client.writable = true
+        let sent = pair.client.send(chunk)?
+        let polled = pair.client.endpoint.poll(mut pair.client.batch)?
+        let served = pair.server.step()?
+        if sent == 0 && !polled && !served { pair.wait(SECOND)? }
+    }
+    pair
+}
+
+test "an echo cut off by a close drops its outbox and returns all the credit" {
+    provide { std.sys.Host, minip2p.Native } {
+        let Pair { client, server, poller, ready, .. } = clogged_echo()?
+        defer server.close()
+        defer close_poller(mut poller)
+        leave(move client, mut poller)?
+        assert !server.outbox.is_empty()
+        wait_closed(mut server, mut poller, mut ready)?
+        assert server.outbox.is_empty()
+        let .Some(key) = server.key else { fail Fault.Closed }
+        // Too much credit is refused while the stream still holds any bytes, and ignored after that.
+        server.endpoint.consumed(key, 1_099_511_627_776)?
+        let late: Option<minip2p.Error> = try { let _ = server.endpoint.send(key, b"late")?; .None } catch { e => .Some(e) }
+        assert late == .Some(.Native { op: "mp_send", reason: .Gone })
+    }
+}
+
+test "redialing a connected peer settles on the same connection" {
+    provide { std.sys.Host, minip2p.Native } {
+        let pair = Pair.connect()?
+        defer pair.close()
+        let conn = pair.client.conn
+        let addr = pair.server.endpoint.addr()?
+        pair.client.dial(addr)?
+        while pair.client.dialing.is_some() { pair.advance(false)? }
+        assert pair.client.conn == conn
+        pair.client.expected = pattern(64)
+        pair.round_trip()?
+    }
+}
+
+/// Dials the pair's server under the wrong peer id, then the right one, opens a stream and leaves.
+priv fn visit(mut pair: Pair) needs { minip2p.Native, std.sys.Clock } fails { minip2p.Error, std.NotFound, Fault } {
+    let stranger = Peer.open(.Count)?
+    defer stranger.close()
+    let addr = pair.server.endpoint.addr()?
+    let other = pair.client.endpoint.addr()?
+    stranger.dial("${addr[..addr.find("/p2p/")?]}${other[other.find("/p2p/")?..]}")?
+    let end = std.sys.Clock.now() + 5 * SECOND
+    let refused = false
+    while !refused && std.sys.Clock.now() < end {
+        refused = try { let _ = stranger.step()?; false } catch { Fault.Failed { .. } => true, _ => ? }
+        while pair.step()? {}
+    }
+    assert refused
+    stranger.dial(addr)?
+    while !stranger.ready && std.sys.Clock.now() < end {
+        let _ = stranger.step()?
+        if stranger.key.is_none() && stranger.conn is .Some(conn) { stranger.open_stream(conn)? }
+        while pair.step()? {}
+    }
+    assert stranger.ready
+}
+
+test "a stranger's failed handshake and closed connection leave the session alone" {
+    provide { std.sys.Host, minip2p.Native } {
+        let pair = Pair.connect()?
+        defer pair.close()
+        visit(mut pair)?
+        pair.client.expected = pattern(1_048_576)
+        pair.round_trip()?
+        // Long enough for the server to see the stranger's connection close.
+        let end = std.sys.Clock.now() + SECOND
+        while std.sys.Clock.now() < end {
+            while pair.step()? {}
+            pair.wait(SECOND / 4)?
+        }
+        pair.round_trip()?
+    }
+}
+
+test "a bad address and an unknown connection are typed errors" {
+    provide { std.sys.Host, minip2p.Native } {
+        let peer = Peer.open(.Count)?
+        defer peer.close()
+        let dialed: Option<minip2p.Error> = try { let _ = peer.endpoint.connect("not an address")?; .None } catch { e => .Some(e) }
+        assert dialed == .Some(.Native { op: "mp_connect", reason: .InvalidArgument })
+        let opened: Option<minip2p.Error> = try { let _ = peer.endpoint.open_stream(12_345)?; .None } catch { e => .Some(e) }
+        assert opened == .Some(.Native { op: "mp_open_stream", reason: .Gone })
+    }
+}

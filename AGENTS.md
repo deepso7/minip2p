@@ -10,7 +10,7 @@ Minimal sans-I/O libp2p implementation in Rust (`no_std + alloc` core crates, ca
 
 ## Architecture & Conventions
 
-- Four layers (enforced by `scripts/check-invariants.ts`): L1 sans-I/O protocols/core (`crates/`), L2 orchestrators (`swarm`, `nat`, `relay-server`, `pubsub`), L3 transport adapters (`transports/`), L4 `Endpoint<P>` (`crates/minip2p`, unified across `std` and `Portable`) and bindings (`ffi-core`, `ffi`, `nodejs`, `web`).
+- Four layers (enforced by `scripts/check-invariants.ts`): L1 sans-I/O protocols/core (`crates/`), L2 orchestrators (`swarm`, `nat`, `relay-server`, `pubsub`), L3 transport adapters (`transports/`), L4 `Endpoint<P>` (`crates/minip2p`, unified across `std` and `Portable`) and bindings (`ffi-core`, `ffi`, `nodejs`, `web`, `blood-cabi`).
 - The default swarm composes only Identify + ping + user-registered protocols; relay/AutoNAT/DCUtR policy belongs to the host.
 - Keep rustdoc current on all public APIs, and keep `README.md` current for every published crate.
 - YAGNI: simple solutions, lean on the type system, focused deterministic tests (no sleep-based timing).

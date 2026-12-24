@@ -6,7 +6,8 @@
  * - the four-layer dependency DAG, with every workspace crate classified;
  * - sans-I/O purity of layer 1 and 2 sources outside `std`/test gates;
  * - no `async` or `.await` in Rust;
- * - the exact `unsafe_code` budget (one socket-buffer site and napi-rs only);
+ * - the exact `unsafe_code` budget (one socket call, the Blood C ABI boundary,
+ *   and napi-rs only);
  * - `no_std` crates listed in check-targets.sh and affected.ts;
  * - minip2p-rs features covered by the feature matrix and the `no_std` checks;
  * - `EndpointEvent`, `P2pEvent`, and TypeScript `P2pEvent_Tags` in step;
@@ -69,6 +70,7 @@ export const LAYERS: ReadonlyMap<string, number | null> = new Map([
   ["minip2p-ffi", 4],
   ["minip2p-nodejs", 4],
   ["minip2p-web", 4],
+  ["minip2p-blood-cabi", 4],
   ["minip2p-test-support", null],
   ["minip2p-example-common", null],
   ["minip2p-chat", null],
@@ -101,11 +103,32 @@ const RUST_ROOTS = ["crates/", "transports/", "examples/", "fuzz/"] as const;
 
 const ASYNC_PATTERN = /(?<!r#)\basync\s+(?:fn|move|\{|\|)|\.await\b/gu;
 
-/** The one file allowed an `unsafe` block (ADR 0019). */
+/** How much `unsafe` a budgeted file has, counted exactly. */
+export interface UnsafeBudget {
+  /** `allow(unsafe_code)` and `expect(unsafe_code)` attributes. */
+  readonly attributes: number;
+  /** `unsafe` keywords: blocks, functions, and `#[unsafe(...)]`. */
+  readonly keywords: number;
+}
+
+/** The QUIC adapter's one `unsafe` call (ADR 0019). */
 export const UNSAFE_FILE = "transports/quic/src/socket.rs";
+/** The Blood binding's C ABI boundary. */
+export const UNSAFE_ABI_FILE = "crates/blood-cabi/src/abi.rs";
+/**
+ * The only files allowed `unsafe`. The C ABI's 18 uses are 10 `no_mangle`
+ * exports, 4 functions that take a pointer, and the 4 blocks that turn those
+ * pointers into slices.
+ */
+export const UNSAFE_BUDGETS: ReadonlyMap<string, UnsafeBudget> = new Map([
+  [UNSAFE_FILE, { attributes: 1, keywords: 1 }],
+  [UNSAFE_ABI_FILE, { attributes: 1, keywords: 18 }],
+]);
+const NO_UNSAFE: UnsafeBudget = { attributes: 0, keywords: 0 };
 const UNSAFE_LINT_EXCEPTIONS: ReadonlySet<string> = new Set([
   "minip2p-quic",
   "minip2p-nodejs",
+  "minip2p-blood-cabi",
 ]);
 const UNSAFE_ATTR = /\b(?:allow|expect)\(\s*unsafe_code\b/gu;
 const UNSAFE_KEYWORD = /\bunsafe\b/gu;
@@ -770,7 +793,7 @@ const readToml = (
     attempt(() => table(Bun.TOML.parse(text)))
   );
 
-/** `unsafe_code` is forbidden workspace-wide except the two documented spots. */
+/** `unsafe_code` is forbidden workspace-wide except the documented spots. */
 export const checkUnsafe = (
   root: string,
   packages: readonly Package[],
@@ -804,22 +827,22 @@ export const checkUnsafe = (
       const bare = stripRust(yield* readText(path.join(root, rel)));
       const attrs = [...bare.matchAll(UNSAFE_ATTR)].length;
       const keywords = [...bare.matchAll(UNSAFE_KEYWORD)].length;
-      const expected = rel === UNSAFE_FILE ? 1 : 0;
-      if (attrs !== expected) {
+      const budget = UNSAFE_BUDGETS.get(rel) ?? NO_UNSAFE;
+      if (attrs !== budget.attributes) {
         errors.push(
-          `unsafe: ${rel} has ${attrs} allow/expect(unsafe_code) attributes, expected ${expected}`
+          `unsafe: ${rel} has ${attrs} allow/expect(unsafe_code) attributes, expected ${budget.attributes}`
         );
       }
-      if (keywords !== expected) {
+      if (keywords !== budget.keywords) {
         errors.push(
-          `unsafe: ${rel} has ${keywords} \`unsafe\` uses, expected ${expected}`
+          `unsafe: ${rel} has ${keywords} \`unsafe\` uses, expected ${budget.keywords}`
         );
       }
     }
-    if (!files.includes(UNSAFE_FILE)) {
-      errors.push(
-        `unsafe: ${UNSAFE_FILE} is missing; update UNSAFE_FILE with the ADR 0019 exception`
-      );
+    for (const file of UNSAFE_BUDGETS.keys()) {
+      if (!files.includes(file)) {
+        errors.push(`unsafe: ${file} is missing; update UNSAFE_BUDGETS`);
+      }
     }
     return errors;
   });

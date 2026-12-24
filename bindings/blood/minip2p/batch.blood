@@ -1,0 +1,115 @@
+/// The reusable event buffer and its decoder.
+namespace minip2p
+
+/// Names one dial: [[Endpoint.connect]] returns it and [[Event.ConnectSettled]] carries it.
+@derive(Copy, Eq, Show)
+pub struct ConnectId { priv raw: u64 }
+
+/// Names one stream of an endpoint. Stream ids alone repeat across connections.
+@derive(Copy, Eq, Show)
+pub struct StreamKey { pub conn: u64, pub stream: u64 }
+
+/// One thing that happened on an endpoint. `payload` and `message` borrow the [[Batch]].
+@derive(Copy)
+pub enum Event {
+    /// A new connection, whichever side dialed it. Dialing a peer that is already connected makes
+    /// none: wait for [[Event.ConnectSettled]] to learn how a dial went.
+    Connected { conn: u64 },
+    /// The one answer to a dial. `conn` is the connection to use, new or not. It is `.None` when
+    /// the dial failed, and `message` then says why, in UTF-8.
+    ConnectSettled { id: ConnectId, conn: Option<u64>, message: [u8] },
+    /// A stream is ready. When `initiated_locally`, `key` is what [[Endpoint.open_stream]] returned.
+    StreamOpened { key: StreamKey, initiated_locally: bool },
+    /// Bytes from the peer. Give the credit back with [[Endpoint.consumed]] once they're handled or
+    /// dropped, also after the stream has closed. Otherwise the peer stalls after one receive
+    /// window, and a closed connection keeps its slot.
+    Data { key: StreamKey, payload: [u8] },
+    /// A stream that had taken less than it was given has room again.
+    Writable { key: StreamKey },
+    /// The peer finished writing. This side can still send.
+    RemoteFinished { key: StreamKey },
+    StreamClosed { key: StreamKey },
+    /// The connection and all its streams are gone.
+    ConnClosed { conn: u64 },
+    /// Something failed on `conn`, or on just its `stream`; the rest of the endpoint works on. It may
+    /// be a connection never announced, such as a stranger's failed handshake. `.None` is no particular
+    /// one. `message` is UTF-8 text from the native library.
+    Failed { conn: Option<u64>, stream: Option<u64>, message: [u8] },
+}
+
+/// The smallest buffer the native library accepts.
+pub const MIN_BATCH_CAPACITY: u64 = 280
+
+/// The `stream` of an event about a whole connection.
+priv const NO_STREAM: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+/// Events drained by one [[Endpoint.poll]]. Keep one and pass it to every poll: it never grows.
+///
+/// It is separate from the endpoint so that a borrowed payload can be sent while it's being read.
+pub struct Batch {
+    priv bytes: std.bytes.Bytes,
+    priv len: u64,
+}
+
+/// A buffer of `capacity` bytes. 64 KiB or more suits bulk transfers.
+pub fn Batch.with_capacity(capacity: u64) -> Batch requires capacity >= MIN_BATCH_CAPACITY {
+    Batch { bytes: std.bytes.Bytes.zeroed(capacity), len: 0 }
+}
+
+/// The events of the last poll, oldest first.
+pub fn Batch.events(b: Batch) -> Events {
+    Events { reader: std.bytes.Reader.new(b.bytes.view_range(0, b.len)) }
+}
+
+/// A cursor over a [[Batch]].
+@derive(Copy)
+pub struct Events { priv reader: std.bytes.Reader }
+
+/// The next event, or `.None` after the last one. Kinds this version doesn't know are skipped.
+pub fn Events.next(mut e: Events) -> Option<Event> fails { Error } {
+    while !e.reader.is_empty() {
+        let .Some(record) = next_record(mut e.reader) else { fail .MalformedBatch }
+        if record.event()? is .Some(event) { return .Some(event) }
+    }
+    .None
+}
+
+@derive(Copy)
+priv struct Record { kind: u32, conn: u64, stream: u64, payload: [u8] }
+
+priv fn next_record(mut r: std.bytes.Reader) -> Option<Record> {
+    let kind = r.u32_le()?
+    let len = r.u32_le()?
+    let conn = r.u64_le()?
+    let stream = r.u64_le()?
+    let payload = r.take(len.to_u64())?
+    .Some(Record { kind, conn, stream, payload })
+}
+
+priv fn Record.event(r: Record) -> Option<Event> fails { Error } {
+    let conn = r.conn
+    let stream = r.stream
+    let key = StreamKey { conn, stream }
+    match r.kind {
+        1 => .Some(.Connected { conn }),
+        2 => {
+            if r.payload.is_empty() { fail .MalformedBatch }
+            .Some(.StreamOpened { key, initiated_locally: r.payload[0] != 0 })
+        }
+        3 => .Some(.Data { key, payload: r.payload }),
+        4 => .Some(if stream == NO_STREAM { .ConnClosed { conn } } else { .StreamClosed { key } }),
+        5 => .Some(.Failed {
+            conn: if conn == 0 { .None } else { .Some(conn) },
+            stream: if stream == NO_STREAM { .None } else { .Some(stream) },
+            message: r.payload,
+        }),
+        6 => .Some(.Writable { key }),
+        7 => .Some(.RemoteFinished { key }),
+        8 => .Some(.ConnectSettled {
+            id: ConnectId { raw: stream },
+            conn: if conn == 0 { .None } else { .Some(conn) },
+            message: r.payload,
+        }),
+        _ => .None,
+    }
+}
