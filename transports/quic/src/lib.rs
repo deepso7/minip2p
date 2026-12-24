@@ -40,6 +40,7 @@ use socket2::{Domain, Protocol as SocketProtocol, Socket as RawSocket, Type};
 mod admission_tests;
 #[cfg(test)]
 mod alpn_tests;
+mod close_window;
 mod config;
 mod connection;
 mod diagnostics;
@@ -353,12 +354,13 @@ fn transport_config(limits: &QuicLimits) -> Result<TransportConfig, QuicBindErro
 
 /// `controller`'s factory, applying `initial_window` (when given) to
 /// controllers whose quinn default is 12,000 bytes (CUBIC and NewReno) while
-/// preserving BBR's larger 240,000-byte default.
+/// preserving BBR's larger 240,000-byte default. Whichever it is stops
+/// limiting a connection once that closes (see `close_window`).
 fn congestion_factory(
     controller: CongestionController,
     initial_window: Option<u64>,
 ) -> Arc<dyn congestion::ControllerFactory + Send + Sync> {
-    match controller {
+    let factory: Arc<dyn congestion::ControllerFactory + Send + Sync> = match controller {
         CongestionController::Cubic => {
             let mut config = congestion::CubicConfig::default();
             if let Some(window) = initial_window {
@@ -374,7 +376,8 @@ fn congestion_factory(
             Arc::new(config)
         }
         CongestionController::Bbr => Arc::new(congestion::BbrConfig::default()),
-    }
+    };
+    Arc::new(close_window::CloseWindowFactory::new(factory))
 }
 
 /// Initial congestion window of a node whose libp2p handshake flight carries
@@ -2475,6 +2478,10 @@ mod tests {
                 .engine()
                 .congestion_state()
                 .clone_box()
+                .into_any()
+                .downcast::<close_window::CloseWindow>()
+                .expect("every controller is wrapped")
+                .into_inner()
                 .into_any();
             let running = if running.is::<congestion::Cubic>() {
                 CongestionController::Cubic
