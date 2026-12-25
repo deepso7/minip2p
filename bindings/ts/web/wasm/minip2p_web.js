@@ -620,13 +620,13 @@ function __wbg_get_imports() {
             const ret = arg0.call(arg1);
             return ret;
         }, arguments); },
-        __wbg_closeWrite_ab35f2df9f9cc7da: function(arg0, arg1) {
+        __wbg_closeWrite_f5721d467dfba569: function(arg0, arg1) {
             arg0.closeWrite(arg1 >>> 0);
         },
-        __wbg_close_854378d6c817b996: function(arg0, arg1, arg2, arg3, arg4) {
+        __wbg_close_ab1a0e2ab04d1020: function(arg0, arg1, arg2, arg3, arg4) {
             arg0.close(arg1 >>> 0, arg2 >>> 0, getStringFromWasm0(arg3, arg4));
         },
-        __wbg_connect_12abff3970588fb8: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+        __wbg_connect_1c856d739487d2fd: function() { return handleError(function (arg0, arg1, arg2, arg3) {
             const ret = arg0.connect(getStringFromWasm0(arg1, arg2), arg3);
             return ret;
         }, arguments); },
@@ -665,7 +665,7 @@ function __wbg_get_imports() {
             const ret = arg0[arg1];
             return ret;
         },
-        __wbg_grantRead_87408455ee4f4511: function(arg0, arg1, arg2) {
+        __wbg_grantRead_1f6471fd8bff72a0: function(arg0, arg1, arg2) {
             arg0.grantRead(arg1 >>> 0, arg2 >>> 0);
         },
         __wbg_instanceof_ArrayBuffer_12cdaa4161423e6b: function(arg0) {
@@ -760,19 +760,19 @@ function __wbg_get_imports() {
             const ret = arg0.next();
             return ret;
         }, arguments); },
+        __wbg_now_1dc760f7b6b984ee: function() {
+            const ret = performance.now();
+            return ret;
+        },
         __wbg_now_463ac581d2fc7ea3: function() {
             const ret = Date.now();
             return ret;
         },
-        __wbg_now_bf7a896e2a131719: function() {
-            const ret = performance.now();
-            return ret;
-        },
-        __wbg_openStream_6b4f0ba36eaac9bd: function() { return handleError(function (arg0, arg1) {
+        __wbg_openStream_d4b26675a9e7a68e: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.openStream(arg1 >>> 0);
             return ret;
         }, arguments); },
-        __wbg_pollEvent_ddf6be85988b7b84: function(arg0) {
+        __wbg_pollEvent_0951f3911d03248d: function(arg0) {
             const ret = arg0.pollEvent();
             return ret;
         },
@@ -783,7 +783,7 @@ function __wbg_get_imports() {
             const ret = arg0.push(arg1);
             return ret;
         },
-        __wbg_reset_2650d18bd67e03bc: function(arg0, arg1, arg2) {
+        __wbg_reset_78eb1a4001684fe2: function(arg0, arg1, arg2) {
             arg0.reset(arg1 >>> 0, arg2);
         },
         __wbg_set_2793479888329cb6: function() { return handleError(function (arg0, arg1, arg2) {
@@ -800,7 +800,7 @@ function __wbg_get_imports() {
             const ret = arg0.value;
             return ret;
         },
-        __wbg_write_ba013df75271b081: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+        __wbg_write_5318765b7919ab74: function() { return handleError(function (arg0, arg1, arg2, arg3) {
             const ret = arg0.write(arg1 >>> 0, getArrayU8FromWasm0(arg2, arg3));
             return ret;
         }, arguments); },
