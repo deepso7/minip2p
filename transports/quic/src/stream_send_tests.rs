@@ -499,6 +499,9 @@ fn partially_written_queue_drains_once_the_stream_is_writable() {
 
 /// A borrowed write accepts exactly what an owned one does, keeps nothing of
 /// the caller's buffer, and wakes the caller for each tail it left.
+///
+/// Each turn blocks on the peer's socket until the server's next datagram,
+/// with a timeout so engine timers still run when none comes.
 #[test]
 fn a_borrowed_write_keeps_its_own_copy_and_wakes_for_the_tail() {
     let payload: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
@@ -527,6 +530,10 @@ fn a_borrowed_write_keeps_its_own_copy_and_wakes_for_the_tail() {
         id,
         stream_id: stream,
     };
+    peer.socket
+        .set_read_timeout(Some(Duration::from_millis(5)))
+        .expect("read timeout");
+    let mut probe = [0u8; 65_535];
     let mut received = Vec::new();
     let start = Instant::now();
     loop {
@@ -556,7 +563,18 @@ fn a_borrowed_write_keeps_its_own_copy_and_wakes_for_the_tail() {
         if fin {
             break;
         }
-        std::thread::sleep(Duration::from_millis(1));
+        peer.service();
+        peer.socket.set_nonblocking(false).expect("blocking");
+        if let Err(error) = peer.socket.peek_from(&mut probe) {
+            assert!(
+                matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ),
+                "waiting for the server: {error}"
+            );
+        }
+        peer.socket.set_nonblocking(true).expect("nonblocking");
     }
     assert!(received == payload, "every byte arrives, in order");
     assert!(matches!(
