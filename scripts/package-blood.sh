@@ -93,7 +93,7 @@ for source in "$binding"/minip2p/*.blood; do
     *_tests.blood) ;;
     package.blood)
       {
-        echo '/// `minip2p`: experimental libp2p endpoints over loopback QUIC, with a prebuilt native library.'
+        echo '/// `minip2p`: experimental libp2p endpoints over QUIC, with a prebuilt native library.'
         sed -e '/^\/\/\//d' \
           -e "s/^    name: \"minip2p\"\$/&\n    version: \"$version\"/" \
           -e '/^ *linux:/s|Link {|& lib_dirs: ["lib/linux-x86_64"],|' \

@@ -74,7 +74,7 @@ Step 3 skips the empty `poll` that would otherwise follow nearly every batch. St
 - `Failed`, `StreamClosed` and `ConnClosed` name what they are about. Ignore the ones about connections you don't use: anyone can cause a failed handshake.
 - A `Native` error with reason `Gone` means that one stream or connection has ended. `DriveFailed`, from `poll`, is about the whole endpoint.
 - To cancel a wait from another thread, use `Poller.waker`.
-- `finish` ends your writing and leaves reading open. `reset` gives up one stream, `disconnect` one connection. Neither leaves events or credit to deal with, apart from the connection's `ConnClosed`.
+- `finish` ends your writing and leaves reading open. Call it once per stream: a second call causes a `Failed` event. `reset` gives up one stream, `disconnect` one connection. Neither leaves events or credit to deal with, apart from the connection's `ConnClosed`.
 
 ### Between machines
 

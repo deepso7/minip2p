@@ -17,12 +17,6 @@ fn plausible<T>(ptr: *const T, len: usize) -> bool {
     !ptr.is_null() && isize::try_from(len).is_ok()
 }
 
-/// Opens an endpoint and returns its handle, or 0.
-#[unsafe(no_mangle)]
-pub extern "C" fn mp_open() -> u64 {
-    host::open()
-}
-
 /// Opens an endpoint with the caller's identity, listen address and protocol,
 /// and returns its handle or a negative status.
 ///
@@ -52,6 +46,12 @@ pub unsafe extern "C" fn mp_open_with(
     // SAFETY: as for `seed`, with `protocol_len` bytes.
     let protocol = unsafe { core::slice::from_raw_parts(protocol, protocol_len) };
     host::open_with(seed, listen, protocol)
+}
+
+/// Opens an endpoint and returns its handle, or 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn mp_open() -> u64 {
+    host::open()
 }
 
 /// The epoll or kqueue descriptor to wait on; the handle keeps owning it.

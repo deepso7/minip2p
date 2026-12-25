@@ -138,6 +138,8 @@ pub fn Endpoint.consumed(mut e: Endpoint, key: StreamKey, n: u64) needs { Native
 /// Ends this side's writing on `key`, behind every byte [[Endpoint.send]] took. Send what it didn't
 /// take first. The peer sees [[Event.RemoteFinished]] after the last byte, and can still send.
 /// Once both sides have finished, both get [[Event.StreamClosed]].
+///
+/// Call it once per stream. A second call can succeed, but then causes an [[Event.Failed]] for `key`.
 pub fn Endpoint.finish(mut e: Endpoint, key: StreamKey) needs { Native } fails { Error } {
     let _ = checked("mp_finish", Native.finish(e.handle, key.conn, key.stream).to_i64())?
 }
