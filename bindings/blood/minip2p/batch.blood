@@ -33,7 +33,8 @@ pub enum Event {
     /// The stream is over. Without a [[Event.RemoteFinished]] before it, the peer cut it off and bytes may
     /// be missing.
     StreamClosed { key: StreamKey },
-    /// The connection and all its streams are gone.
+    /// The connection and all its streams are gone. Of a stream without [[Event.RemoteFinished]], bytes may
+    /// be missing.
     ConnClosed { conn: u64 },
     /// Something failed on `conn`, or on just its `stream`; the rest of the endpoint works on. It may
     /// be a connection never announced, such as a stranger's failed handshake. `.None` is no particular

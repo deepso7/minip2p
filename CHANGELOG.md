@@ -14,7 +14,7 @@ Releases now also publish the [Blood](https://github.com/anomalyco/blood) bindin
 
 ### Blood endpoints with their own identity, address and protocol
 
-`Endpoint.open_with(seed, listen, protocol)` in the Blood binding takes a lasting Ed25519 seed, a QUIC listen address and a protocol, so Blood programs can connect machines and keep their peer id across restarts. `peer_id` names the verified peer of a connection, `finish` ends one direction of a stream, `reset` and `disconnect` give up a stream or a connection, and `has_pending` tells when closing loses nothing. Nothing existing changes.
+`Endpoint.open_with(seed, listen, protocol)` in the Blood binding takes a lasting Ed25519 seed, a QUIC listen address and a protocol, so Blood programs can connect machines and keep their peer id across restarts. `peer_id` names the verified peer of a connection, `finish` ends one direction of a stream, `reset` and `disconnect` give up a stream or a connection, and `has_pending` tells whether anything is still being sent. Nothing existing changes.
 
 ### Send borrowed bytes without copying what is not accepted
 

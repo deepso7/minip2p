@@ -114,7 +114,7 @@ test "a seed keeps its peer id, and both sides see the other's" {
     }
 }
 
-/// Sends `data` from a new endpoint, and closes it as soon as nothing is pending.
+/// Sends `data` from a new endpoint, and closes it once `server` has answered by finishing too.
 priv fn deliver(data: [u8], mut server: minip2p.Endpoint, mut s: Seen) needs { minip2p.Native, std.sys.Clock } fails { minip2p.Error, Fault } {
     let client = minip2p.Endpoint.open_with(seed(1), LOOPBACK, PROTOCOL)?
     defer client.close()
@@ -123,14 +123,19 @@ priv fn deliver(data: [u8], mut server: minip2p.Endpoint, mut s: Seen) needs { m
     if client.send(key, data)? != data.len() { fail Fault.Stalled }
     client.finish(key)?
     let end = std.sys.Clock.now() + LIMIT_NS
-    while client.has_pending()? {
+    let answered = false
+    while !c.finished {
         if std.sys.Clock.now() >= end { fail Fault.Stalled }
         c.step(mut client)?
         s.step(mut server)?
+        if s.finished && !answered && s.key is .Some(theirs) {
+            server.finish(theirs)?
+            answered = true
+        }
     }
 }
 
-test "a finished stream delivers everything before the endpoint closes" {
+test "closing after the peer has answered loses nothing" {
     provide { std.sys.Host, minip2p.Native } {
         let server = minip2p.Endpoint.open_with(seed(2), LOOPBACK, PROTOCOL)?
         defer server.close()

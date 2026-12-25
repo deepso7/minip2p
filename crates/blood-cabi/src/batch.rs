@@ -96,6 +96,14 @@ impl Record {
             && self.closed_connection().is_none()
     }
 
+    /// Turns a dial that settled on `conn` into a failed one.
+    pub(crate) fn fail_dial_to(&mut self, conn: u64) {
+        if self.kind == Kind::ConnectSettled && self.conn == conn {
+            self.conn = 0;
+            self.payload = Bytes::from_static(b"the connection was disconnected");
+        }
+    }
+
     /// Queues what the ABI reports for `event`; most events have no record.
     pub(crate) fn push_event(event: EndpointEvent, queue: &mut impl Extend<Self>) {
         let record = match event {

@@ -91,7 +91,7 @@ let endpoint = minip2p.Endpoint.open_with(seed, "/ip4/192.0.2.7/udp/4001/quic-v1
 
 ## Known limits
 
-- `close` and `disconnect` drop data the other peer hasn't received yet. `finish` your streams and poll until `has_pending()` is `false` first. To be sure the peer also handled it, have it answer.
+- `close` and `disconnect` can lose data the other program hasn't read yet. `finish` your stream and wait for the peer to answer, if only by finishing its side, before you close. `has_pending()` being `false` only means that nothing is left to send. Data without a `RemoteFinished` after it may be incomplete.
 - The other peer normally sees a close within a fraction of a second, also in the middle of a transfer. The close is sent once, in one UDP packet: if the packet is lost, or the socket has no room for it, the other peer notices only after the 30-second QUIC idle timeout.
 - An endpoint has one listen address and one protocol, and `has_pending` covers all its connections together.
 - There is no per-dial cancellation, relay or peer discovery in the ABI.

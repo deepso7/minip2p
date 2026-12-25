@@ -73,7 +73,7 @@ struct Host {
     /// Connections whose end was written out by the last batch.
     departed: Vec<u64>,
     /// Connections the caller disconnected that have not ended yet. All that
-    /// is still reported about one is its end.
+    /// is still reported about one is its end and failed dials.
     leaving: BTreeSet<u64>,
     /// Records pulled from the endpoint and not written out yet. The
     /// endpoint is driven only once this is empty, which bounds it.
@@ -109,8 +109,12 @@ impl Host {
         }
     }
 
-    /// Drops everything queued and owed on the streams of `conn`.
+    /// Drops everything queued and owed on the streams of `conn`, and fails the
+    /// dials that settled on it.
     fn clear_connection(&mut self, conn: u64) {
+        for record in &mut self.queue {
+            record.fail_dial_to(conn);
+        }
         let mut credit = self.drop_records(|record| record.is_within(conn));
         self.owed.retain(|stream, bytes| {
             let keep = stream.conn_id().as_u64() != conn;

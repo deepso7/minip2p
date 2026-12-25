@@ -843,28 +843,28 @@ fn peers_with_different_protocols_connect_but_open_no_stream() {
     }
 }
 
-/// The client finishes while most of its bytes are still queued, waits only
-/// for `pending`, and closes while the server holds unread data.
+/// The client finishes while most of its bytes are still queued, and closes
+/// once the server has answered by finishing too.
 #[test]
-fn finishing_and_waiting_for_pending_loses_nothing_when_the_endpoint_closes() {
+fn closing_after_the_peers_answer_loses_nothing() {
     let mut pair = Pair::open();
-    let (conn, stream) = pair.client_stream;
+    let (ours, theirs) = (pair.client_stream, pair.server_stream);
     let payload: Vec<u8> = (0..3_000_000u32).map(|n| (n % 251) as u8).collect();
     let mut unsent = payload.clone();
     let mut received = Vec::new();
     let mut unread = Vec::new();
-    let mut finished = false;
+    let (mut finished, mut answered) = (false, false);
     let started = Instant::now();
-    while !finished || host::pending(pair.client.handle) == 1 {
-        assert!(started.elapsed() < GIVE_UP, "never drained");
-        push(&pair.client, pair.client_stream, &mut unsent);
+    while !answered {
+        assert!(started.elapsed() < GIVE_UP, "never answered");
+        push(&pair.client, ours, &mut unsent);
         if unsent.is_empty() && !finished {
-            assert_eq!(host::finish(pair.client.handle, conn, stream), 0);
+            assert_eq!(host::finish(pair.client.handle, ours.0, ours.1), 0);
             assert_eq!(host::pending(pair.client.handle), 1);
-            assert_ne!(host::send(pair.client.handle, conn, stream, b"late"), 4);
+            assert_ne!(host::send(pair.client.handle, ours.0, ours.1, b"late"), 4);
             finished = true;
         }
-        pair.client.drain(4096);
+        answered = pair.client.drain(4096).iter().any(|event| event.kind == 7);
         for event in unread.drain(..) {
             pair.server.consume(&event);
         }
@@ -872,31 +872,12 @@ fn finishing_and_waiting_for_pending_loses_nothing_when_the_endpoint_closes() {
             if event.kind == 3 {
                 received.extend_from_slice(&event.payload);
                 unread.push(event);
-            } else {
-                assert_eq!(event.kind, 7, "only the end follows the data");
-                assert_eq!(received.len(), payload.len(), "and nothing after it");
+            } else if event.kind == 7 {
+                assert_eq!(host::finish(pair.server.handle, theirs.0, theirs.1), 0);
             }
         }
-        let pending = !finished || host::pending(pair.client.handle) == 1;
-        if pending && pair.client.idle() && pair.server.idle() && unread.is_empty() {
+        if !answered && unread.is_empty() && pair.client.idle() && pair.server.idle() {
             pair.outer.wait(&[&pair.client, &pair.server]);
-        }
-    }
-    let Pair { client, server, .. } = pair;
-    drop(client);
-    let mut outer = Outer::over(&[&server]);
-    let mut closed = false;
-    while !closed {
-        assert!(started.elapsed() < GIVE_UP, "never closed");
-        for event in server.drain(16 * 1024) {
-            if event.kind == 3 {
-                received.extend_from_slice(&event.payload);
-                server.consume(&event);
-            }
-            closed |= (event.kind, event.stream) == (4, NO_STREAM);
-        }
-        if !closed {
-            outer.wait(&[&server]);
         }
     }
     assert!(received == payload, "{} bytes arrived", received.len());
@@ -1114,16 +1095,28 @@ fn disconnecting_with_a_full_receive_window_reports_only_the_end() {
     });
 }
 
-/// The receiver polls but consumes nothing until the sender has closed. The
-/// sender may only see its bytes as gone once the receiver can still get
-/// every one of them.
+/// A sender that closes without an answer cuts off what its peer has not made
+/// room for, although nothing is pending. The peer must be able to tell.
 #[test]
-fn nothing_is_lost_when_the_receiver_reads_only_after_the_sender_closed() {
-    for size in [1_000, 1_200_000, 2_000_000] {
+fn a_tail_cut_off_by_a_close_is_never_reported_as_finished() {
+    for (size, whole) in [(1_000_000, true), (2_000_000, false)] {
         let mut pair = Pair::open();
         let (conn, stream) = pair.client_stream;
         let mut unsent = vec![7u8; size];
-        let mut unread = Vec::new();
+        let mut received = 0;
+        let mut ended = false;
+        let mut count = |events: Vec<Event>| {
+            let mut closed = false;
+            for event in events {
+                match event.kind {
+                    3 => received += event.payload.len(),
+                    7 => ended = true,
+                    4 => closed |= event.stream == NO_STREAM,
+                    _ => {}
+                }
+            }
+            closed
+        };
         let mut finished = false;
         let started = Instant::now();
         while !finished || host::pending(pair.client.handle) == 1 {
@@ -1134,7 +1127,7 @@ fn nothing_is_lost_when_the_receiver_reads_only_after_the_sender_closed() {
                 finished = true;
             }
             pair.client.drain(4096);
-            unread.extend(pair.server.drain(64 * 1024));
+            count(pair.server.drain(64 * 1024));
             let pending = !finished || host::pending(pair.client.handle) == 1;
             if pending && pair.client.idle() && pair.server.idle() {
                 pair.outer.wait(&[&pair.client, &pair.server]);
@@ -1143,22 +1136,47 @@ fn nothing_is_lost_when_the_receiver_reads_only_after_the_sender_closed() {
         let Pair { client, server, .. } = pair;
         drop(client);
         let mut outer = Outer::over(&[&server]);
-        let mut received = 0;
-        let mut closed = false;
-        while !closed || !unread.is_empty() {
+        while !count(server.drain(64 * 1024)) {
             assert!(started.elapsed() < GIVE_UP, "{size}: never closed");
-            for event in core::mem::take(&mut unread) {
-                closed |= (event.kind, event.stream) == (4, NO_STREAM);
-                if event.kind == 3 {
-                    received += event.payload.len();
-                    server.consume(&event);
+            outer.wait(&[&server]);
+        }
+        assert_eq!((received == size, ended), (whole, whole), "{received}");
+    }
+}
+
+/// Dialing a connected peer settles on its connection at once, but the
+/// caller has not read that yet when it disconnects.
+#[test]
+fn a_dial_that_settled_on_a_disconnected_connection_fails() {
+    let mut pair = Pair::open();
+    let client = pair.client.handle;
+    let conn = pair.client_stream.0;
+    let address = pair.server.address();
+    let before = pair.client.dial(&address);
+    assert_eq!(host::disconnect(client, conn), 0);
+    let after = pair.client.dial(&address);
+    let mut settled = Vec::new();
+    pair.drive(|_, side, event| {
+        if side == Side::Client {
+            match event.kind {
+                8 => {
+                    assert_eq!(event.conn, 0, "not usable");
+                    assert!(!event.payload.is_empty(), "says why");
+                    settled.push(event.stream);
                 }
-            }
-            unread = server.drain(64 * 1024);
-            if unread.is_empty() && !closed {
-                outer.wait(&[&server]);
+                kind => assert_eq!((kind, event.conn, event.stream), (4, conn, NO_STREAM)),
             }
         }
-        assert_eq!(received, size);
-    }
+        side == Side::Client && event.kind == 4
+    });
+    assert_eq!(settled, [before, after]);
+
+    let again = pair.client.dial(&address);
+    pair.drive(|_, side, event| {
+        if (side, event.kind) == (Side::Client, 8) {
+            assert_eq!(event.stream, again);
+            assert!(event.conn != 0 && event.conn != conn, "a new connection");
+        }
+        (side, event.kind) == (Side::Client, 8)
+    });
 }
