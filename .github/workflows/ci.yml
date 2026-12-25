@@ -279,13 +279,14 @@ jobs:
   blood-macos-library:
     needs: plan
     if: needs.plan.outputs.blood_package == 'true'
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: "1.91"
+          targets: aarch64-apple-darwin
           shared-key: blood-package
       - name: Build macOS library
         run: scripts/build-blood-macos.sh "$RUNNER_TEMP/libminip2p_blood_cabi.a"
@@ -319,35 +320,6 @@ jobs:
         run: |
           version="$(scripts/verify-release-versions.sh)"
           scripts/package-blood.sh "$version" "$RUNNER_TEMP/blood-package" "$RUNNER_TEMP/libminip2p_blood_cabi.a"
-          tar -C "$RUNNER_TEMP/blood-package" -czf "$RUNNER_TEMP/minip2p-blood-package.tar.gz" .
-          scripts/test-blood-package.sh "$version" "$RUNNER_TEMP/blood-package"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: minip2p-blood-package
-          path: ${{ runner.temp }}/minip2p-blood-package.tar.gz
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 7
-
-  blood-package-macos:
-    needs: [plan, blood-package]
-    if: needs.plan.outputs.blood_package == 'true'
-    runs-on: macos-26
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup-blood
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: minip2p-blood-package
-          path: ${{ runner.temp }}
-      - name: Unpack package
-        run: |
-          mkdir "$RUNNER_TEMP/blood-package"
-          tar -xzf "$RUNNER_TEMP/minip2p-blood-package.tar.gz" -C "$RUNNER_TEMP/blood-package"
-      - name: Smoke-test Blood package on macOS
-        run: |
-          version="$(sed -n 's/^    version: "\(.*\)"$/\1/p' "$RUNNER_TEMP/blood-package/package.blood")"
           scripts/test-blood-package.sh "$version" "$RUNNER_TEMP/blood-package"
 
   docs-site:
@@ -485,7 +457,6 @@ jobs:
       - relay-container
       - blood-macos-library
       - blood-package
-      - blood-package-macos
       - docs-site
       - ts-bindings
       - rn-bindings

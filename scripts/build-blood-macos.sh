@@ -5,8 +5,8 @@ if [[ $# -ne 1 ]]; then
   echo "usage: $0 OUTPUT_LIBRARY" >&2
   exit 2
 fi
-if [[ "$(uname -sm)" != "Darwin arm64" ]]; then
-  echo "build-blood-macos: only macOS arm64 is supported" >&2
+if [[ "$(uname -s)" != Darwin ]]; then
+  echo "build-blood-macos: needs a Mac" >&2
   exit 1
 fi
 

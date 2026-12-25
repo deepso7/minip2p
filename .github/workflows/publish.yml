@@ -270,7 +270,7 @@ jobs:
   blood-macos-library:
     name: Build Blood library for macOS
     needs: verify-release
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -279,6 +279,7 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: "1.91"
+          targets: aarch64-apple-darwin
           shared-key: blood-package
           save-cache: never
       - name: Build library
