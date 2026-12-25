@@ -634,6 +634,31 @@ impl<T: Transport, E: EntropySource> SwarmCore<T, E> {
         }
     }
 
+    /// Sends borrowed bytes on a negotiated user stream and returns how many
+    /// it accepted.
+    ///
+    /// Behaves as [`Self::send_stream`], except that a write that did not fit
+    /// returns `Ok` with fewer bytes than `data` holds: the caller sends the
+    /// rest again on [`SwarmEvent::StreamWritable`].
+    pub fn send_slice(
+        &mut self,
+        peer_id: &PeerId,
+        conn_id: ConnectionId,
+        stream_id: StreamId,
+        data: &[u8],
+        _now_ms: u64,
+    ) -> Result<usize, DriverError> {
+        self.flush();
+        match self
+            .state
+            .admit_user_write(peer_id, conn_id, stream_id, Bytes::new())
+        {
+            Ok(_) => Ok(self.transport.send_slice(conn_id, stream_id, data)?),
+            Err(SwarmError::Full { .. }) => Ok(0),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Half-closes the write side of a user stream.
     ///
     /// The FIN follows every write the transport accepted. A caller holding

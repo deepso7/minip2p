@@ -102,7 +102,11 @@ priv fn send_if_open(mut e: minip2p.Endpoint, key: minip2p.StreamKey, data: [u8]
     }
 }
 
-/// Drains the endpoint and handles every event. `false` means there was nothing to do.
+/// Polls at least once and handles every event due now. `false` means there was nothing to do: only
+/// then may the caller wait. After `true`, step again first.
+///
+/// A batch is followed by another poll only if the endpoint says it is due. Otherwise that poll would
+/// nearly always be empty, and the next step's first poll picks up whatever arrives meanwhile.
 ///
 /// Only events about this peer's own dial, connection and stream count. Others, such as a
 /// stranger's failed handshake, are ignored, except that their data still has to be acknowledged.
@@ -160,6 +164,7 @@ pub fn Peer.step(mut p: Peer) -> bool needs { minip2p.Native } fails { minip2p.E
                 .Writable { key } => { if p.key == .Some(key) { p.writable = true } }
             }
         }
+        if p.endpoint.timeout_ns()? != .Some(0) { break }
     }
     if !p.outbox.is_empty() && p.key is .Some(key) {
         let sent: Option<u64> = if p.closed { .None } else if p.writable { send_if_open(mut p.endpoint, key, p.outbox.view_of())? } else { .Some(0) }

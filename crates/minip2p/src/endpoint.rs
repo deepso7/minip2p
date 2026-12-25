@@ -595,6 +595,19 @@ impl<P: Platform> Endpoint<P> {
         self.engine.try_send_stream(stream, data.into(), now)
     }
 
+    /// [`Self::try_send_stream`] for borrowed bytes: returns how many the
+    /// stream accepted.
+    ///
+    /// Fewer than `data.len()` is its [`SendOutcome::Full`]: send
+    /// `data[accepted..]` again after [`EndpointEvent::StreamWritable`]. Over
+    /// QUIC only accepted bytes are copied. Other transports copy all of
+    /// `data` on every call, so pass a large payload in pieces there. For
+    /// bytes already in a [`Bytes`], use [`Self::try_send_stream`].
+    pub fn try_send_slice(&mut self, stream: StreamKey, data: &[u8]) -> Result<usize, DriverError> {
+        let now = self.now();
+        self.engine.try_send_slice(stream, data, now)
+    }
+
     /// Whether [`Self::send_stream`] holds bytes (or a deferred FIN) for the
     /// stream that it has not finished yet.
     pub fn is_write_pending(&self, stream: StreamKey) -> bool {

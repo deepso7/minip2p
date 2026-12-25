@@ -36,6 +36,7 @@ struct CloseObservingTransport<T> {
     fail_send: bool,
     full: bool,
     send_calls: usize,
+    slice_calls: usize,
     close_write_calls: usize,
     reset_calls: usize,
 }
@@ -118,6 +119,26 @@ impl minip2p_transport::PollSource for WakeableTransport {
     fn dispatch(&mut self, _: &minip2p_transport::mio::event::Event) {}
 }
 
+/// A direct connection's borrowed write must stay borrowed through the
+/// wrapper, or the transport underneath never gets to skip the copy.
+#[test]
+fn a_direct_borrowed_write_reaches_the_wrapped_transport() {
+    let local = identity(1);
+    let (inner, _) = InMemoryTransport::pair(local.peer_id(), identity(9).peer_id());
+    let mut transport = CircuitTransport::new(
+        CloseObservingTransport::new(inner),
+        local,
+        CounterEntropy(1),
+    );
+
+    let unknown = ConnectionId::new(77);
+    assert_eq!(
+        transport.send_slice(unknown, StreamId::new(1), b"x"),
+        Err(TransportError::ConnectionNotFound { id: unknown })
+    );
+    assert_eq!(transport.inner().slice_calls, 1);
+}
+
 /// The circuit wrapper owns no socket, so attaching it has to reach the
 /// transport underneath, or a host would never hear that transport's
 /// input.
@@ -151,6 +172,7 @@ impl<T> CloseObservingTransport<T> {
             fail_send: false,
             full: false,
             send_calls: 0,
+            slice_calls: 0,
             close_write_calls: 0,
             reset_calls: 0,
         }
@@ -158,6 +180,16 @@ impl<T> CloseObservingTransport<T> {
 }
 
 impl<T: Transport> Transport for CloseObservingTransport<T> {
+    fn send_slice(
+        &mut self,
+        id: ConnectionId,
+        stream_id: StreamId,
+        data: &[u8],
+    ) -> Result<usize, TransportError> {
+        self.slice_calls += 1;
+        self.inner.send_slice(id, stream_id, data)
+    }
+
     fn ack_stream(
         &mut self,
         id: ConnectionId,
@@ -1830,6 +1862,12 @@ fn yamux_backpressure_is_stream_scoped_and_session_survives() {
     let mut expected = payload[..max_buffered_send].to_vec();
     expected.extend_from_slice(b"still-alive");
     assert_eq!(received, expected);
+
+    assert_eq!(
+        a.send_slice(circuit_id, initiator_stream, &payload),
+        Ok(max_buffered_send),
+        "a borrowed write reports the prefix Yamux took"
+    );
 
     let responder_stream = b.open_stream(circuit_id).expect("responder stream");
     assert_eq!(responder_stream.as_u64() % 2, 0);

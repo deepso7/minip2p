@@ -163,6 +163,8 @@ match node.try_send_stream(stream, chunk)? {
 }
 ```
 
+For bytes you only borrow, `try_send_slice(stream, &data)` returns how many were accepted; send `data[accepted..]` again on `StreamWritable`.
+
 ## Close, reset, or abandon
 
 | Operation | Meaning |

@@ -58,16 +58,17 @@ Skip any unknown kind by its `payload_len`. Connection ids are never 0; stream i
 
 ## Drive loop
 
-1. Call `mp_poll_batch` until it returns 0.
+1. Call `mp_poll_batch` and handle every record it wrote.
 2. Call `mp_deadline_ms`; 0 means go to 1.
-3. Wait for `mp_fd` to be readable or for the deadline, whichever is first, then go to 1.
+3. If step 1 wrote any records, or a command (`mp_connect`, `mp_send`, `mp_consumed`, ...) ran since, go to 1. Other endpoints on the same thread can have their turn first.
+4. Wait for `mp_fd` to be readable or for the deadline, whichever is first, then go to 1.
 
-After commands (`mp_connect`, `mp_send`, `mp_consumed`, ...) go to 1 before waiting.
+**Wait only after `mp_poll_batch` returned 0 with no command since.** A nonzero deadline after a batch only means that another call right away would most likely return 0. It is not permission to wait.
 
 ## Rules
 
 - **`mp_poll_batch` needs `cap >= 280`**, else -4. Use 64 KiB or more for throughput. It runs at most one drive per call. One data chunk may be split over several kind-3 records.
-- **`mp_send` copies at most 256 KiB per call.** Keep calling until everything is accepted or it returns 0. Only then does a kind-6 event follow. On a working handle `len = 0` returns 0 and sends nothing, without looking at the ids: it is 0 for an ended or unknown stream too, so it can't test whether a stream is alive.
+- **`mp_send` offers at most 256 KiB to the stream per call**, and never keeps your buffer after it returns. Keep calling until everything is accepted or it returns 0. Only then does a kind-6 event follow. On a working handle `len = 0` returns 0 and sends nothing, without looking at the ids: it is 0 for an ended or unknown stream too, so it can't test whether a stream is alive.
 - **`mp_consumed` is required.** Kind-3 data is not acknowledged by `mp_poll_batch`; an unacknowledged stream stalls its sender after one receive window. The credit is owed for dropped bytes too, and **after a kind 4**: a closed stream or connection keeps its slot until every delivered byte is returned, and the endpoint refuses new ones once the slots run out. Once an ended stream's bytes are all returned, further calls return 0 and do nothing, as do calls for a stream or connection that never existed: on a working handle `mp_consumed` never returns -6. Only bytes that `mp_poll_batch` has written to your buffer are owed: a chunk's tail still queued for the next batch is not. Returning more than is owed on a stream that is open or has unreturned bytes, queued ones included, is -5 and returns nothing.
 - **`mp_deadline_ms` is relative to the call**, so call it right before waiting.
 - **Remove the fd from any outer epoll set before `mp_close`.** At most 64 handles are open at once.

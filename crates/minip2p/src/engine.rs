@@ -279,15 +279,10 @@ impl<T: Transport, E: EntropySource, M: Carrier> Engine<T, E, M> {
             }))
     }
 
-    /// Sends what the stream accepts now; see `Endpoint::try_send_stream`.
-    /// Behind bytes the write queue holds it accepts nothing, so bytes stay
-    /// in order; behind a deferred FIN it fails, since no Writable follows.
-    pub(crate) fn try_send_stream(
-        &mut self,
-        stream: StreamKey,
-        data: Bytes,
-        now: Now,
-    ) -> Result<SendOutcome, DriverError> {
+    /// Admits a bare write and names the stream's peer. Behind bytes the
+    /// write queue holds it gives `None`, so bytes stay in order; behind a
+    /// deferred FIN it fails, since no Writable follows.
+    fn admit_bare_write(&mut self, stream: StreamKey) -> Result<Option<PeerId>, DriverError> {
         let peer_id = self.stream_peer(stream)?;
         if self.writes.is_closing(stream) {
             return Err(SwarmError::WriteClosed {
@@ -298,8 +293,21 @@ impl<T: Transport, E: EntropySource, M: Carrier> Engine<T, E, M> {
         }
         if self.writes.is_pending(stream) {
             self.writes.want_writable(stream);
-            return Ok(SendOutcome::Full { unsent: data });
+            return Ok(None);
         }
+        Ok(Some(peer_id))
+    }
+
+    /// Sends what the stream accepts now; see `Endpoint::try_send_stream`.
+    pub(crate) fn try_send_stream(
+        &mut self,
+        stream: StreamKey,
+        data: Bytes,
+        now: Now,
+    ) -> Result<SendOutcome, DriverError> {
+        let Some(peer_id) = self.admit_bare_write(stream)? else {
+            return Ok(SendOutcome::Full { unsent: data });
+        };
         let outcome = SendOutcome::from_send(self.core.send_stream(
             &peer_id,
             stream.conn_id(),
@@ -311,6 +319,30 @@ impl<T: Transport, E: EntropySource, M: Carrier> Engine<T, E, M> {
             self.writes.want_writable(stream);
         }
         Ok(outcome)
+    }
+
+    /// Sends what the stream accepts now of borrowed bytes; see
+    /// `Endpoint::try_send_slice`.
+    pub(crate) fn try_send_slice(
+        &mut self,
+        stream: StreamKey,
+        data: &[u8],
+        now: Now,
+    ) -> Result<usize, DriverError> {
+        let Some(peer_id) = self.admit_bare_write(stream)? else {
+            return Ok(0);
+        };
+        let accepted = self.core.send_slice(
+            &peer_id,
+            stream.conn_id(),
+            stream.stream_id(),
+            data,
+            now.monotonic_ms,
+        )?;
+        if accepted < data.len() {
+            self.writes.want_writable(stream);
+        }
+        Ok(accepted)
     }
 
     /// Sends a whole payload, queueing what the stream does not accept yet;

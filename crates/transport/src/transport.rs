@@ -180,6 +180,29 @@ pub trait Transport {
         data: Bytes,
     ) -> Result<(), TransportError>;
 
+    /// Writes borrowed data to a stream and returns how many bytes it
+    /// accepted.
+    ///
+    /// Same contract as [`send_stream`](Self::send_stream), except that a
+    /// partial write is `Ok` with fewer bytes than `data` holds rather than
+    /// [`TransportError::Full`]: the caller still has the tail.
+    ///
+    /// The default copies all of `data` and calls `send_stream`. A transport
+    /// that can copy just the bytes it accepts should override it, and a
+    /// wrapper should forward it.
+    fn send_slice(
+        &mut self,
+        id: ConnectionId,
+        stream_id: StreamId,
+        data: &[u8],
+    ) -> Result<usize, TransportError> {
+        match self.send_stream(id, stream_id, Bytes::copy_from_slice(data)) {
+            Ok(()) => Ok(data.len()),
+            Err(TransportError::Full { unsent, .. }) => Ok(data.len().saturating_sub(unsent.len())),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Half-close the write side of a stream (send FIN).
     ///
     /// The FIN follows every byte already accepted by `send_stream`, and
