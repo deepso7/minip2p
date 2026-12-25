@@ -41,6 +41,7 @@ jobs:
       bench_build: ${{ steps.affected.outputs.bench_build }}
       relay_container: ${{ steps.affected.outputs.relay_container }}
       relay_installer: ${{ steps.affected.outputs.relay_installer }}
+      blood_package: ${{ steps.affected.outputs.blood_package }}
       docs_site: ${{ steps.affected.outputs.docs_site }}
       docs_snippets_quickstart: ${{ steps.affected.outputs.docs_snippets_quickstart }}
       docs_snippets_custom_stream: ${{ steps.affected.outputs.docs_snippets_custom_stream }}
@@ -275,6 +276,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: scripts/test-relay-container.sh
 
+  blood-package:
+    needs: plan
+    if: needs.plan.outputs.blood_package == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: "1.91"
+          shared-key: blood-package
+      - uses: ./.github/actions/setup-blood
+      - name: Build and smoke-test Blood package
+        run: |
+          version="$(scripts/verify-release-versions.sh)"
+          scripts/package-blood.sh "$version" "$RUNNER_TEMP/blood-package"
+          scripts/test-blood-package.sh "$version" "$RUNNER_TEMP/blood-package"
+
   docs-site:
     needs: plan
     if: >-
@@ -408,6 +427,7 @@ jobs:
       - bench-build
       - fuzz-smoke
       - relay-container
+      - blood-package
       - docs-site
       - ts-bindings
       - rn-bindings

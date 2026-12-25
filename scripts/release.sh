@@ -20,6 +20,8 @@ existing release commit, GitHub release, and successful workflow runs.
 Environment:
   RELEASE_POLL_SECONDS     Poll interval in seconds (default: 15)
   RELEASE_TIMEOUT_SECONDS Maximum wait per workflow phase (default: 7200)
+  MINIP2P_BLOOD_REMOTE     Blood package repository to check
+                           (default: https://github.com/deepso7/minip2p-blood.git)
 EOF
 }
 
@@ -82,6 +84,10 @@ branch="$(git branch --show-current)"
 gh auth status >/dev/null
 git fetch origin main --tags
 
+blood_remote="${MINIP2P_BLOOD_REMOTE:-https://github.com/deepso7/minip2p-blood.git}"
+blood_tag="$(GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote --tags "$blood_remote" "refs/tags/$tag")" ||
+  die "the Blood package repository is not public or does not exist: $blood_remote"
+
 current_version="$(awk '
   /^\[workspace\.package\]$/ { workspace = 1; next }
   /^\[/ { workspace = 0 }
@@ -114,6 +120,8 @@ else
     git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
     die "tag $tag already exists but the workspace is at $current_version"
   fi
+  [[ -z "$blood_tag" ]] ||
+    die "tag $tag already exists in $blood_remote but the workspace is at $current_version"
 
   echo "release: bumping $current_version to $version"
 
@@ -135,6 +143,16 @@ else
     --glob '*.md' --glob '*.mdx')
   if [[ ${#documentation_files[@]} -gt 0 ]]; then
     perl -pi -e "s/\\Q$current_version\\E/$version/g" "${documentation_files[@]}"
+  fi
+
+  blood_documentation_files=()
+  while IFS= read -r file; do
+    blood_documentation_files+=("$file")
+  done < <(rg -l "minip2p-blood@v$current_version" README.md docs crates bindings/blood \
+    --glob '*.md' --glob '*.mdx')
+  if [[ ${#blood_documentation_files[@]} -gt 0 ]]; then
+    perl -pi -e "s/(minip2p-blood\\@v)\\Q$current_version\\E/\${1}$version/g" \
+      "${blood_documentation_files[@]}"
   fi
 
   perl -pi -e "s/\"version\": \"\\Q$current_version\\E\"/\"version\": \"$version\"/" \
@@ -392,6 +410,9 @@ for manifest in bindings/ts/node-platforms/*/package.json; do
   verify_npm_package "$encoded_name" "$package_name"
 done
 
+echo "release: verifying the Blood package"
+scripts/publish-blood.sh --verify "$version" "$head_sha"
+
 git fetch origin main --tags
 git merge-base --is-ancestor "$head_sha" origin/main ||
   die "the release commit is no longer an ancestor of origin/main"
@@ -405,3 +426,4 @@ echo "release: GitHub $release_url"
 echo "release: relay server ${#expected_relay_assets[@]}/${#expected_relay_assets[@]} assets"
 echo "release: crates.io ${#publishable_crates[@]}/${#publishable_crates[@]} packages"
 echo "release: npm @minip2p/core, @minip2p/react-native, @minip2p/node, @minip2p/web, and 7 platform packages at $version"
+echo "release: Blood github:deepso7/minip2p-blood@$tag"

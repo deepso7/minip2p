@@ -101,6 +101,7 @@ test("a failed tagged release can be resumed without moving its tag", () => {
   const publishJobs = [
     "publish-relay-server-binaries",
     "publish-relay-container",
+    "publish-blood",
     "publish-crates",
     "publish-node-platforms",
     "publish-typescript",
@@ -159,6 +160,44 @@ test("the web SDK's wasm is built, packed, verified, smoke-tested and published"
   );
   assert.match(publish.run, /scripts\/publish-npm-packages\.sh/u);
   assert.match(publishNpmScript, /"@minip2p\/web"/u);
+});
+
+const stepIndex = (job, text) => {
+  const found = job.steps.findIndex(({ run }) => run?.includes(text));
+  assert.notEqual(found, -1, text);
+  return found;
+};
+
+test("the tested Blood package is published, and only the push sees the deploy key", () => {
+  const build = workflow.jobs["blood-package"];
+  const publish = workflow.jobs["publish-blood"];
+  assert.equal(build.if, undefined);
+  assert.ok(publish.needs.includes("blood-package"));
+
+  const archive = stepIndex(build, "tar -C");
+  assert.ok(stepIndex(build, "scripts/package-blood.sh") < archive);
+  assert.ok(archive < stepIndex(build, "scripts/test-blood-package.sh"));
+  const upload = build.steps.find(({ uses }) =>
+    uses?.startsWith("actions/upload-artifact@")
+  );
+  const download = publish.steps.find(({ uses }) =>
+    uses?.startsWith("actions/download-artifact@")
+  );
+  assert.equal(download.with.name, upload.with.name);
+  assert.ok(
+    publish.steps.every(({ run }) => !run?.includes("package-blood.sh"))
+  );
+
+  const push = stepIndex(publish, "scripts/publish-blood.sh");
+  assert.ok(push < stepIndex(publish, "--published"));
+  assert.match(
+    publish.steps[push].env.BLOOD_DEPLOY_KEY,
+    /secrets\.BLOOD_DEPLOY_KEY/u
+  );
+  assert.equal(
+    JSON.stringify(workflow).split("secrets.BLOOD_DEPLOY_KEY").length,
+    2
+  );
 });
 
 test("Node platform packages carry npm provenance repository metadata", async () => {

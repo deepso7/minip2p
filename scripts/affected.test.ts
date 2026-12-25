@@ -127,6 +127,34 @@ describe("affected plan", () => {
     expect(result.check_nostd).toBe(true);
   });
 
+  test("Blood sources and scripts only run the Blood package job", async () => {
+    const files = [
+      "bindings/blood/setup.sh",
+      "bindings/blood/minip2p/endpoint.blood",
+      "scripts/package-blood.sh",
+      "scripts/publish-blood.sh",
+      "scripts/test-blood-package.sh",
+    ];
+    const plans = await Promise.all(files.map((file) => plan(file)));
+    for (const result of plans) {
+      expect(result.full).toBe(false);
+      expect(result.blood_package).toBe(true);
+      expect(result.rust_has_packages).toBe(false);
+      expect(result.bindings_ts).toBe(false);
+    }
+  });
+
+  test("crates linked into the Blood package run its job", async () => {
+    const [cabi, quic, web] = await Promise.all([
+      plan("crates/blood-cabi/src/lib.rs"),
+      plan("transports/quic/src/lib.rs"),
+      plan("crates/web/src/lib.rs"),
+    ]);
+    expect(cabi.blood_package).toBe(true);
+    expect(quic.blood_package).toBe(true);
+    expect(web.blood_package).toBe(false);
+  });
+
   test("web binding only runs web and skips rust and react native", async () => {
     const result = await plan("bindings/ts/web/src/index.ts");
     expect(result.rust_has_packages).toBe(false);

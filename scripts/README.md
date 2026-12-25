@@ -54,12 +54,29 @@ The `.ts` scripts are strict TypeScript run directly by Bun (`bun scripts/<name>
 
 | Script | Used by | What it does |
 | --- | --- | --- |
-| `release.sh` | `just release` | Bumps versions, pushes, publishes the GitHub release and waits for the registries. |
+| `release.sh` | `just release` | Bumps versions, pushes, publishes the GitHub release, waits for the registries and checks the published Blood tag. |
 | `verify-release-versions.sh` | `publish.yml` | Checks lockstep Rust and TypeScript versions and release tag alignment. |
 | `publish-crates.sh` | `publish.yml` | Publishes workspace crates to crates.io in dependency order with idempotent retries. |
 | `publish-npm-packages.sh` | `publish.yml` | Publishes packed `@minip2p/*` tarballs to npm with trusted publishing. |
+| `package-blood.sh` | `ci.yml`, `publish.yml` | Builds the Blood package, with its static library, into a directory. |
+| `test-blood-package.sh` | `ci.yml`, `publish.yml` | Installs the built or published Blood package in a new project and runs the echo program. |
+| `publish-blood.sh` | `publish.yml`, `release.sh` | Pushes the Blood package and its version tag to `deepso7/minip2p-blood`; `--verify` checks a published tag. |
 | `build-node-musl.sh` | `bindings-native.yml`, `publish.yml` | Builds (and optionally tests with `--test`) Linux musl `@minip2p/node` addons in Docker. |
 | `npm-trusted-publisher-web.sh` | by hand | Wizard for the npm trusted-publisher setup of `@minip2p/web`. |
+
+### Blood package
+
+`just release <version>` also publishes the [Blood binding](../bindings/blood/README.md). `publish.yml` builds the package on Ubuntu 24.04, installs it in a new project and runs the echo program. Once the Rust tests pass too, it pushes the package to [deepso7/minip2p-blood](https://github.com/deepso7/minip2p-blood) and tests the published tag the same way. `release.sh` then checks that the tag has the right version, source commit and a static library.
+
+Set up once, before the first release:
+
+1. Create the public repository `deepso7/minip2p-blood`, without a README, license or `.gitignore`: the script refuses a `main` it did not publish.
+2. Add an SSH deploy key with write access to that repository only.
+3. Save its private key as the Actions secret `BLOOD_DEPLOY_KEY` in `deepso7/minip2p`.
+
+`publish-blood.sh` pushes `main` and `v<version>` together or not at all, and never forces. The commit message records the source commit. If the tag already exists, the script succeeds without pushing when that commit matches and fails when it doesn't; it doesn't compare the packages, since builds may not be byte for byte the same. It also refuses a version that isn't newer than `main`. To resume a failed release, run `just release <version>` again after re-running the failed workflow jobs.
+
+To try it without GitHub, set `MINIP2P_BLOOD_REMOTE` to a scratch bare repository.
 
 ## Relay container and installer
 
