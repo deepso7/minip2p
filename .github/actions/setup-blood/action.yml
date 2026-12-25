@@ -1,0 +1,27 @@
+name: Setup Blood
+description: Put the Blood compiler pinned in bindings/blood/setup.sh and the runner image's LLVM 18 on PATH. Needs ubuntu-24.04 on x86-64.
+runs:
+  using: composite
+  steps:
+    - name: Install pinned Blood
+      shell: bash
+      run: |
+        eval "$(grep -E '^BLOOD_(VERSION|SHA256)=[0-9a-f.]+$' bindings/blood/setup.sh)"
+        archive="$RUNNER_TEMP/blood.tar.gz"
+        root="$RUNNER_TEMP/blood-toolchain"
+        curl -fsSL --retry 3 -o "$archive" \
+          "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION:?}/blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+        echo "${BLOOD_SHA256:?}  $archive" | sha256sum --check -
+        mkdir "$root"
+        tar -xzf "$archive" -C "$root"
+        rm "$archive"
+        llvm=/usr/lib/llvm-18/bin
+        "$llvm/clang" --version
+        "$llvm/ld.lld" --version
+        "$root/blood" --version
+        printf '%s\n' "$llvm" "$root" >> "$GITHUB_PATH"
+        {
+          echo "BLOOD_CC=$llvm/clang"
+          echo "BLOOD_TOOLCHAIN=local"
+          echo "BLOOD_TOOLCHAIN_AUTO=0"
+        } >> "$GITHUB_ENV"

@@ -9,7 +9,17 @@ A [Blood](https://github.com/anomalyco/blood) 0.0.22 binding for minip2p, and a 
 | `ABI.md` | The C functions, from `crates/blood-cabi` |
 | `BENCH.md` | The workload `echo bench` shares with the Rust baseline |
 
-## Run it
+## Install it
+
+Each minip2p release from 0.17.0 on publishes the package, with the Rust library prebuilt, to [deepso7/minip2p-blood](https://github.com/deepso7/minip2p-blood):
+
+```sh
+blood pkg add github:deepso7/minip2p-blood@v0.17.0 --name minip2p --allow-ffi
+```
+
+It is experimental and needs Linux x86-64 with glibc. The limits above apply: loopback only, `/echo/1` only. [Releasing](../../scripts/README.md#blood-package) describes how it is built and published.
+
+## Run it from this repository
 
 From the repository root, in bash:
 
@@ -42,7 +52,7 @@ To use another toolchain directory made by `setup.sh`, set `MINIP2P_BLOOD_TOOLCH
 Dep { name: "minip2p", allow_ffi: true, caps: [.Net] }
 ```
 
-`allow_ffi` is needed because the package links native code. The linker finds `libminip2p_blood_cabi.a` through `LIBRARY_PATH`, which `env.sh` sets. The package itself uses no `std.Unsafe`, and every native function is private to it.
+`allow_ffi` is needed because the package links native code. In this repository the linker finds `libminip2p_blood_cabi.a` through `LIBRARY_PATH`, which `env.sh` sets; the published package includes it. The package itself uses no `std.Unsafe`, and every native function is private to it.
 
 Nothing calls back into Blood. The caller drives each endpoint:
 

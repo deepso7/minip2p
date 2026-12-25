@@ -267,6 +267,66 @@ jobs:
     with:
       version: ${{ needs.verify-release.outputs.version }}
 
+  blood-package:
+    name: Build Blood package
+    needs: verify-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      RELEASE_VERSION: ${{ needs.verify-release.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.release_tag || github.sha }}
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: "1.91"
+          shared-key: blood-package
+          save-cache: never
+      - uses: ./.github/actions/setup-blood
+      - name: Build package
+        run: scripts/package-blood.sh "$RELEASE_VERSION" "$RUNNER_TEMP/blood-package"
+      - name: Archive package
+        run: tar -C "$RUNNER_TEMP/blood-package" -czf "$RUNNER_TEMP/minip2p-blood-package.tar.gz" .
+      - name: Smoke-test package
+        run: scripts/test-blood-package.sh "$RELEASE_VERSION" "$RUNNER_TEMP/blood-package"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: minip2p-blood-package
+          path: ${{ runner.temp }}/minip2p-blood-package.tar.gz
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  publish-blood:
+    name: Publish Blood package
+    if: github.event_name == 'release' || inputs.release_tag != ''
+    needs:
+      [verify-release, test-rust-workspace, test-rust-matrix, blood-package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RELEASE_VERSION: ${{ needs.verify-release.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.release_tag || github.sha }}
+      - uses: ./.github/actions/setup-blood
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: minip2p-blood-package
+          path: ${{ runner.temp }}
+      - name: Unpack the tested package
+        run: |
+          mkdir "$RUNNER_TEMP/blood-package"
+          tar -xzf "$RUNNER_TEMP/minip2p-blood-package.tar.gz" -C "$RUNNER_TEMP/blood-package"
+      - name: Push package and tag
+        env:
+          BLOOD_DEPLOY_KEY: ${{ secrets.BLOOD_DEPLOY_KEY }}
+        run: scripts/publish-blood.sh "$RELEASE_VERSION" "$RUNNER_TEMP/blood-package" "$(git rev-parse HEAD)"
+      - name: Test the published package
+        run: scripts/test-blood-package.sh "$RELEASE_VERSION" --published
+
   android-native:
     name: Build Android release artifacts
     needs: verify-release

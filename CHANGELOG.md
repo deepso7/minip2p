@@ -4,6 +4,10 @@ Breaking changes and their migrations. Release notes for each tag are generated 
 
 ## Unreleased
 
+### Install the experimental Blood binding as a package
+
+Releases now also publish the [Blood](https://github.com/anomalyco/blood) binding, with its native library prebuilt, as a version tag in [deepso7/minip2p-blood](https://github.com/deepso7/minip2p-blood). Add it with `blood pkg add github:deepso7/minip2p-blood@v0.17.0 --name minip2p --allow-ffi`. It supports Linux x86-64 with glibc only, and endpoints can only listen on loopback and speak `/echo/1`. Nothing existing changes.
+
 ### Send borrowed bytes without copying what is not accepted
 
 `Endpoint::try_send_slice(stream, &[u8])` is `try_send_stream` for borrowed bytes: it returns how many the stream accepted, and over QUIC copies only those. `Transport::send_slice` and `SwarmCore::send_slice` carry it down. The transport method has a default that copies into `send_stream`, so existing transports keep working; one that wraps another transport should forward it. Nothing existing changes.

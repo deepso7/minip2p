@@ -134,6 +134,13 @@ const RELAY_INSTALLER_FILES: ReadonlySet<string> = new Set([
   "scripts/test-relay-installer.sh",
 ]);
 
+const BLOOD_PACKAGE_PATHS = [
+  "bindings/blood/",
+  "scripts/package-blood.sh",
+  "scripts/publish-blood.sh",
+  "scripts/test-blood-package.sh",
+] as const;
+
 const BENCH_FILES: ReadonlySet<string> = new Set([
   "scripts/bench-results.ts",
   "scripts/build-benches.sh",
@@ -290,6 +297,7 @@ export interface Plan {
   readonly bindings_ts_packages: string;
   readonly bindings_web: boolean;
   readonly bindings_web_e2e: boolean;
+  readonly blood_package: boolean;
   readonly check_docs: boolean;
   readonly check_lib_rows: string;
   readonly check_nostd: boolean;
@@ -821,6 +829,7 @@ const FULL_PLAN: Plan = {
     "@minip2p/core @minip2p/node @minip2p/test-fixtures @minip2p/web",
   bindings_web: true,
   bindings_web_e2e: true,
+  blood_package: true,
   check_docs: true,
   check_lib_rows: LIB_CHECK_ROWS.join(","),
   check_nostd: true,
@@ -854,6 +863,7 @@ interface Direct {
   bindingsNode: boolean;
   bindingsRn: boolean;
   bindingsWeb: boolean;
+  bloodPackage: boolean;
   changedCrates: Set<string>;
   docsCustomStream: boolean;
   docsQuickstart: boolean;
@@ -919,7 +929,7 @@ const markChecks = (file: string, direct: Direct): void => {
   }
 };
 
-/** Records a fuzz, bench, relay, or docs-snippet path; `false` if `file` is none of these. */
+/** Records a fuzz, bench, relay, Blood, or docs-snippet path; `false` if `file` is none of these. */
 const classifyTooling = (file: string, direct: Direct): boolean => {
   if (file.startsWith("fuzz/")) {
     direct.fuzzTouched = true;
@@ -937,6 +947,8 @@ const classifyTooling = (file: string, direct: Direct): boolean => {
     RELAY_CONTAINER_FILES.has(file)
   ) {
     direct.relayContainer = true;
+  } else if (startsWithAny(file, BLOOD_PACKAGE_PATHS)) {
+    direct.bloodPackage = true;
   } else if (file.startsWith("docs/snippets/quickstart/")) {
     direct.docsQuickstart = true;
     direct.docsSite = true;
@@ -1181,6 +1193,7 @@ const newDirect = (): Direct => ({
   bindingsNode: false,
   bindingsRn: false,
   bindingsWeb: false,
+  bloodPackage: false,
   changedCrates: new Set(),
   docsCustomStream: false,
   docsQuickstart: false,
@@ -1269,6 +1282,12 @@ export const computePlan = (
     );
     const relayContainer =
       direct.relayContainer || intersects(relayExampleCrates, changedCrates);
+    const bloodPackage =
+      direct.bloodPackage ||
+      intersects(
+        resolveFeatureClosure(packages, "minip2p-blood-cabi"),
+        changedCrates
+      );
     const bindings = planBindings(packages, direct, relayExampleCrates);
     const allCiRows = matrixRows.filter((row) => row.tier === "ci").length;
 
@@ -1276,6 +1295,7 @@ export const computePlan = (
       ...bindings,
       bench_build: selectedBenches.length > 0,
       bench_targets: allOr(selectedBenches, benchTargets.length, "all"),
+      blood_package: bloodPackage,
       check_docs: rustHasPackages,
       check_lib_rows: matrix.checkLib.join(","),
       check_nostd: intersects(
@@ -1324,6 +1344,7 @@ export const computePlan = (
         [
           ["fuzz", fuzzNeeded],
           ["relay-container", relayContainer],
+          ["blood-package", bloodPackage],
           ["docs-site", direct.docsSite],
           ["ts-bindings", bindings.bindings_web_e2e],
           ["rn-bindings", bindings.bindings_rn_gen],
@@ -1376,6 +1397,7 @@ const GITHUB_OUTPUT_ORDER: readonly (keyof Plan)[] = [
   "bench_build",
   "relay_container",
   "relay_installer",
+  "blood_package",
   "docs_site",
   "docs_snippets_quickstart",
   "docs_snippets_custom_stream",
