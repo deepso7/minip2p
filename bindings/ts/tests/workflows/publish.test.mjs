@@ -173,6 +173,7 @@ test("the tested Blood package is published, and only the push sees the deploy k
   const publish = workflow.jobs["publish-blood"];
   assert.equal(build.if, undefined);
   assert.ok(publish.needs.includes("blood-package"));
+  assert.ok(publish.needs.includes("blood-package-macos"));
 
   const archive = stepIndex(build, "tar -C");
   assert.ok(stepIndex(build, "scripts/package-blood.sh") < archive);

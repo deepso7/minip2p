@@ -1,27 +1,36 @@
 name: Setup Blood
-description: Put the Blood compiler pinned in bindings/blood/setup.sh and the runner image's LLVM 18 on PATH. Needs ubuntu-24.04 on x86-64.
+description: Put the Blood compiler pinned in bindings/blood/setup.sh and a clang for it on PATH. Needs ubuntu-24.04 on x86-64 (the image's LLVM 18) or macOS on arm64 (Xcode's clang).
 runs:
   using: composite
   steps:
     - name: Install pinned Blood
       shell: bash
       run: |
-        eval "$(grep -E '^BLOOD_(VERSION|SHA256)=[0-9a-f.]+$' bindings/blood/setup.sh)"
+        eval "$(grep -E '^BLOOD_(VERSION|SHA256|MACOS_SHA256)=[0-9a-f.]+$' bindings/blood/setup.sh)"
+        if [[ "$RUNNER_OS" == macOS ]]; then
+          platform=macos-arm64
+          sha256="${BLOOD_MACOS_SHA256:?}"
+          cc="$(xcrun --find clang)"
+        else
+          platform=linux-x86_64
+          sha256="${BLOOD_SHA256:?}"
+          cc=/usr/lib/llvm-18/bin/clang
+          /usr/lib/llvm-18/bin/ld.lld --version
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+        fi
         archive="$RUNNER_TEMP/blood.tar.gz"
         root="$RUNNER_TEMP/blood-toolchain"
         curl -fsSL --retry 3 -o "$archive" \
-          "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION:?}/blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
-        echo "${BLOOD_SHA256:?}  $archive" | sha256sum --check -
+          "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION:?}/blood-$BLOOD_VERSION-$platform.tar.gz"
+        echo "$sha256  $archive" | shasum -a 256 -c -
         mkdir "$root"
         tar -xzf "$archive" -C "$root"
         rm "$archive"
-        llvm=/usr/lib/llvm-18/bin
-        "$llvm/clang" --version
-        "$llvm/ld.lld" --version
+        "$cc" --version
         "$root/blood" --version
-        printf '%s\n' "$llvm" "$root" >> "$GITHUB_PATH"
+        echo "$root" >> "$GITHUB_PATH"
         {
-          echo "BLOOD_CC=$llvm/clang"
+          echo "BLOOD_CC=$cc"
           echo "BLOOD_TOOLCHAIN=local"
           echo "BLOOD_TOOLCHAIN_AUTO=0"
         } >> "$GITHUB_ENV"

@@ -39,7 +39,7 @@ Exactly these stdout lines, `<impl>` being `rust` or `blood`; diagnostics go to 
 <impl> bulk_64k_mib_s <decimal>
 ```
 
-Run at least twelve pairs on one quiet physical core, swapping which program goes first each time, and take the median of the per-pair ratios. Nothing may be compiling. Build both programs from the same source first: `--example` alone skips the static library, hence `--lib`, and the empty `--db` makes Blood link the new library. From the repository root in bash, with `CORE` a CPU whose sibling hyperthread is idle too:
+Run at least twelve pairs on one quiet physical core, swapping which program goes first each time, and take the median of the per-pair ratios. Nothing may be compiling. Build both programs from the same source first: `--example` alone skips the static library, hence `--lib`, and the empty `--db` makes Blood link the new library. From the repository root in bash, with `CORE` a CPU whose sibling hyperthread is idle too (macOS has no `taskset`, so drop it there and expect more noise):
 
 ```sh
 cargo build --release -p minip2p-rs -p minip2p-blood-cabi --lib --example blood_baseline

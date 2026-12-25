@@ -136,6 +136,7 @@ const RELAY_INSTALLER_FILES: ReadonlySet<string> = new Set([
 
 const BLOOD_PACKAGE_PATHS = [
   "bindings/blood/",
+  "scripts/build-blood-macos.sh",
   "scripts/package-blood.sh",
   "scripts/publish-blood.sh",
   "scripts/test-blood-package.sh",

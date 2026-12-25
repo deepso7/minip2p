@@ -44,7 +44,7 @@ fi
 [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]] || die "source SHA must be a full lowercase commit SHA"
 
 tag="v$version"
-archive=lib/libminip2p_blood_cabi.a
+archives=(lib/{linux-x86_64,macos-arm64}/libminip2p_blood_cabi.a)
 github_ssh=git@github.com:deepso7/minip2p-blood.git
 github_https=https://github.com/deepso7/minip2p-blood.git
 
@@ -64,7 +64,7 @@ trailer() {
 }
 
 check_published_tag() {
-  local published size
+  local published size archive
   pkg_git fetch --quiet --depth=1 --no-tags "$remote" "+refs/tags/$tag:refs/tags/$tag" ||
     die "could not fetch $tag from $remote"
   published="$(trailer "refs/tags/$tag" Package-Version)"
@@ -74,8 +74,10 @@ check_published_tag() {
   [[ "$published" == "$source_sha" ]] ||
     die "$tag in $remote was built from '${published:-unknown}', expected $source_sha"
   pkg_git cat-file -e "refs/tags/$tag:package.blood" 2>/dev/null || die "$tag has no package.blood"
-  size="$(pkg_git cat-file -s "refs/tags/$tag:$archive" 2>/dev/null)" || die "$tag has no $archive"
-  ((size > 0)) || die "$archive is empty in $tag"
+  for archive in "${archives[@]}"; do
+    size="$(pkg_git cat-file -s "refs/tags/$tag:$archive" 2>/dev/null)" || die "$tag has no $archive"
+    ((size > 0)) || die "$archive is empty in $tag"
+  done
 }
 
 if [[ "$verify" == true ]]; then
@@ -87,10 +89,12 @@ fi
 
 [[ -d "$package_dir" ]] || die "no such package directory: $package_dir"
 package_dir="$(cd "$package_dir" && pwd)"
-for file in package.blood README.md LICENSE NOTICE "$archive"; do
+for file in package.blood README.md LICENSE NOTICE "${archives[@]}"; do
   [[ -s "$package_dir/$file" ]] || die "missing or empty in the package: $file"
 done
-[[ "$(head -c 7 "$package_dir/$archive")" == '!<arch>' ]] || die "$archive is not a static library"
+for archive in "${archives[@]}"; do
+  [[ "$(head -c 7 "$package_dir/$archive")" == '!<arch>' ]] || die "$archive is not a static library"
+done
 unexpected="$(find "$package_dir" -mindepth 1 \( -name .git -o ! -type f ! -type d \) -print)"
 [[ -z "$unexpected" ]] || die "the package may hold only regular files, found: $unexpected"
 oversized="$(find "$package_dir" -type f -size +104857600c -print)"

@@ -131,6 +131,7 @@ describe("affected plan", () => {
     const files = [
       "bindings/blood/setup.sh",
       "bindings/blood/minip2p/endpoint.blood",
+      "scripts/build-blood-macos.sh",
       "scripts/package-blood.sh",
       "scripts/publish-blood.sh",
       "scripts/test-blood-package.sh",

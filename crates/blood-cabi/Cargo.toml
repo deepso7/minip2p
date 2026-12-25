@@ -64,6 +64,6 @@ allow_attributes_without_reason = "warn"
 [dependencies]
 minip2p = { package = "minip2p-rs", path = "../minip2p" }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-# `SourceFd`, to nest an endpoint's descriptor in another epoll set.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+# `SourceFd`, to nest an endpoint's descriptor in another poll.
 mio = { workspace = true, features = ["os-ext"] }

@@ -1,5 +1,5 @@
-//! Two endpoints driven the way a foreign event loop does it: one outer epoll
-//! set holding both descriptors, and [`host::deadline_ms`] as the timeout.
+//! Two endpoints driven the way a foreign event loop does it: one outer poll
+//! holding both descriptors, and [`host::deadline_ms`] as the timeout.
 
 use std::net::UdpSocket;
 use std::sync::mpsc;
@@ -103,7 +103,7 @@ impl Drop for Node {
     }
 }
 
-/// An outer epoll set over several nodes' descriptors.
+/// An outer poll over several nodes' descriptors.
 struct Outer {
     poll: Poll,
     events: Events,
@@ -225,7 +225,7 @@ fn push(node: &Node, (conn, stream): (u64, u64), unsent: &mut Vec<u8>) {
 }
 
 #[test]
-fn a_large_echo_crosses_two_endpoints_nested_in_one_epoll_set() {
+fn a_large_echo_crosses_two_endpoints_nested_in_one_poll() {
     let mut pair = Pair::open();
     let payload: Vec<u8> = (0..6_000_000u32).map(|n| (n % 251) as u8).collect();
     let mut unsent = payload.clone();

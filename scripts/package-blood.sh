@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 2 ]]; then
-  echo "usage: $0 VERSION OUTDIR" >&2
+if [[ $# -ne 3 ]]; then
+  echo "usage: $0 VERSION OUTDIR MACOS_LIBRARY" >&2
   exit 2
 fi
 
 version="$1"
 outdir="$(realpath -m "$2")"
+macos_library="$(realpath -m "$3")"
 target=x86_64-unknown-linux-gnu
+macos_target=aarch64-apple-darwin
 repository="$(cd "$(dirname "$0")/.." && pwd)"
 binding="$repository/bindings/blood"
 
@@ -23,6 +25,7 @@ os_name="$(. /etc/os-release && [[ "$ID" == ubuntu ]] && echo "$PRETTY_NAME")" |
 glibc="$(getconf GNU_LIBC_VERSION)" || die "glibc is required"
 [[ ! -e "$outdir" || (-d "$outdir" && -z "$(ls -A "$outdir")") ]] ||
   die "output directory is not empty: $outdir"
+[[ -s "$macos_library" ]] || die "no macOS library (see build-blood-macos.sh): $macos_library"
 
 cd "$repository"
 crate_version="$(cargo metadata --locked --no-deps --format-version 1 \
@@ -38,8 +41,10 @@ commit="$(git rev-parse HEAD)"
 
 cargo build --release --locked --target "$target" -p minip2p-blood-cabi >&2
 
-mkdir -p "$outdir/lib"
-library="$outdir/lib/libminip2p_blood_cabi.a"
+mkdir -p "$outdir/lib/linux-x86_64" "$outdir/lib/macos-arm64"
+library="$outdir/lib/linux-x86_64/libminip2p_blood_cabi.a"
+packaged_macos_library="$outdir/lib/macos-arm64/libminip2p_blood_cabi.a"
+install -m 0644 "$macos_library" "$packaged_macos_library"
 strip --strip-debug -o "$library" \
   "${CARGO_TARGET_DIR:-target}/$target/release/libminip2p_blood_cabi.a"
 chmod 0644 "$library"
@@ -54,9 +59,10 @@ declare -A manifests
 while IFS=$'\t' read -r crate manifest; do
   manifests[$crate]="$manifest"
 done < <(cargo metadata --locked --format-version 1 --filter-platform "$target" \
+    --filter-platform "$macos_target" \
   | jq -r '.packages[] | select(.source != null) | "\(.name) v\(.version)\t\(.manifest_path)"')
-crates="$(cargo tree --locked -p minip2p-blood-cabi --target "$target" \
-  -e normal,no-proc-macro --prefix none --no-dedupe -f '{p}' | grep -v ' (/' | LC_ALL=C sort -u)"
+crates="$(cargo tree --locked -p minip2p-blood-cabi --target "$target" --target "$macos_target" \
+  -e normal,no-proc-macro --prefix none --no-dedupe -f '{p}' | grep -v -e ' (/' -e '^$' | LC_ALL=C sort -u)"
 mit_notices="" other_notices=""
 while read -r crate; do
   root="$(dirname "${manifests[$crate]:?no manifest for $crate}")"
@@ -90,7 +96,8 @@ for source in "$binding"/minip2p/*.blood; do
         echo '/// `minip2p`: experimental libp2p endpoints over loopback QUIC, with a prebuilt native library.'
         sed -e '/^\/\/\//d' \
           -e "s/^    name: \"minip2p\"\$/&\n    version: \"$version\"/" \
-          -e 's/Link { libs:/Link { lib_dirs: ["lib"], libs:/' "$source"
+          -e '/^ *linux:/s|Link {|& lib_dirs: ["lib/linux-x86_64"],|' \
+          -e '/^ *macos:/s|Link {|& lib_dirs: ["lib/macos-arm64"],|' "$source"
       } >"$outdir/$name"
       ;;
     *)
@@ -100,7 +107,10 @@ for source in "$binding"/minip2p/*.blood; do
   esac
 done
 grep -qF "version: \"$version\"" "$outdir/package.blood" || die "package.blood has no version"
-grep -qF 'lib_dirs: ["lib"]' "$outdir/package.blood" || die "package.blood has no lib_dirs"
+for platform in linux-x86_64 macos-arm64; do
+  grep -qF "lib_dirs: [\"lib/$platform\"]" "$outdir/package.blood" ||
+    die "package.blood has no lib_dirs for $platform"
+done
 if grep -nE 'bindings/|LIBRARY_PATH' "$outdir"/*.blood >&2; then
   die "the packaged sources mention paths of the source repository"
 fi
@@ -112,6 +122,7 @@ sed -e "s|@VERSION@|$version|g" \
   -e "s|@COMMIT@|$commit|g" \
   -e "s|@RUSTC@|$(rustc --version)|g" \
   -e "s|@SHA256@|$(sha256sum "$library" | cut -d' ' -f1)|g" \
+  -e "s|@MACOS_SHA256@|$(sha256sum "$packaged_macos_library" | cut -d' ' -f1)|g" \
   "$binding/dist/README.md" >"$outdir/README.md"
 
 echo "$outdir"

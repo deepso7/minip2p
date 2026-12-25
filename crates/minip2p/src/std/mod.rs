@@ -490,7 +490,7 @@ impl Endpoint {
     /// are queued or work is due, `None` when only input can bring more.
     ///
     /// It pairs with the endpoint's readiness descriptor (`AsRawFd`, on
-    /// Linux). `poll` until it returns no events and this is not zero, then
+    /// Linux and macOS). `poll` until it returns no events and this is not zero, then
     /// sleep until the descriptor is readable or this long has passed, then
     /// `poll` again. Any command (`connect`, `send_stream`, ...) can change
     /// it, so ask again after the last one.
@@ -754,8 +754,8 @@ impl Endpoint {
     }
 }
 
-/// The endpoint's one readiness poll, as an epoll descriptor to wait on from
-/// another event loop.
+/// The endpoint's one readiness poll, as an epoll (Linux) or kqueue (macOS)
+/// descriptor to wait on from another event loop.
 ///
 /// It is readable while a transport or mDNS socket, a finished name lookup,
 /// or a [`WaitHandle`] interrupt waits to be collected, which
@@ -763,7 +763,7 @@ impl Endpoint {
 /// sleep by [`Endpoint::poll_timeout`], since timers do not show on it. The
 /// endpoint owns the descriptor: never read or close it, and stop waiting on
 /// it before the endpoint is dropped or closed.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl std::os::fd::AsRawFd for Endpoint {
     fn as_raw_fd(&self) -> std::os::fd::RawFd {
         self.platform.poll.as_raw_fd()

@@ -58,7 +58,8 @@ The `.ts` scripts are strict TypeScript run directly by Bun (`bun scripts/<name>
 | `verify-release-versions.sh` | `publish.yml` | Checks lockstep Rust and TypeScript versions and release tag alignment. |
 | `publish-crates.sh` | `publish.yml` | Publishes workspace crates to crates.io in dependency order with idempotent retries. |
 | `publish-npm-packages.sh` | `publish.yml` | Publishes packed `@minip2p/*` tarballs to npm with trusted publishing. |
-| `package-blood.sh` | `ci.yml`, `publish.yml` | Builds the Blood package, with its static library, into a directory. |
+| `build-blood-macos.sh` | `ci.yml`, `publish.yml` | Builds the Blood package's static library for macOS arm64, on a Mac. |
+| `package-blood.sh` | `ci.yml`, `publish.yml` | Builds the Linux static library and assembles the Blood package from it and the macOS one. |
 | `test-blood-package.sh` | `ci.yml`, `publish.yml` | Installs the built or published Blood package in a new project and runs the echo program. |
 | `publish-blood.sh` | `publish.yml`, `release.sh` | Pushes the Blood package and its version tag to `deepso7/minip2p-blood`; `--verify` checks a published tag. |
 | `build-node-musl.sh` | `bindings-native.yml`, `publish.yml` | Builds (and optionally tests with `--test`) Linux musl `@minip2p/node` addons in Docker. |
@@ -66,7 +67,9 @@ The `.ts` scripts are strict TypeScript run directly by Bun (`bun scripts/<name>
 
 ### Blood package
 
-`just release <version>` also publishes the [Blood binding](../bindings/blood/README.md). `publish.yml` builds the package on Ubuntu 24.04, installs it in a new project and runs the echo program. Once the Rust tests pass too, it pushes the package to [deepso7/minip2p-blood](https://github.com/deepso7/minip2p-blood) and tests the published tag the same way. `release.sh` then checks that the tag has the right version, source commit and a static library.
+`just release <version>` also publishes the [Blood binding](../bindings/blood/README.md). `publish.yml` builds the static library on macOS arm64 and on Ubuntu 24.04 and puts both in one package. On each system it then installs the package in a new project and runs the echo program. Once the Rust tests pass too, it pushes the package to [deepso7/minip2p-blood](https://github.com/deepso7/minip2p-blood) and tests the published tag the same way, on Ubuntu. `release.sh` then checks that the tag has the right version, source commit and both static libraries.
+
+`build-blood-macos.sh` sets `MACOSX_DEPLOYMENT_TARGET` to 11.0, Rust's own default. Without it, the C objects are marked for the SDK's macOS version and the linker warns on older ones. With 13.0 or later, the proc macros Rust 1.91 builds don't load on macOS 27. It leaves the library unstripped: after Xcode's `strip -S`, linking a Blood program can fail with duplicate symbols.
 
 Set up once, before the first release:
 

@@ -7,7 +7,12 @@ if [[ -z $_blood_root || ! -f $_blood_root/.complete ]]; then
   return 1
 fi
 
-export BLOOD_CC=$_blood_root/clang/usr/lib/llvm-21/bin/clang
+if [[ $(uname -s) == Darwin ]]; then
+  BLOOD_CC=$(xcrun --find clang)
+else
+  BLOOD_CC=$_blood_root/clang/usr/lib/llvm-21/bin/clang
+fi
+export BLOOD_CC
 export BLOOD_TOOLCHAIN=local
 export BLOOD_TOOLCHAIN_AUTO=0
 _blood_prepend() {
@@ -16,9 +21,11 @@ _blood_prepend() {
     *) export "$1=$2${!1:+:${!1}}" ;;
   esac
 }
-_blood_prepend PATH "$_blood_root/clang/usr/lib/llvm-21/bin"
+if [[ -d $_blood_root/clang ]]; then
+  _blood_prepend PATH "$_blood_root/clang/usr/lib/llvm-21/bin"
+  _blood_prepend LD_LIBRARY_PATH "$_blood_root/clang/usr/lib/x86_64-linux-gnu"
+fi
 _blood_prepend PATH "$_blood_root/blood"
-_blood_prepend LD_LIBRARY_PATH "$_blood_root/clang/usr/lib/x86_64-linux-gnu"
 _blood_target=${CARGO_TARGET_DIR:-target}
 [[ $_blood_target == /* ]] || _blood_target=$_blood_repo/$_blood_target
 _blood_prepend LIBRARY_PATH "$_blood_target/release"

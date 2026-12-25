@@ -25,6 +25,6 @@ thiserror = { workspace = true }
 # The shared readiness poll std hosts block on (ADR 0013).
 mio = { workspace = true, optional = true }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-# `SourceFd`, to nest the shared poll's descriptor in another epoll set.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+# `SourceFd`, to nest the shared poll's descriptor in another poll.
 mio = { workspace = true, features = ["os-ext"] }
