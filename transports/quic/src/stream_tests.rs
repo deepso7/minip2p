@@ -6,7 +6,7 @@
 use minip2p_transport::ConnectionCloseReason;
 use std::time::{Duration, Instant};
 
-use quinn_proto::{Dir, ReadError};
+use quinn_proto::{ConnectionError, Dir, Event, ReadError, TransportErrorCode, VarInt};
 
 use super::*;
 use crate::test_peer::{
@@ -692,6 +692,146 @@ fn a_close_is_local_on_the_closing_side_and_remote_on_the_peer() {
             .any(|event| matches!(event, TransportEvent::Error { .. })),
         "{events:?}"
     );
+}
+
+const CONTROLLERS: [CongestionController; 3] = [
+    CongestionController::Cubic,
+    CongestionController::NewReno,
+    CongestionController::Bbr,
+];
+
+/// A server mid-transfer to a raw peer: its congestion window is full and
+/// more stream data is queued. What filled the window is discarded, never
+/// sent, and the retry queue is short, so no burst can overflow a socket
+/// buffer and drop the close behind it.
+fn congested_server(
+    congestion_controller: CongestionController,
+) -> (QuicTransport, RawPeer, ConnectionId) {
+    let mut server = listening_server(QuicLimits {
+        congestion_controller,
+        max_pending_datagrams: 16,
+        ..QuicLimits::default()
+    });
+    let (peer, id) = accept(&mut server, &mut [], |transport| {
+        transport.stream_receive_window(VarInt::from_u32(8 << 20));
+        transport.receive_window(VarInt::from_u32(8 << 20));
+    });
+    server.socket().blocked = true;
+    let engine = server.connections.get_mut(&id).expect("conn").engine();
+    let sent_before = engine.stats().udp_tx.bytes;
+    let stream = server.open_stream(id).expect("open");
+    server
+        .send_stream(id, stream, Bytes::from(vec![7; 4 << 20]))
+        .expect("send");
+
+    let engine = server.connections.get_mut(&id).expect("conn").engine();
+    let mut paced = Instant::now();
+    let mut discarded = Vec::new();
+    loop {
+        paced += Duration::from_secs(1);
+        discarded.clear();
+        if engine.poll_transmit(paced, 1, &mut discarded).is_none() {
+            break;
+        }
+    }
+    let stats = engine.stats();
+    let in_flight = stats.udp_tx.bytes - sent_before;
+    assert!(
+        in_flight + 2 * u64::from(stats.path.current_mtu) > stats.path.cwnd,
+        "{congestion_controller:?}: {in_flight} of {} bytes in flight",
+        stats.path.cwnd
+    );
+    server.socket().clear();
+    server.socket().blocked = false;
+    (server, peer, id)
+}
+
+/// Pumps `peer` until its connection is lost, well before any idle timeout,
+/// and returns why.
+fn peer_loss(peer: &mut RawPeer) -> ConnectionError {
+    let start = Instant::now();
+    loop {
+        peer.pump();
+        let lost = peer.events.drain(..).find_map(|event| match event {
+            Event::ConnectionLost { reason } => Some(reason),
+            _ => None,
+        });
+        if let Some(reason) = lost {
+            return reason;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the peer never heard of the close"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Whether the peer lost its connection to minip2p's own close.
+fn is_application_close(reason: &ConnectionError) -> bool {
+    matches!(reason, ConnectionError::ApplicationClosed(close)
+        if close.error_code == VarInt::from_u32(0))
+}
+
+#[test]
+fn dropping_a_transport_mid_transfer_closes_the_peer() {
+    for controller in CONTROLLERS {
+        let (server, mut peer, _) = congested_server(controller);
+        drop(server);
+        let reason = peer_loss(&mut peer);
+        assert!(is_application_close(&reason), "{controller:?}: {reason:?}");
+    }
+}
+
+/// The engine closes by itself here, without the adapter's `close`: the peer
+/// stops a stream the server never opened.
+#[test]
+fn a_protocol_error_mid_transfer_closes_the_peer() {
+    for controller in CONTROLLERS {
+        let (mut server, mut peer, id) = congested_server(controller);
+        let unopened = quinn_proto::StreamId::new(quinn_proto::Side::Server, Dir::Bi, 9);
+        peer.stop(u64::from(unopened), 0);
+        peer.service();
+
+        let mut events = Vec::new();
+        let start = Instant::now();
+        while !events
+            .iter()
+            .any(|event| matches!(event, TransportEvent::Closed { .. }))
+        {
+            assert!(start.elapsed() < Duration::from_secs(5), "{events:?}");
+            std::thread::sleep(Duration::from_millis(1));
+            events.extend(server.poll(now()).expect("server poll"));
+        }
+        assert!(
+            events.iter().any(|event| matches!(event,
+                TransportEvent::Closed { id: closed, reason: ConnectionCloseReason::Error(_) }
+                    if *closed == id)),
+            "{events:?}"
+        );
+        let reason = peer_loss(&mut peer);
+        assert!(
+            matches!(&reason, ConnectionError::ConnectionClosed(close)
+                if close.error_code == TransportErrorCode::STREAM_STATE_ERROR),
+            "{controller:?}: {reason:?}"
+        );
+    }
+}
+
+#[test]
+fn a_close_mid_transfer_waits_for_a_socket_that_pushes_back() {
+    let (mut server, mut peer, id) = congested_server(CongestionController::Cubic);
+    server.socket().blocked = true;
+    while server.socket().allowance() > 0 {
+        server
+            .socket()
+            .retain_datagram(b"queued", peer.local_addr());
+    }
+    server.close(id).expect("close");
+    server.socket().blocked = false;
+    server.poll(now()).expect("server poll");
+    let reason = peer_loss(&mut peer);
+    assert!(is_application_close(&reason), "{reason:?}");
 }
 
 #[test]

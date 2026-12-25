@@ -21,6 +21,7 @@ use quinn_proto::{
     WriteError,
 };
 
+use crate::close_window;
 use crate::diagnostics::ConnectionCounters;
 use crate::rotation::{SharedContext, current_context};
 use crate::socket::Sockets;
@@ -730,7 +731,12 @@ impl QuicConnection {
 
     /// The engine lost the connection; `Closed` follows once it drains,
     /// carrying the loss as its reason unless an earlier cause was recorded.
+    ///
+    /// The engine closes by itself on a peer's protocol error and answers a
+    /// peer's close, so the limits are lifted here too, before the service
+    /// pass that reports the loss transmits.
     fn on_lost(&mut self, reason: &ConnectionError) {
+        close_window::lift_limits(&self.conn);
         let reason = match reason {
             ConnectionError::LocallyClosed => ConnectionCloseReason::Local,
             ConnectionError::ApplicationClosed(close)
@@ -1341,7 +1347,8 @@ impl QuicConnection {
             None => 0,
         };
         self.disarm_wt();
-        self.conn.close(
+        close_window::close(
+            &mut self.conn,
             now,
             VarInt::from_u64(code).unwrap_or(VarInt::from_u32(0)),
             Bytes::from_static(b"bye"),
@@ -1399,7 +1406,8 @@ impl QuicConnection {
                     "the WebTransport handshake timed out".into(),
                 );
             }
-            Some(WtClose::CloseQuic) => self.conn.close(
+            Some(WtClose::CloseQuic) => close_window::close(
+                &mut self.conn,
                 now,
                 VarInt::from_u64(code::H3_NO_ERROR).unwrap_or(VarInt::from_u32(0)),
                 Bytes::new(),
@@ -1645,7 +1653,8 @@ impl QuicConnection {
         self.disarm_wt();
         self.close_reason
             .get_or_insert(ConnectionCloseReason::Error(message));
-        self.conn.close(
+        close_window::close(
+            &mut self.conn,
             now,
             VarInt::from_u32(1),
             Bytes::from_static(b"stream send failed"),
@@ -1660,8 +1669,12 @@ impl QuicConnection {
         self.disarm_wt();
         self.end_writes();
         let code = VarInt::from_u64(code).unwrap_or(VarInt::from_u32(1));
-        self.conn
-            .close(now, code, Bytes::from(message.clone().into_bytes()));
+        close_window::close(
+            &mut self.conn,
+            now,
+            code,
+            Bytes::from(message.clone().into_bytes()),
+        );
         self.close_reason
             .get_or_insert(ConnectionCloseReason::Error(message));
         self.state = ConnectionState::Closing;

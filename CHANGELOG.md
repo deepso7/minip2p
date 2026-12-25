@@ -4,6 +4,10 @@ Breaking changes and their migrations. Release notes for each tag are generated 
 
 ## Unreleased
 
+### A close mid-transfer is no longer held back
+
+A QUIC connection that closed while stream data was still queued (by `close`, a dropped endpoint, or a peer's protocol error) could send no `CONNECTION_CLOSE`: quinn-proto 0.11 holds it back behind a full congestion window or the pacer ([quinn#2785](https://github.com/quinn-rs/quinn/issues/2785)). The peer then waited out its idle timeout (30 s by default). `minip2p-quic` now lifts both limits when a connection closes, whichever `CongestionController` it runs. The close itself stays best effort: UDP can still lose it.
+
 ### One endpoint-wide post-quantum policy, hybrid keys in the bindings and the relay CLI
 
 `EndpointBuilder::pq_kex_policy(PqKexPolicy)` and `pq_auth_policy(PqAuthPolicy)` set the post-quantum policy for every transport an endpoint runs (QUIC, TCP, relayed circuits, the relay-mesh backbone) and for Gossipsub. The defaults (`Prefer`, `Prefer`) keep full libp2p interop. `(Require, Require)` makes every peer prove a live post-quantum identity before it connects and every Gossipsub author be post-quantum (a classical author's message is dropped even when a hybrid peer forwards it); a std endpoint without an explicit `identity` then generates a hybrid one. Every combination the transports could not enforce fails the build before any socket binds or mDNS socket opens: `PqAuthPolicy::Require` without `PqKexPolicy::Require`, a `Require` without the `pq` feature, or `PqAuthPolicy::Require` with an explicit Ed25519 identity (the new `EndpointOptionsError::PqPolicy` / `PortableBuildError::PqPolicy`), a `/webtransport` listen address (`EndpointOptionsError::PqAuthWebTransport`), Gossipsub's `allow_unsigned` (`BindError::Gossipsub`), or a classical relay-mesh backbone identity (`EndpointOptionsError::RelayMeshClassicalIdentity`). `PqKexPolicy::Require` alone still serves `/webtransport`, to browsers that negotiate `X25519MLKEM768`.
