@@ -139,9 +139,11 @@ pub fn Endpoint.consumed(mut e: Endpoint, key: StreamKey, n: u64) needs { Native
 /// take first. The peer sees [[Event.RemoteFinished]] after the last byte, and can still send.
 /// Once both sides have finished, both get [[Event.StreamClosed]].
 ///
-/// To close without losing bytes, wait for the peer's answer first. The peer reads up to
-/// [[Event.RemoteFinished]], then answers, if only by finishing its own side. That answer proves it has
-/// every byte. Nothing else does, [[Endpoint.has_pending]] included.
+/// To close without losing bytes, let the side that receives last close. The peer reads up to
+/// [[Event.RemoteFinished]], then answers, with data or only by finishing its own side. That proves it has
+/// every byte. Nothing else does, [[Endpoint.has_pending]] included. Close after reading the answer up to
+/// its [[Event.RemoteFinished]]. The side that answered waits for [[Event.ConnClosed]] instead, with a
+/// deadline.
 ///
 /// Call it once per stream. A second call can succeed, but then causes an [[Event.Failed]] for `key`.
 pub fn Endpoint.finish(mut e: Endpoint, key: StreamKey) needs { Native } fails { Error } {
@@ -166,9 +168,7 @@ pub fn Endpoint.disconnect(mut e: Endpoint, conn: u64) needs { Native } fails { 
     let _ = checked("mp_disconnect", Native.disconnect(e.handle, conn).to_i64())?
 }
 
-/// Whether bytes or finishes are still on their way out, on any connection. After the last answer,
-/// [[Endpoint.finish]] its stream and keep polling until this is `false`, so that it gets out before a
-/// close.
+/// Whether bytes or finishes are still on their way out, on any connection.
 ///
 /// `false` means that nothing is left to send, not that it arrived. A lost connection drops its bytes, and
 /// its [[Event.ConnClosed]] can come in a later poll. A close can also cut off bytes that reached the

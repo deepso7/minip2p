@@ -65,7 +65,7 @@ The [echo example](https://github.com/deepso7/minip2p/tree/v@VERSION@/bindings/b
 
 ## Known limits
 
-- `close` and `disconnect` can lose data the other program hasn't read yet. `finish` your stream and wait for the peer to answer, if only by finishing its side, before you close. `has_pending()` being `false` only means that nothing is left to send. Data without a `RemoteFinished` after it may be incomplete.
+- `close` and `disconnect` can lose data the other program hasn't read yet. `finish` your stream, and close only after the peer has answered and finished too. The side that answered waits for `ConnClosed` instead of closing. `has_pending()` being `false` only means that nothing is left to send. Data without a `RemoteFinished` after it may be incomplete.
 - A close is sent once, in one UDP packet. If it is lost, the other peer notices only after the 30-second QUIC idle timeout.
 - An endpoint has one listen address and one protocol. You can't cancel a single dial, and there is no relay or peer discovery.
 - At most 64 endpoints can be open at once.
