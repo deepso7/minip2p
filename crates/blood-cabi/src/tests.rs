@@ -13,6 +13,10 @@ use crate::batch::{HEADER, MIN_BATCH, NO_STREAM};
 use crate::host::{self, Status};
 
 const GIVE_UP: Duration = Duration::from_secs(20);
+const PROTOCOL: &[u8] = b"/test/1";
+const LOOPBACK: &str = "/ip4/127.0.0.1/udp/0/quic-v1";
+/// More streams than one connection may have at once.
+const MORE_THAN_THE_SLOTS: usize = 300;
 
 #[derive(Debug)]
 struct Event {
@@ -63,6 +67,29 @@ impl Node {
         let handle = host::open();
         assert_ne!(handle, 0, "open");
         Self { handle }
+    }
+
+    fn open_with(seed: u8, listen: &str) -> Self {
+        let handle = host::open_with(&[seed; 32], listen.as_bytes(), PROTOCOL);
+        Self {
+            handle: u64::try_from(handle).expect("open with options"),
+        }
+    }
+
+    fn peer_id(&self, conn: u64) -> Result<String, i32> {
+        read_out(64, |out| host::peer_id(self.handle, conn, out))
+            .map(|id| String::from_utf8(id).expect("utf-8"))
+    }
+
+    /// The id in this node's own address.
+    fn own_id(&self) -> String {
+        let address = String::from_utf8(self.address()).expect("utf-8");
+        address.rsplit('/').next().expect("peer id").to_owned()
+    }
+
+    fn consume(&self, event: &Event) {
+        let consumed = host::consumed(self.handle, event.conn, event.stream, event.payload.len());
+        assert_eq!(consumed, 0);
     }
 
     /// Starts a dial and returns its id.
@@ -153,6 +180,12 @@ fn readable(node: &Node) -> bool {
     !outer.events.is_empty()
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Side {
+    Client,
+    Server,
+}
+
 /// A connected client and server with one stream opened by the client.
 struct Pair {
     client: Node,
@@ -164,8 +197,62 @@ struct Pair {
 
 impl Pair {
     fn open() -> Self {
-        let client = Node::open();
-        let server = Node::open();
+        Self::between(Node::open(), Node::open())
+    }
+
+    /// Drives both nodes, handing every event to `on`, until it returns true.
+    fn drive(&mut self, mut on: impl FnMut(&Self, Side, Event) -> bool) {
+        let started = Instant::now();
+        loop {
+            assert!(started.elapsed() < GIVE_UP, "never happened");
+            let mut done = false;
+            for event in self.client.drain(64 * 1024) {
+                done |= on(self, Side::Client, event);
+            }
+            for event in self.server.drain(64 * 1024) {
+                done |= on(self, Side::Server, event);
+            }
+            if done {
+                return;
+            }
+            if self.client.idle() && self.server.idle() {
+                self.outer.wait(&[&self.client, &self.server]);
+            }
+        }
+    }
+
+    /// Opens one more stream from the client and returns both ends of it.
+    fn another_stream(&mut self) -> ((u64, u64), (u64, u64)) {
+        let conn = self.client_stream.0;
+        let ours = (conn, self.client.open_stream(conn));
+        let (mut ready, mut theirs) = (false, None);
+        self.drive(|_, side, event| {
+            match (side, event.kind) {
+                (Side::Client, 2) => ready = (event.conn, event.stream) == ours,
+                (Side::Server, 2) => theirs = Some((event.conn, event.stream)),
+                other => panic!("got {other:?}"),
+            }
+            ready && theirs.is_some()
+        });
+        (ours, theirs.expect("server stream"))
+    }
+
+    /// Sends one message from the client and waits for the server to have it.
+    fn message(&mut self, ours: (u64, u64), theirs: (u64, u64), text: &[u8]) {
+        let sent = host::send(self.client.handle, ours.0, ours.1, text);
+        assert_eq!(usize::try_from(sent), Ok(text.len()));
+        let mut received = Vec::new();
+        self.drive(|pair, side, event| {
+            assert_eq!((side, event.kind), (Side::Server, 3));
+            assert_eq!((event.conn, event.stream), theirs);
+            pair.server.consume(&event);
+            received.extend(event.payload);
+            received.len() >= text.len()
+        });
+        assert_eq!(received, text);
+    }
+
+    fn between(client: Node, server: Node) -> Self {
         let mut outer = Outer::over(&[&client, &server]);
         let dial = client.dial(&server.address());
         let (mut opening, mut client_stream, mut server_stream) = (None, None, None);
@@ -613,4 +700,465 @@ fn bad_calls_are_errors_and_a_panic_disables_only_its_handle() {
     assert!(host::fd(healthy.handle) >= 0);
     assert_eq!(host::close(node.handle), 0);
     assert_eq!(host::close(node.handle), bad, "handles are never reused");
+}
+
+#[test]
+fn a_seed_keeps_its_identity_and_a_peer_can_find_it_again_after_a_restart() {
+    let Pair {
+        client,
+        server,
+        mut outer,
+        client_stream: (old, _),
+        ..
+    } = Pair::between(Node::open_with(1, LOOPBACK), Node::open_with(2, LOOPBACK));
+    let address = server.address();
+    let id = server.own_id();
+    assert_ne!(id, client.own_id());
+    assert_eq!(client.peer_id(old), Ok(id.clone()));
+
+    drop(server);
+    let started = Instant::now();
+    let mut closed = false;
+    while !closed {
+        assert!(started.elapsed() < GIVE_UP, "never closed");
+        for event in client.drain(4096) {
+            if (event.kind, event.conn, event.stream) == (4, old, NO_STREAM) {
+                closed = true;
+            }
+        }
+        if !closed {
+            outer.wait(&[&client]);
+        }
+    }
+
+    let text = String::from_utf8(address.clone()).expect("utf-8");
+    let listen = text.split("/p2p/").next().expect("listen address");
+    let server = Node::open_with(2, listen);
+    assert_eq!(server.address(), address, "same port and same identity");
+    let pair = Pair::between(client, server);
+    let (new, _) = pair.client_stream;
+    assert_ne!(new, old);
+    assert_eq!(pair.client.peer_id(new), Ok(id));
+    assert_eq!(pair.client.peer_id(old), Err(Status::Gone.code()));
+    assert_eq!(
+        pair.server.peer_id(pair.server_stream.0),
+        Ok(pair.client.own_id())
+    );
+}
+
+#[test]
+fn a_connections_peer_is_known_until_the_batch_after_its_end() {
+    let Pair {
+        client,
+        server,
+        server_stream: (conn, _),
+        ..
+    } = Pair::open();
+    let id = client.own_id();
+    let gone = Err(Status::Gone.code());
+    assert_eq!(server.peer_id(conn), Ok(id.clone()));
+    assert_eq!(server.peer_id(conn + 1000), gone, "never existed");
+    assert_eq!(
+        host::peer_id(server.handle, conn, &mut [0u8; 4]),
+        Status::BufferTooSmall.code()
+    );
+    drop(client);
+    let mut outer = Outer::over(&[&server]);
+    let started = Instant::now();
+    loop {
+        assert!(started.elapsed() < GIVE_UP, "never closed");
+        let batch = read_out(4096, |out| host::poll_batch(server.handle, out)).expect("poll");
+        assert_eq!(server.peer_id(conn), Ok(id.clone()));
+        if decode(&batch).iter().any(|event| event.kind == 4) {
+            break;
+        }
+        if batch.is_empty() && server.idle() {
+            outer.wait(&[&server]);
+        }
+    }
+    server.drain(4096);
+    assert_eq!(server.peer_id(conn), gone);
+}
+
+#[test]
+fn bad_open_options_are_told_apart_from_a_port_in_use() {
+    let open =
+        |seed: &[u8], listen: &[u8], protocol: &[u8]| host::open_with(seed, listen, protocol);
+    let invalid = i64::from(Status::InvalidArgument.code());
+    let listen = LOOPBACK.as_bytes();
+    assert_eq!(open(&[1; 31], listen, PROTOCOL), invalid);
+    assert_eq!(open(&[], listen, PROTOCOL), invalid);
+    for bad in [
+        "",
+        "127.0.0.1:0",
+        "/echo/1",
+        "/ip4/127.0.0.1/tcp/0",
+        "/dns4/localhost/udp/0/quic-v1",
+        "/ip4/127.0.0.1/udp/0/quic-v1/webtransport",
+    ] {
+        assert_eq!(open(&[1; 32], bad.as_bytes(), PROTOCOL), invalid, "{bad}");
+    }
+    let long = "/".repeat(257);
+    for bad in ["", "test", "/a\n/b", "/ipfs/ping/1.0.0", &long] {
+        assert_eq!(open(&[1; 32], listen, bad.as_bytes()), invalid, "{bad}");
+    }
+    assert_eq!(open(&[1; 32], b"\xff", PROTOCOL), invalid);
+    assert_eq!(open(&[1; 32], listen, b"/\xff"), invalid);
+
+    let node = Node::open_with(1, LOOPBACK);
+    let text = String::from_utf8(node.address()).expect("utf-8");
+    let taken = text.split("/p2p/").next().expect("listen address");
+    assert_eq!(
+        open(&[2; 32], taken.as_bytes(), PROTOCOL),
+        Status::Refused.code().into()
+    );
+}
+
+#[test]
+fn peers_with_different_protocols_connect_but_open_no_stream() {
+    let client = Node::open_with(1, LOOPBACK);
+    let server = Node::open();
+    let mut outer = Outer::over(&[&client, &server]);
+    client.dial(&server.address());
+    let started = Instant::now();
+    let mut opening = None;
+    'open: loop {
+        assert!(started.elapsed() < GIVE_UP, "never refused");
+        for event in client.drain(4096) {
+            match event.kind {
+                8 => opening = Some((event.conn, client.open_stream(event.conn))),
+                5 => {
+                    assert_eq!(Some((event.conn, event.stream)), opening);
+                    break 'open;
+                }
+                kind => assert_eq!(kind, 1),
+            }
+        }
+        for event in server.drain(4096) {
+            assert_eq!(event.kind, 1, "no stream is announced");
+        }
+        if client.idle() && server.idle() {
+            outer.wait(&[&client, &server]);
+        }
+    }
+}
+
+/// The client finishes while most of its bytes are still queued, waits only
+/// for `pending`, and closes while the server holds unread data.
+#[test]
+fn finishing_and_waiting_for_pending_loses_nothing_when_the_endpoint_closes() {
+    let mut pair = Pair::open();
+    let (conn, stream) = pair.client_stream;
+    let payload: Vec<u8> = (0..3_000_000u32).map(|n| (n % 251) as u8).collect();
+    let mut unsent = payload.clone();
+    let mut received = Vec::new();
+    let mut unread = Vec::new();
+    let mut finished = false;
+    let started = Instant::now();
+    while !finished || host::pending(pair.client.handle) == 1 {
+        assert!(started.elapsed() < GIVE_UP, "never drained");
+        push(&pair.client, pair.client_stream, &mut unsent);
+        if unsent.is_empty() && !finished {
+            assert_eq!(host::finish(pair.client.handle, conn, stream), 0);
+            assert_eq!(host::pending(pair.client.handle), 1);
+            assert_ne!(host::send(pair.client.handle, conn, stream, b"late"), 4);
+            finished = true;
+        }
+        pair.client.drain(4096);
+        for event in unread.drain(..) {
+            pair.server.consume(&event);
+        }
+        for event in pair.server.drain(16 * 1024) {
+            if event.kind == 3 {
+                received.extend_from_slice(&event.payload);
+                unread.push(event);
+            } else {
+                assert_eq!(event.kind, 7, "only the end follows the data");
+                assert_eq!(received.len(), payload.len(), "and nothing after it");
+            }
+        }
+        let pending = !finished || host::pending(pair.client.handle) == 1;
+        if pending && pair.client.idle() && pair.server.idle() && unread.is_empty() {
+            pair.outer.wait(&[&pair.client, &pair.server]);
+        }
+    }
+    let Pair { client, server, .. } = pair;
+    drop(client);
+    let mut outer = Outer::over(&[&server]);
+    let mut closed = false;
+    while !closed {
+        assert!(started.elapsed() < GIVE_UP, "never closed");
+        for event in server.drain(16 * 1024) {
+            if event.kind == 3 {
+                received.extend_from_slice(&event.payload);
+                server.consume(&event);
+            }
+            closed |= (event.kind, event.stream) == (4, NO_STREAM);
+        }
+        if !closed {
+            outer.wait(&[&server]);
+        }
+    }
+    assert!(received == payload, "{} bytes arrived", received.len());
+}
+
+#[test]
+fn a_finished_stream_still_receives_and_ends_once_both_sides_finish() {
+    let mut pair = Pair::open();
+    let (ours, theirs) = (pair.client_stream, pair.server_stream);
+    assert_eq!(
+        host::send(pair.client.handle, ours.0, ours.1, b"question"),
+        8
+    );
+    assert_eq!(host::finish(pair.client.handle, ours.0, ours.1), 0);
+    let mut log = Vec::new();
+    pair.drive(|pair, side, event| {
+        if event.kind == 3 {
+            match side {
+                Side::Client => pair.client.consume(&event),
+                Side::Server => pair.server.consume(&event),
+            }
+        }
+        if (side, event.kind) == (Side::Server, 7) {
+            let server = pair.server.handle;
+            assert_eq!(host::send(server, theirs.0, theirs.1, b"answer"), 6);
+            assert_eq!(host::finish(server, theirs.0, theirs.1), 0);
+        }
+        log.push((side, event.kind, event.payload));
+        let ends = log.iter().filter(|(_, kind, _)| *kind == 4).count();
+        ends == 2
+    });
+    let of = |wanted| -> Vec<(u32, &[u8])> {
+        log.iter()
+            .filter(|(side, ..)| *side == wanted)
+            .map(|(_, kind, payload)| (*kind, payload.as_slice()))
+            .collect()
+    };
+    assert_eq!(
+        of(Side::Server),
+        [(3, &b"question"[..]), (7, b""), (4, b"")]
+    );
+    assert_eq!(of(Side::Client), [(3, &b"answer"[..]), (7, b""), (4, b"")]);
+    let gone = Status::Gone.code();
+    assert_eq!(host::finish(pair.client.handle, ours.0, ours.1), gone);
+    assert_eq!(host::finish(pair.client.handle, ours.0 + 1000, 0), gone);
+}
+
+#[test]
+fn a_reset_drops_what_is_queued_and_leaves_other_streams_alone() {
+    let mut pair = Pair::open();
+    let (kept, kept_theirs) = (pair.client_stream, pair.server_stream);
+    let (ours, theirs) = pair.another_stream();
+    let sent = host::send(pair.client.handle, ours.0, ours.1, &[7; 5000]);
+    assert_eq!(sent, 5000);
+    let events = first_data_batch(&mut pair);
+    assert_eq!((events[0].conn, events[0].stream), theirs);
+    assert_eq!(
+        host::deadline_ms(pair.server.handle),
+        0,
+        "the rest is queued"
+    );
+
+    let server = pair.server.handle;
+    assert_eq!(host::reset(server, theirs.0, theirs.1), 0);
+    assert_eq!(host::consumed(server, theirs.0, theirs.1, 1), 0, "settled");
+    assert_eq!(host::reset(server, theirs.0, theirs.1), 0, "again");
+    assert_eq!(
+        host::reset(server, theirs.0, NO_STREAM),
+        0,
+        "no such stream"
+    );
+    pair.drive(|_, side, event| {
+        assert_eq!(side, Side::Client, "nothing more about it here: {event:?}");
+        assert_eq!((event.conn, event.stream), ours);
+        event.kind == 4
+    });
+    pair.message(kept, kept_theirs, b"still here");
+}
+
+/// Every reset leaves bytes unread on purpose: a stream that kept its slot
+/// for them would stop the later opens.
+#[test]
+fn resets_give_their_stream_slots_back() {
+    let mut pair = Pair::open();
+    for round in 0..MORE_THAN_THE_SLOTS {
+        let (ours, theirs) = pair.another_stream();
+        assert_eq!(
+            host::send(pair.client.handle, ours.0, ours.1, &[7; 600]),
+            600
+        );
+        first_data_batch(&mut pair);
+        let (near, far, watching) = if round % 2 == 0 {
+            (
+                (pair.server.handle, theirs),
+                (pair.client.handle, ours),
+                Side::Client,
+            )
+        } else {
+            (
+                (pair.client.handle, ours),
+                (pair.server.handle, theirs),
+                Side::Server,
+            )
+        };
+        assert_eq!(host::reset(near.0, near.1.0, near.1.1), 0);
+        pair.drive(|_, side, event| (side, event.kind) == (watching, 4));
+        assert_eq!(host::reset(far.0, far.1.0, far.1.1), 0, "after its end");
+    }
+}
+
+/// A stranger gets in once its key is known, and is thrown out by it.
+#[test]
+fn disconnecting_a_stranger_drops_its_data_and_spares_the_known_peer() {
+    let mut pair = Pair::between(Node::open_with(1, LOOPBACK), Node::open_with(2, LOOPBACK));
+    let known = pair.client.own_id();
+    let (kept, kept_theirs) = (pair.client_stream, pair.server_stream);
+    for round in 0..3 {
+        let stranger = Node::open_with(9, LOOPBACK);
+        stranger.dial(&pair.server.address());
+        let mut outer = Outer::over(&[&stranger, &pair.server]);
+        let mut theirs = None;
+        let mut thrown_out = None;
+        let mut stream_of_stranger = 0;
+        let mut ended = (false, false);
+        let started = Instant::now();
+        while ended != (true, true) {
+            assert!(started.elapsed() < GIVE_UP, "round {round}: {ended:?}");
+            for event in stranger.drain(4096) {
+                match event.kind {
+                    8 => theirs = Some((event.conn, stranger.open_stream(event.conn))),
+                    2 => {
+                        let (conn, stream) = theirs.expect("dialed");
+                        assert_eq!(host::send(stranger.handle, conn, stream, &[7; 5000]), 5000);
+                    }
+                    4 if event.stream == NO_STREAM => ended.0 = true,
+                    _ => {}
+                }
+            }
+            let batch = read_out(MIN_BATCH, |out| host::poll_batch(pair.server.handle, out));
+            let events = decode(&batch.expect("poll"));
+            let quiet = events.is_empty();
+            for event in events {
+                if let Some(conn) = thrown_out {
+                    assert_eq!((event.kind, event.conn, event.stream), (4, conn, NO_STREAM));
+                    ended.1 = true;
+                    let held = host::consumed(pair.server.handle, conn, stream_of_stranger, 1);
+                    assert_eq!(held, 0, "no credit is held for it");
+                } else if event.kind == 3 {
+                    assert_eq!(pair.server.peer_id(event.conn), Ok(stranger.own_id()));
+                    assert_ne!(pair.server.peer_id(event.conn), Ok(known.clone()));
+                    let server = pair.server.handle;
+                    assert_eq!(host::disconnect(server, event.conn), 0);
+                    assert_eq!(host::disconnect(server, event.conn), 0, "again");
+                    pair.server.consume(&event);
+                    let reopened = host::open_stream(server, event.conn);
+                    assert!(reopened < 0, "no new stream on it");
+                    thrown_out = Some(event.conn);
+                    stream_of_stranger = event.stream;
+                }
+            }
+            if quiet && stranger.idle() && pair.server.idle() {
+                outer.wait(&[&stranger, &pair.server]);
+            }
+        }
+        pair.message(kept, kept_theirs, b"still here");
+    }
+    assert_eq!(host::disconnect(pair.server.handle, 123_456), 0, "unknown");
+    let (ours, theirs) = pair.another_stream();
+    pair.message(ours, theirs, b"and still opens streams");
+}
+
+#[test]
+fn the_new_calls_refuse_unknown_handles() {
+    let bad = Status::BadHandle.code();
+    assert_eq!(host::peer_id(0, 1, &mut [0u8; 64]), bad);
+    assert_eq!(host::finish(0, 1, 0), bad);
+    assert_eq!(host::reset(0, 1, 0), bad);
+    assert_eq!(host::disconnect(0, 1), bad);
+    assert_eq!(host::pending(0), bad);
+}
+
+/// With nothing consumed, the endpoint itself holds back data too. Credit
+/// given just before a disconnect releases some, which must not come out.
+#[test]
+fn disconnecting_with_a_full_receive_window_reports_only_the_end() {
+    let mut pair = Pair::open();
+    let (conn, stream) = pair.client_stream;
+    let chunk = vec![7u8; host::MAX_SEND];
+    let mut quiet = 0;
+    let mut unread = Vec::new();
+    while quiet < 3 {
+        let sent = host::send(pair.client.handle, conn, stream, &chunk);
+        let client = pair.client.drain(4096);
+        let server = pair.server.drain(256 * 1024);
+        let moved = sent > 0 || !client.is_empty() || !server.is_empty();
+        unread.extend(server.into_iter().filter(|event| event.kind == 3));
+        quiet = if moved { 0 } else { quiet + 1 };
+        if !moved {
+            let nodes = [&pair.client, &pair.server];
+            let mut outer = Outer::over(&nodes);
+            outer
+                .poll
+                .poll(&mut outer.events, Some(Duration::from_millis(50)))
+                .expect("outer wait");
+        }
+    }
+    let conn = pair.server_stream.0;
+    pair.server.consume(&unread[0]);
+    assert_eq!(host::disconnect(pair.server.handle, conn), 0);
+    pair.drive(|_, side, event| {
+        if side == Side::Server {
+            assert_eq!((event.kind, event.conn, event.stream), (4, conn, NO_STREAM));
+        }
+        side == Side::Server
+    });
+}
+
+/// The receiver polls but consumes nothing until the sender has closed. The
+/// sender may only see its bytes as gone once the receiver can still get
+/// every one of them.
+#[test]
+fn nothing_is_lost_when_the_receiver_reads_only_after_the_sender_closed() {
+    for size in [1_000, 1_200_000, 2_000_000] {
+        let mut pair = Pair::open();
+        let (conn, stream) = pair.client_stream;
+        let mut unsent = vec![7u8; size];
+        let mut unread = Vec::new();
+        let mut finished = false;
+        let started = Instant::now();
+        while !finished || host::pending(pair.client.handle) == 1 {
+            assert!(started.elapsed() < GIVE_UP, "{size}: never drained");
+            push(&pair.client, pair.client_stream, &mut unsent);
+            if unsent.is_empty() && !finished {
+                assert_eq!(host::finish(pair.client.handle, conn, stream), 0);
+                finished = true;
+            }
+            pair.client.drain(4096);
+            unread.extend(pair.server.drain(64 * 1024));
+            let pending = !finished || host::pending(pair.client.handle) == 1;
+            if pending && pair.client.idle() && pair.server.idle() {
+                pair.outer.wait(&[&pair.client, &pair.server]);
+            }
+        }
+        let Pair { client, server, .. } = pair;
+        drop(client);
+        let mut outer = Outer::over(&[&server]);
+        let mut received = 0;
+        let mut closed = false;
+        while !closed || !unread.is_empty() {
+            assert!(started.elapsed() < GIVE_UP, "{size}: never closed");
+            for event in core::mem::take(&mut unread) {
+                closed |= (event.kind, event.stream) == (4, NO_STREAM);
+                if event.kind == 3 {
+                    received += event.payload.len();
+                    server.consume(&event);
+                }
+            }
+            unread = server.drain(64 * 1024);
+            if unread.is_empty() && !closed {
+                outer.wait(&[&server]);
+            }
+        }
+        assert_eq!(received, size);
+    }
 }

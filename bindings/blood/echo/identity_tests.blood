@@ -1,0 +1,220 @@
+/// Endpoints with their own keys and protocol: who is on the other end, and how streams end.
+namespace echo
+
+priv const LOOPBACK: str = "/ip4/127.0.0.1/udp/0/quic-v1"
+priv const PROTOCOL: str = "/identity-test/1"
+priv const LIMIT_NS: u64 = 10_000_000_000
+
+priv fn seed(n: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..minip2p.SEED_BYTES { out.push(n) }
+    out
+}
+
+/// The peer id at the end of an endpoint's own address.
+priv fn own_id(e: minip2p.Endpoint) -> str needs { minip2p.Native } fails { minip2p.Error, std.NotFound } {
+    let addr = e.addr()?
+    addr[addr.find("/p2p/")? + 5..].clone()
+}
+
+/// What one endpoint has seen so far. Every byte of data is acknowledged at once.
+priv struct Seen {
+    pub batch: minip2p.Batch,
+    pub conn: Option<u64>,
+    pub key: Option<minip2p.StreamKey>,
+    pub text: std.bytes.Bytes,
+    pub finished: bool,
+    /// Something failed on one stream alone.
+    pub stream_failed: bool,
+    pub stream_closed: bool,
+    pub conn_closed: bool,
+}
+
+priv fn Seen.new() -> Seen {
+    Seen {
+        batch: minip2p.Batch.with_capacity(65_536),
+        conn: .None,
+        key: .None,
+        text: std.bytes.Bytes.new(),
+        finished: false,
+        stream_failed: false,
+        stream_closed: false,
+        conn_closed: false,
+    }
+}
+
+priv fn Seen.step(mut s: Seen, mut e: minip2p.Endpoint) needs { minip2p.Native } fails { minip2p.Error, Fault } {
+    while e.poll(mut s.batch)? {
+        let events = s.batch.events()
+        while events.next()? is .Some(event) {
+            match event {
+                .Connected { conn } => { s.conn = .Some(conn) }
+                .ConnectSettled { conn, message, .. } => {
+                    if conn.is_none() { fail Fault.Failed { message: std.text.from_utf8_lossy(message) } }
+                }
+                .StreamOpened { key, .. } => { s.key = .Some(key) }
+                .Data { key, payload } => {
+                    s.text.push_bytes(payload)
+                    e.consumed(key, payload.len())?
+                }
+                .Writable { .. } => {}
+                .RemoteFinished { .. } => { s.finished = true }
+                .StreamClosed { .. } => { s.stream_closed = true }
+                .ConnClosed { .. } => { s.conn_closed = true }
+                .Failed { stream, message, .. } => {
+                    if stream.is_none() { fail Fault.Failed { message: std.text.from_utf8_lossy(message) } }
+                    s.stream_failed = true
+                }
+            }
+        }
+    }
+}
+
+/// Dials `server` and opens a stream, and returns once both sides have it.
+priv fn meet(mut client: minip2p.Endpoint, mut c: Seen, mut server: minip2p.Endpoint, mut s: Seen) -> minip2p.StreamKey needs { minip2p.Native, std.sys.Clock } fails { minip2p.Error, Fault } {
+    let _ = client.connect(server.addr()?)?
+    let end = std.sys.Clock.now() + LIMIT_NS
+    let opening = false
+    while c.key.is_none() || s.key.is_none() {
+        if std.sys.Clock.now() >= end { fail Fault.Stalled }
+        c.step(mut client)?
+        s.step(mut server)?
+        if !opening && c.conn is .Some(conn) {
+            let _ = client.open_stream(conn)?
+            opening = true
+        }
+    }
+    let .Some(key) = c.key else { fail Fault.Closed }
+    key
+}
+
+/// The id seed 1 gives an endpoint that is closed again.
+priv fn earlier_id() -> str needs { minip2p.Native } fails { minip2p.Error, std.NotFound } {
+    let e = minip2p.Endpoint.open_with(seed(1), LOOPBACK, PROTOCOL)?
+    defer e.close()
+    own_id(e)?
+}
+
+test "a seed keeps its peer id, and both sides see the other's" {
+    provide { std.sys.Host, minip2p.Native } {
+        let id = earlier_id()?
+        let client = minip2p.Endpoint.open_with(seed(1), LOOPBACK, PROTOCOL)?
+        defer client.close()
+        let server = minip2p.Endpoint.open_with(seed(2), LOOPBACK, PROTOCOL)?
+        defer server.close()
+        assert own_id(client)? == id
+        let c = Seen.new()
+        let s = Seen.new()
+        let key = meet(mut client, mut c, mut server, mut s)?
+        assert client.peer_id(key.conn)? == own_id(server)?
+        let .Some(theirs) = s.key else { fail Fault.Closed }
+        assert server.peer_id(theirs.conn)? == id
+        let unknown: Option<minip2p.Error> = try { let _ = server.peer_id(12_345)?; .None } catch { e => .Some(e) }
+        assert unknown == .Some(.Native { op: "mp_peer_id", reason: .Gone })
+    }
+}
+
+/// Sends `data` from a new endpoint, and closes it as soon as nothing is pending.
+priv fn deliver(data: [u8], mut server: minip2p.Endpoint, mut s: Seen) needs { minip2p.Native, std.sys.Clock } fails { minip2p.Error, Fault } {
+    let client = minip2p.Endpoint.open_with(seed(1), LOOPBACK, PROTOCOL)?
+    defer client.close()
+    let c = Seen.new()
+    let key = meet(mut client, mut c, mut server, mut s)?
+    if client.send(key, data)? != data.len() { fail Fault.Stalled }
+    client.finish(key)?
+    let end = std.sys.Clock.now() + LIMIT_NS
+    while client.has_pending()? {
+        if std.sys.Clock.now() >= end { fail Fault.Stalled }
+        c.step(mut client)?
+        s.step(mut server)?
+    }
+}
+
+test "a finished stream delivers everything before the endpoint closes" {
+    provide { std.sys.Host, minip2p.Native } {
+        let server = minip2p.Endpoint.open_with(seed(2), LOOPBACK, PROTOCOL)?
+        defer server.close()
+        let s = Seen.new()
+        let data = pattern(200_000)
+        deliver(data, mut server, mut s)?
+        let end = std.sys.Clock.now() + LIMIT_NS
+        while !s.conn_closed && std.sys.Clock.now() < end { s.step(mut server)? }
+        assert s.conn_closed && s.finished
+        assert std.bytes.eq(s.text.view_of(), data)
+    }
+}
+
+test "a reset stream goes quiet here and closes unfinished there" {
+    provide { std.sys.Host, minip2p.Native } {
+        let client = minip2p.Endpoint.open_with(seed(1), LOOPBACK, PROTOCOL)?
+        defer client.close()
+        let server = minip2p.Endpoint.open_with(seed(2), LOOPBACK, PROTOCOL)?
+        defer server.close()
+        let c = Seen.new()
+        let s = Seen.new()
+        let key = meet(mut client, mut c, mut server, mut s)?
+        client.reset(key)?
+        client.reset(key)?
+        let end = std.sys.Clock.now() + LIMIT_NS
+        while !s.stream_closed && std.sys.Clock.now() < end {
+            c.step(mut client)?
+            s.step(mut server)?
+        }
+        assert s.stream_closed && s.stream_failed && !s.finished && !s.conn_closed
+        assert !c.stream_closed && !c.stream_failed && !c.conn_closed
+        // The connection still takes new streams.
+        s.key = .None
+        let again = client.open_stream(key.conn)?
+        while s.key.is_none() && std.sys.Clock.now() < end {
+            c.step(mut client)?
+            s.step(mut server)?
+        }
+        assert s.key.is_some() && again != key
+    }
+}
+
+test "a disconnected stranger is gone and the endpoint still serves others" {
+    provide { std.sys.Host, minip2p.Native } {
+        let server = minip2p.Endpoint.open_with(seed(2), LOOPBACK, PROTOCOL)?
+        defer server.close()
+        let friend = minip2p.Endpoint.open_with(seed(1), LOOPBACK, PROTOCOL)?
+        defer friend.close()
+        let stranger = minip2p.Endpoint.open_with(seed(9), LOOPBACK, PROTOCOL)?
+        defer stranger.close()
+        let trusted = own_id(friend)?
+
+        let x = Seen.new()
+        let s = Seen.new()
+        let _ = meet(mut stranger, mut x, mut server, mut s)?
+        let .Some(unwanted) = s.conn else { fail Fault.Closed }
+        assert server.peer_id(unwanted)? != trusted
+        server.disconnect(unwanted)?
+        let end = std.sys.Clock.now() + LIMIT_NS
+        while !(x.conn_closed && s.conn_closed) && std.sys.Clock.now() < end {
+            x.step(mut stranger)?
+            s.step(mut server)?
+        }
+        assert x.conn_closed && s.conn_closed
+
+        let f = Seen.new()
+        let after = Seen.new()
+        let _ = meet(mut friend, mut f, mut server, mut after)?
+        let .Some(wanted) = after.conn else { fail Fault.Closed }
+        assert server.peer_id(wanted)? == trusted
+    }
+}
+
+test "options that can't work are refused with a reason" {
+    provide { std.sys.Host, minip2p.Native } {
+        let short: Option<minip2p.Error> = try { minip2p.Endpoint.open_with(b"short", LOOPBACK, PROTOCOL)?.close(); .None } catch { e => .Some(e) }
+        assert short == .Some(.Native { op: "mp_open_with", reason: .InvalidArgument })
+        let nameless: Option<minip2p.Error> = try { minip2p.Endpoint.open_with(seed(1), LOOPBACK, "no slash")?.close(); .None } catch { e => .Some(e) }
+        assert nameless == .Some(.Native { op: "mp_open_with", reason: .InvalidArgument })
+        let first = minip2p.Endpoint.open_with(seed(1), LOOPBACK, PROTOCOL)?
+        defer first.close()
+        let addr = first.addr()?
+        let listen = addr[..addr.find("/p2p/")?].clone()
+        let taken: Option<minip2p.Error> = try { minip2p.Endpoint.open_with(seed(2), listen, PROTOCOL)?.close(); .None } catch { e => .Some(e) }
+        assert taken == .Some(.Native { op: "mp_open_with", reason: .Refused })
+    }
+}

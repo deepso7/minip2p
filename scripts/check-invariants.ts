@@ -116,13 +116,13 @@ export const UNSAFE_FILE = "transports/quic/src/socket.rs";
 /** The Blood binding's C ABI boundary. */
 export const UNSAFE_ABI_FILE = "crates/blood-cabi/src/abi.rs";
 /**
- * The only files allowed `unsafe`. The C ABI's 18 uses are 10 `no_mangle`
- * exports, 4 functions that take a pointer, and the 4 blocks that turn those
+ * The only files allowed `unsafe`. The C ABI's 30 uses are 16 `no_mangle`
+ * exports, 6 functions that take a pointer, and the 8 blocks that turn those
  * pointers into slices.
  */
 export const UNSAFE_BUDGETS: ReadonlyMap<string, UnsafeBudget> = new Map([
   [UNSAFE_FILE, { attributes: 1, keywords: 1 }],
-  [UNSAFE_ABI_FILE, { attributes: 1, keywords: 18 }],
+  [UNSAFE_ABI_FILE, { attributes: 1, keywords: 30 }],
 ]);
 const NO_UNSAFE: UnsafeBudget = { attributes: 0, keywords: 0 };
 const UNSAFE_LINT_EXCEPTIONS: ReadonlySet<string> = new Set([

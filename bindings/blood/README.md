@@ -1,6 +1,6 @@
 # minip2p for Blood
 
-A [Blood](https://github.com/anomalyco/blood) 0.0.22 binding for minip2p, and a program that echoes bytes between two peers over loopback QUIC. This is a validation spike for Linux x86-64 and macOS on Apple silicon: endpoints listen on `127.0.0.1` and speak one protocol, `/echo/1`.
+A [Blood](https://github.com/anomalyco/blood) 0.0.22 binding for minip2p, and a program that echoes bytes between two peers over loopback QUIC. It is experimental, for Linux x86-64 and macOS on Apple silicon. `Endpoint.open()` is a loopback endpoint with a fresh key that speaks `/echo/1`; `Endpoint.open_with()` takes your own key, address and protocol.
 
 | Path | What it is |
 | --- | --- |
@@ -17,7 +17,7 @@ Each minip2p release from 0.17.0 on publishes the package, with the Rust library
 blood pkg add github:deepso7/minip2p-blood@v0.17.0 --name minip2p --allow-ffi
 ```
 
-It is experimental. Releases after 0.17.0 run on Linux x86-64 with glibc and on macOS 15 or later on Apple silicon; 0.17.0 is Linux only. The limits above apply: loopback only, `/echo/1` only. [Releasing](../../scripts/README.md#blood-package) describes how it is built and published.
+It is experimental. Releases after 0.17.0 run on Linux x86-64 with glibc and on macOS 15 or later on Apple silicon; 0.17.0 is Linux only and has only `open()`: loopback and `/echo/1`. [Releasing](../../scripts/README.md#blood-package) describes how it is built and published.
 
 ## Run it from this repository
 
@@ -74,12 +74,24 @@ Step 3 skips the empty `poll` that would otherwise follow nearly every batch. St
 - `Failed`, `StreamClosed` and `ConnClosed` name what they are about. Ignore the ones about connections you don't use: anyone can cause a failed handshake.
 - A `Native` error with reason `Gone` means that one stream or connection has ended. `DriveFailed`, from `poll`, is about the whole endpoint.
 - To cancel a wait from another thread, use `Poller.waker`.
+- `finish` ends your writing and leaves reading open. `reset` gives up one stream, `disconnect` one connection. Neither leaves events or credit to deal with, apart from the connection's `ConnClosed`.
+
+### Between machines
+
+```blood
+let endpoint = minip2p.Endpoint.open_with(seed, "/ip4/192.0.2.7/udp/4001/quic-v1", "/my-app/1")?
+```
+
+- **Create the seed once** from 32 secure random bytes, and store it where only the user can read it. It decides the peer id, which is the end of `addr()`.
+- **Anyone who can reach the port can connect.** On `Connected`, compare the whole `peer_id(conn)` with the ids you trust, and `disconnect(conn)` the others. Do it again for each new connection: a peer that reconnects gets a new number and keeps its id. Open streams and use data only on connections that passed.
+- **A dial checks the peer too:** `connect` fails unless the other side proves the id in the address.
 - `Endpoint` is linear, so the compiler insists on `close`. Deregister it, or close the poller, first.
 
 `echo/peer.blood` does all of this.
 
 ## Known limits
 
-- Closing an endpoint drops data the other peer hasn't received yet. To be sure data arrived, have the peer answer before you close.
+- `close` and `disconnect` drop data the other peer hasn't received yet. `finish` your streams and poll until `has_pending()` is `false` first. To be sure the peer also handled it, have it answer.
 - The other peer normally sees a close within a fraction of a second, also in the middle of a transfer. The close is sent once, in one UDP packet: if the packet is lost, or the socket has no room for it, the other peer notices only after the 30-second QUIC idle timeout.
-- There is no half-close, stream reset or per-dial cancellation in the ABI.
+- An endpoint has one listen address and one protocol, and `has_pending` covers all its connections together.
+- There is no per-dial cancellation, relay or peer discovery in the ABI.

@@ -1,6 +1,7 @@
 //! C ABI over the std [`Endpoint`](minip2p::Endpoint) for the Blood binding.
 //!
-//! A validation spike for Linux and macOS: QUIC on loopback and one protocol, `/echo/1`.
+//! Linux and macOS only, and experimental: one QUIC listener and one protocol for each
+//! endpoint.
 //! The contract is `bindings/blood/ABI.md`. `abi` holds the exported
 //! symbols and all of the crate's unsafe code; `host` holds the handle
 //! table, panic containment and drive logic, in safe Rust.

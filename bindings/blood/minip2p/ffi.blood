@@ -6,13 +6,19 @@ namespace minip2p
 /// from any thread.
 pub shareable extern service Native {
     priv fn open() -> u64 = "mp_open"
+    priv fn open_with(seed: [u8], listen: [u8], protocol: [u8]) -> i64 = "mp_open_with"
     priv fn fd(h: u64) -> i32 = "mp_fd"
     priv fn deadline_ms(h: u64) -> i32 = "mp_deadline_ms"
     priv fn addr(h: u64, mut out: [u8]) -> i32 = "mp_addr"
+    priv fn peer_id(h: u64, conn: u64, mut out: [u8]) -> i32 = "mp_peer_id"
     priv fn connect(h: u64, addr: [u8]) -> i64 = "mp_connect"
     priv fn open_stream(h: u64, conn: u64) -> i64 = "mp_open_stream"
     priv fn send(h: u64, conn: u64, stream: u64, data: [u8]) -> i32 = "mp_send"
     priv fn consumed(h: u64, conn: u64, stream: u64, n: u64) -> i32 = "mp_consumed"
+    priv fn finish(h: u64, conn: u64, stream: u64) -> i32 = "mp_finish"
+    priv fn reset(h: u64, conn: u64, stream: u64) -> i32 = "mp_reset"
+    priv fn disconnect(h: u64, conn: u64) -> i32 = "mp_disconnect"
+    priv fn pending(h: u64) -> i32 = "mp_pending"
     priv fn poll_batch(h: u64, mut out: [u8]) -> i32 = "mp_poll_batch"
     priv fn close(h: u64) -> i32 = "mp_close"
 }

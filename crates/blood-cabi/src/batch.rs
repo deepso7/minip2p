@@ -74,6 +74,28 @@ impl Record {
         })
     }
 
+    /// Whether this is the end of a whole connection, and which.
+    pub(crate) fn closed_connection(&self) -> Option<u64> {
+        (self.kind == Kind::Closed && self.stream == NO_STREAM).then_some(self.conn)
+    }
+
+    /// Whether this is about one stream. [`Kind::Connected`] and
+    /// [`Kind::ConnectSettled`] use the field for something else.
+    pub(crate) fn is_of_stream(&self, stream: StreamKey) -> bool {
+        !matches!(self.kind, Kind::Connected | Kind::ConnectSettled)
+            && self.stream != NO_STREAM
+            && self.conn == stream.conn_id().as_u64()
+            && self.stream == stream.stream_id().as_u64()
+    }
+
+    /// Whether this is about something on `conn`, rather than its start, its
+    /// end, or a dial that found it.
+    pub(crate) fn is_within(&self, conn: u64) -> bool {
+        self.conn == conn
+            && !matches!(self.kind, Kind::Connected | Kind::ConnectSettled)
+            && self.closed_connection().is_none()
+    }
+
     /// Queues what the ABI reports for `event`; most events have no record.
     pub(crate) fn push_event(event: EndpointEvent, queue: &mut impl Extend<Self>) {
         let record = match event {

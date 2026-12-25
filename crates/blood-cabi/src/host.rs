@@ -6,17 +6,22 @@
 //! before it reaches the caller and poisons that lock, which leaves the handle
 //! good only for [`close`].
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::os::fd::AsRawFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use minip2p::{ConnectionId, DriverError, Endpoint, PeerAddr, StreamId, StreamKey};
+use minip2p::{
+    BindError, ConnectionId, DriverError, Ed25519Keypair, Endpoint, EndpointEvent, Multiaddr,
+    PeerAddr, PeerId, StreamId, StreamKey,
+};
 
 use crate::batch::{MIN_BATCH, Record, Slot, Writer};
 
 const PROTOCOL: &str = "/echo/1";
 const LISTEN: &str = "/ip4/127.0.0.1/udp/0/quic-v1";
+/// Longest protocol id [`open_with`] takes.
+const MAX_PROTOCOL: usize = 256;
 /// Most endpoints open at once.
 pub(crate) const MAX_HANDLES: usize = 64;
 /// Most bytes one [`send`] offers to the stream; the rest of a longer buffer is
@@ -34,7 +39,7 @@ pub(crate) enum Status {
     BadHandle = -1,
     /// A panic was caught, now or earlier on this handle.
     Panicked = -2,
-    /// A null pointer, or bad UTF-8 or address.
+    /// A null pointer, or a bad seed, protocol id, UTF-8 or address.
     InvalidArgument = -3,
     /// The output buffer is too small.
     BufferTooSmall = -4,
@@ -60,6 +65,16 @@ const DEADLINE_ERROR: i32 = -2;
 struct Host {
     endpoint: Endpoint,
     address: String,
+    /// The one application protocol this endpoint speaks.
+    protocol: String,
+    /// The verified peer of every connection announced, until the caller has
+    /// had the batch with its end.
+    peers: BTreeMap<u64, PeerId>,
+    /// Connections whose end was written out by the last batch.
+    departed: Vec<u64>,
+    /// Connections the caller disconnected that have not ended yet. All that
+    /// is still reported about one is its end.
+    leaving: BTreeSet<u64>,
     /// Records pulled from the endpoint and not written out yet. The
     /// endpoint is driven only once this is empty, which bounds it.
     queue: VecDeque<Record>,
@@ -67,6 +82,72 @@ struct Host {
     /// zero. The endpoint's own count also covers bytes the caller has not
     /// seen: here in `queue`, or still inside the endpoint.
     owed: BTreeMap<StreamKey, usize>,
+}
+
+impl Host {
+    /// Drops the queued records `matches` picks and returns the data bytes
+    /// that were in them, by stream.
+    fn drop_records(&mut self, matches: impl Fn(&Record) -> bool) -> BTreeMap<StreamKey, usize> {
+        let mut dropped = BTreeMap::new();
+        self.queue.retain(|record| {
+            if !matches(record) {
+                return true;
+            }
+            if let Some((stream, bytes)) = record.unwritten_data() {
+                *dropped.entry(stream).or_default() += bytes;
+            }
+            false
+        });
+        dropped
+    }
+
+    /// Gives back credit the caller never will. A stream that a reset already
+    /// settled refuses it, which is as good.
+    fn settle(&mut self, stream: StreamKey, bytes: usize) {
+        if bytes > 0 {
+            drop(self.endpoint.stream_consumed(stream, bytes));
+        }
+    }
+
+    /// Drops everything queued and owed on the streams of `conn`.
+    fn clear_connection(&mut self, conn: u64) {
+        let mut credit = self.drop_records(|record| record.is_within(conn));
+        self.owed.retain(|stream, bytes| {
+            let keep = stream.conn_id().as_u64() != conn;
+            if !keep {
+                *credit.entry(*stream).or_default() += *bytes;
+            }
+            keep
+        });
+        for (stream, bytes) in credit {
+            self.settle(stream, bytes);
+        }
+    }
+
+    /// Drives the endpoint once and queues what it reports.
+    fn pull(&mut self) -> Result<(), Status> {
+        for event in self.endpoint.poll().map_err(|_error| Status::DriveFailed)? {
+            match &event {
+                EndpointEvent::ConnectionEstablished { peer_id, conn_id }
+                | EndpointEvent::ConnectionReplaced {
+                    peer_id,
+                    new: conn_id,
+                    ..
+                } => {
+                    self.peers.insert(conn_id.as_u64(), *peer_id);
+                }
+                _ => {}
+            }
+            Record::push_event(event, &mut self.queue);
+        }
+        for conn in self.leaving.clone() {
+            self.clear_connection(conn);
+        }
+        for conn in self.queue.iter().filter_map(Record::closed_connection) {
+            self.leaving.remove(&conn);
+        }
+        Ok(())
+    }
 }
 
 struct Table {
@@ -137,36 +218,66 @@ fn refused<E>(_error: E) -> Status {
     Status::Refused
 }
 
-fn bind() -> Result<Host, Status> {
-    let mut endpoint = Endpoint::builder()
-        .manual_ack_protocol(PROTOCOL)
-        .listen_on(LISTEN)
-        .map_err(refused)?
-        .bind()
-        .map_err(refused)?;
+fn bind(identity: Option<Ed25519Keypair>, listen: &str, protocol: &str) -> Result<Host, Status> {
+    let listen = listen
+        .parse::<Multiaddr>()
+        .ok()
+        .filter(Multiaddr::is_quic_transport)
+        .ok_or(Status::InvalidArgument)?;
+    let mut builder = Endpoint::builder()
+        .manual_ack_protocol(protocol)
+        .listen_on_multiaddr(&listen)
+        .map_err(|_error| Status::InvalidArgument)?;
+    if let Some(identity) = identity {
+        builder = builder.identity(identity);
+    }
+    let mut endpoint = builder.bind().map_err(|error| match error {
+        BindError::Options(_) | BindError::Swarm(_) => Status::InvalidArgument,
+        _ => Status::Refused,
+    })?;
     let address = endpoint.listen().map_err(refused)?.to_string();
     Ok(Host {
         endpoint,
         address,
+        protocol: protocol.to_owned(),
+        peers: BTreeMap::new(),
+        departed: Vec::new(),
+        leaving: BTreeSet::new(),
         queue: VecDeque::new(),
         owed: BTreeMap::new(),
     })
 }
 
+/// Adds a bound endpoint to the table and returns its handle.
+fn insert(host: Host) -> Result<u64, Status> {
+    let host = Arc::new(Mutex::new(host));
+    with_table(|table| {
+        if table.hosts.len() >= MAX_HANDLES {
+            return Err(Status::Refused);
+        }
+        table.last += 1;
+        table.hosts.insert(table.last, host);
+        Ok(table.last)
+    })
+}
+
 /// See `mp_open`.
 pub(crate) fn open() -> u64 {
-    contain(|| {
-        let host = Arc::new(Mutex::new(bind()?));
-        with_table(|table| {
-            if table.hosts.len() >= MAX_HANDLES {
-                return Err(Status::Refused);
-            }
-            table.last += 1;
-            table.hosts.insert(table.last, host);
-            Ok(table.last)
-        })
-    })
-    .unwrap_or(0)
+    contain(|| insert(bind(None, LISTEN, PROTOCOL)?)).unwrap_or(0)
+}
+
+/// See `mp_open_with`.
+pub(crate) fn open_with(seed: &[u8], listen: &[u8], protocol: &[u8]) -> i64 {
+    id(contain(|| {
+        let seed = seed.try_into().map_err(|_length| Status::InvalidArgument)?;
+        let text = |bytes| core::str::from_utf8(bytes).map_err(|_error| Status::InvalidArgument);
+        let (listen, protocol) = (text(listen)?, text(protocol)?);
+        if protocol.len() > MAX_PROTOCOL || !protocol.starts_with('/') || protocol.contains('\n') {
+            return Err(Status::InvalidArgument);
+        }
+        let identity = Ed25519Keypair::from_secret_key_bytes(seed);
+        insert(bind(Some(identity), listen, protocol)?)
+    }))
 }
 
 /// See `mp_fd`.
@@ -198,6 +309,18 @@ pub(crate) fn address(handle: u64, out: &mut [impl Slot]) -> i32 {
     }))
 }
 
+/// See `mp_peer_id`.
+pub(crate) fn peer_id(handle: u64, conn: u64, out: &mut [impl Slot]) -> i32 {
+    code(with_host(handle, |host| {
+        let peer = host.peers.get(&conn).ok_or(Status::Gone)?.to_string();
+        if Writer::new(out).put(peer.as_bytes()) {
+            Ok(peer.len())
+        } else {
+            Err(Status::BufferTooSmall)
+        }
+    }))
+}
+
 /// See `mp_connect`.
 pub(crate) fn connect(handle: u64, address: &[u8]) -> i64 {
     id(with_host(handle, |host| {
@@ -220,7 +343,7 @@ pub(crate) fn open_stream(handle: u64, conn: u64) -> i64 {
             .peer_id;
         let stream = host
             .endpoint
-            .open_stream(&peer, PROTOCOL)
+            .open_stream(&peer, host.protocol.as_str())
             .map_err(stream_failure)?;
         Ok(stream.stream_id().as_u64())
     }))
@@ -247,6 +370,9 @@ pub(crate) fn send(handle: u64, conn: u64, stream: u64, data: &[u8]) -> i32 {
 /// that much delivered.
 pub(crate) fn consumed(handle: u64, conn: u64, stream: u64, bytes: usize) -> i32 {
     code(with_host(handle, |host| {
+        if host.leaving.contains(&conn) {
+            return Ok(0);
+        }
         let stream = key(conn, stream);
         let owed = host.owed.get(&stream).copied().unwrap_or(0);
         let left = owed.checked_sub(bytes);
@@ -265,6 +391,53 @@ pub(crate) fn consumed(handle: u64, conn: u64, stream: u64, bytes: usize) -> i32
     }))
 }
 
+/// See `mp_finish`.
+pub(crate) fn finish(handle: u64, conn: u64, stream: u64) -> i32 {
+    code(with_host(handle, |host| {
+        host.endpoint
+            .close_stream_write(key(conn, stream))
+            .map_err(stream_failure)?;
+        Ok(0)
+    }))
+}
+
+/// See `mp_reset`.
+///
+/// Abandoning a live stream settles all of it. One that has ended still holds
+/// its slot for the bytes the caller was owed or never saw.
+pub(crate) fn reset(handle: u64, conn: u64, stream: u64) -> i32 {
+    code(with_host(handle, |host| {
+        let stream = key(conn, stream);
+        match host.endpoint.abandon_stream(stream) {
+            Err(error) if !error.is_stream_gone() => return Err(Status::Refused),
+            Ok(()) | Err(_) => {}
+        }
+        let unseen = host.drop_records(|record| record.is_of_stream(stream));
+        let bytes = unseen.values().sum::<usize>() + host.owed.remove(&stream).unwrap_or(0);
+        host.settle(stream, bytes);
+        Ok(0)
+    }))
+}
+
+/// See `mp_disconnect`.
+pub(crate) fn disconnect(handle: u64, conn: u64) -> i32 {
+    code(with_host(handle, |host| {
+        if let Some(info) = host.endpoint.connection_info(ConnectionId::new(conn)) {
+            host.endpoint.disconnect(&info.peer_id).map_err(refused)?;
+            host.leaving.insert(conn);
+        }
+        host.clear_connection(conn);
+        Ok(0)
+    }))
+}
+
+/// See `mp_pending`.
+pub(crate) fn pending(handle: u64) -> i32 {
+    code(with_host(handle, |host| {
+        Ok(usize::from(host.endpoint.has_pending_writes()))
+    }))
+}
+
 /// See `mp_poll_batch`.
 pub(crate) fn poll_batch(handle: u64, out: &mut [impl Slot]) -> i32 {
     code(with_host(handle, |host| {
@@ -272,10 +445,11 @@ pub(crate) fn poll_batch(handle: u64, out: &mut [impl Slot]) -> i32 {
             return Err(Status::BufferTooSmall);
         }
         let (out, _) = out.split_at_mut(out.len().min(MAX_BATCH));
+        for conn in host.departed.drain(..) {
+            host.peers.remove(&conn);
+        }
         if host.queue.is_empty() {
-            for event in host.endpoint.poll().map_err(|_error| Status::DriveFailed)? {
-                Record::push_event(event, &mut host.queue);
-            }
+            host.pull()?;
         }
         let mut writer = Writer::new(out);
         while let Some(record) = host.queue.front_mut() {
@@ -290,6 +464,7 @@ pub(crate) fn poll_batch(handle: u64, out: &mut [impl Slot]) -> i32 {
             if !finished {
                 break;
             }
+            host.departed.extend(record.closed_connection());
             host.queue.pop_front();
         }
         Ok(writer.written())
