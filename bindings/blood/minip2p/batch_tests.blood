@@ -1,0 +1,86 @@
+/// The decoder against hand-built batches. No native call is made here.
+namespace minip2p
+
+priv fn put(mut out: std.bytes.Bytes, kind: u32, conn: u64, stream: u64, payload: [u8]) {
+    out.push_u32_le(kind)
+    out.push_u32_le(payload.len().to_u32())
+    out.push_u64_le(conn)
+    out.push_u64_le(stream)
+    out.push_bytes(payload)
+}
+
+priv fn batch_of(move bytes: std.bytes.Bytes) -> Batch {
+    let len = bytes.len()
+    Batch { bytes, len }
+}
+
+test "events decode in order and unknown kinds are skipped" {
+    let out = std.bytes.Bytes.new()
+    put(mut out, 1, 7, 0, b"")
+    put(mut out, 99, 7, 0, b"later version")
+    put(mut out, 3, 7, 4, b"hello")
+    put(mut out, 3, 7, 0, b"")
+    let batch = batch_of(move out)
+    let events = batch.events()
+    assert events.next()? is .Some(.Connected { conn }) && conn == 7
+    assert events.next()? is .Some(.Data { key, payload }) && key == StreamKey { conn: 7, stream: 4 } && std.bytes.eq(payload, b"hello")
+    assert events.next()? is .Some(.Data { payload, .. }) && payload.len() == 0
+    assert events.next()? is .None
+    assert events.next()? is .None
+}
+
+test "stream 0 is a stream, and only the sentinel means the whole connection" {
+    let out = std.bytes.Bytes.new()
+    put(mut out, 4, 7, 0, b"")
+    put(mut out, 4, 7, NO_STREAM, b"")
+    put(mut out, 5, 0, NO_STREAM, b"failed")
+    let batch = batch_of(move out)
+    let events = batch.events()
+    assert events.next()? is .Some(.StreamClosed { key }) && key == StreamKey { conn: 7, stream: 0 }
+    assert events.next()? is .Some(.ConnClosed { conn }) && conn == 7
+    assert events.next()? is .Some(.Failed { conn, stream, message }) && conn.is_none() && stream.is_none() && std.bytes.eq(message, b"failed")
+}
+
+test "a dial settles apart from the connection it found, and an open names its side" {
+    let out = std.bytes.Bytes.new()
+    put(mut out, 8, 7, 3, b"")
+    put(mut out, 8, 0, 4, b"no route")
+    put(mut out, 2, 7, 0, [1u8])
+    put(mut out, 2, 7, 1, [0u8])
+    put(mut out, 2, 7, 1, b"")
+    let batch = batch_of(move out)
+    let events = batch.events()
+    assert events.next()? is .Some(.ConnectSettled { id, conn, .. }) && id.raw == 3 && conn == .Some(7)
+    assert events.next()? is .Some(.ConnectSettled { id, conn, message }) && id.raw == 4 && conn.is_none() && std.bytes.eq(message, b"no route")
+    assert events.next()? is .Some(.StreamOpened { key, initiated_locally }) && key.stream == 0 && initiated_locally
+    assert events.next()? is .Some(.StreamOpened { key, initiated_locally }) && key.stream == 1 && !initiated_locally
+    let got: Result<bool, Error> = try { .Ok(events.next()?.is_some()) } catch { e => .Err(e) }
+    assert got == .Err(.MalformedBatch)
+}
+
+test "a gone stream and a failed drive are different reasons" {
+    for (code, reason) in [(-5i64, Reason.Refused), (-6i64, Reason.Gone), (-7i64, Reason.DriveFailed)] {
+        let got: Result<u64, Error> = try { .Ok(checked("op", code)?) } catch { e => .Err(e) }
+        assert got == .Err(.Native { op: "op", reason })
+    }
+}
+
+test "every truncation of a record is malformed" {
+    let whole = std.bytes.Bytes.new()
+    put(mut whole, 3, 7, 4, b"hello")
+    for cut in 1..whole.len() {
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(whole.view_range(0, cut))
+        let batch = batch_of(move out)
+        let events = batch.events()
+        let got: Result<bool, Error> = try { .Ok(events.next()?.is_some()) } catch { e => .Err(e) }
+        assert got == .Err(.MalformedBatch)
+    }
+}
+
+test "the sooner timeout wins and none is no limit" {
+    assert sooner(.None, .None) == .None
+    assert sooner(.Some(3), .None) == .Some(3)
+    assert sooner(.None, .Some(4)) == .Some(4)
+    assert sooner(.Some(3), .Some(4)) == .Some(3)
+}

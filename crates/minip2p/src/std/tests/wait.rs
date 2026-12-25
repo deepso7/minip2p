@@ -580,3 +580,22 @@ fn wait_delivers_connect_timeout_with_an_active_driver() {
         other => panic!("expected ConnectSettled Timeout, got {other:?}"),
     }
 }
+
+/// Without a drive a queued event is due at once, whatever the timers say.
+#[test]
+fn poll_timeout_is_zero_until_queued_events_are_taken() {
+    let mut endpoint = quic_endpoint();
+    assert!(endpoint.poll().expect("poll").is_empty());
+    assert_eq!(endpoint.poll_timeout(), None, "idle: only input matters");
+    endpoint
+        .engine
+        .events
+        .push_back(EndpointEvent::ConnectionClosed {
+            peer_id: Keypair::generate_ed25519().peer_id(),
+            conn_id: ConnectionId::new(1),
+            reason: ConnectionCloseReason::Local,
+        });
+    assert_eq!(endpoint.poll_timeout(), Some(Duration::ZERO));
+    assert_eq!(endpoint.poll().expect("poll").len(), 1);
+    assert_eq!(endpoint.poll_timeout(), None);
+}

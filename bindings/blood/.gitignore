@@ -1,0 +1,5 @@
+# Path of the toolchain directory setup.sh created.
+/.toolchain
+# Compiler store and build output.
+/.blood/
+/out/

@@ -1,0 +1,6 @@
+/// `echo`: two minip2p peers in one process, echoing over loopback QUIC.
+Package {
+    name: "echo"
+    entry: "echo.main"
+    deps: [Dep { name: "minip2p", allow_ffi: true }]
+}

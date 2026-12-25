@@ -4,6 +4,10 @@ Breaking changes and their migrations. Release notes for each tag are generated 
 
 ## Unreleased
 
+### Drive a std endpoint from another event loop
+
+On Linux, `Endpoint` and `minip2p_transport::SharedPoll` implement `AsRawFd`: the descriptor is the endpoint's one epoll set, readable while input waits to be collected. With the new `Endpoint::poll_timeout()`, which says how long the host may sleep before the next `poll()`, a foreign event loop can drive an endpoint without blocking in `wait`. Nothing existing changes.
+
 ### A close mid-transfer is no longer held back
 
 A QUIC connection that closed while stream data was still queued (by `close`, a dropped endpoint, or a peer's protocol error) could send no `CONNECTION_CLOSE`: quinn-proto 0.11 holds it back behind a full congestion window or the pacer ([quinn#2785](https://github.com/quinn-rs/quinn/issues/2785)). The peer then waited out its idle timeout (30 s by default). `minip2p-quic` now lifts both limits when a connection closes, whichever `CongestionController` it runs. The close itself stays best effort: UDP can still lose it.

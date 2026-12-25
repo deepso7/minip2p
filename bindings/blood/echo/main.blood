@@ -1,0 +1,98 @@
+/// Two minip2p peers in one process, over loopback QUIC.
+///
+/// `echo` checks every byte of an echoed megabyte. `echo bench` runs the workload in
+/// `bindings/blood/BENCH.md`.
+namespace echo
+
+const ECHO_BYTES: u64 = 1_048_576
+
+const RTT_BYTES: u64 = 64
+const RTT_WARMUP: u64 = 1_000
+const RTT_SAMPLES: u64 = 10_000
+
+const CHUNK_BYTES: u64 = 65_536
+const BULK_WARMUP: u64 = 1_024
+const BULK_CHUNKS: u64 = 4_096
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, minip2p.Native } {
+        let args = std.os.args()
+        let outcome: Result<str, str> = try {
+            if args.len() == 0 {
+                .Ok(echo_once()?)
+            } else if args.len() == 1 && args[0] == "bench" {
+                .Ok(bench()?)
+            } else {
+                .Err("usage: echo [bench]")
+            }
+        } catch {
+            minip2p.Error.OpenFailed => .Err("could not open an endpoint"),
+            minip2p.Error.MalformedBatch => .Err("malformed event batch"),
+            minip2p.Error.Native { op, reason } => .Err("$op: $reason"),
+            std.sys.IoError { path, kind } => .Err("$path: $kind"),
+            fault => .Err("$fault"),
+        }
+        match outcome {
+            .Ok(report) => {
+                std.sys.Stdio.write_out(report) catch { std.sys.IoError { .. } => return 1 }
+                0
+            }
+            .Err(message) => {
+                std.sys.Stdio.eprintln("echo: $message")
+                1
+            }
+        }
+    }
+}
+
+/// Bytes with no short period, so a lost, repeated or moved run can't go unnoticed.
+pub fn pattern(len: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(len)
+    let x: u32 = 0x9E37_79B9
+    for _ in 0..len {
+        x ^= x << 13
+        x ^= x >> 17
+        x ^= x << 5
+        bytes.push((x >> 24).to_u8())
+    }
+    bytes
+}
+
+fn echo_once() -> str needs { minip2p.Native, std.sys.Poll, std.sys.Clock } fails { minip2p.Error, std.sys.IoError, Fault } {
+    let pair = Pair.connect()?
+    defer pair.close()
+    pair.client.expected = pattern(ECHO_BYTES)
+    pair.round_trip()?
+    "echoed $ECHO_BYTES bytes over loopback QUIC, every byte checked\n"
+}
+
+fn bench() -> str needs { minip2p.Native, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { minip2p.Error, std.sys.IoError, Fault } {
+    let pair = Pair.connect()?
+    defer pair.close()
+
+    pair.client.expected = [0x5Au8 for _ in 0..RTT_BYTES]
+    for _ in 0..RTT_WARMUP { pair.round_trip()? }
+    pair.waits = 0
+    let samples: Vec<u64> = Vec.with_capacity(RTT_SAMPLES)
+    for _ in 0..RTT_SAMPLES {
+        let start = std.sys.Clock.now()
+        pair.round_trip()?
+        samples.push(std.sys.Clock.now() - start)
+    }
+    let rtt_waits = pair.waits
+    samples.sort()
+    let p50 = samples[RTT_SAMPLES * 50 / 100].to_f64() / 1_000.0
+    let p99 = samples[RTT_SAMPLES * 99 / 100].to_f64() / 1_000.0
+
+    let chunk: Vec<u8> = [0x5Au8 for _ in 0..CHUNK_BYTES]
+    pair.one_way(chunk, BULK_WARMUP)?
+    pair.waits = 0
+    let start = std.sys.Clock.now()
+    pair.one_way(chunk, BULK_CHUNKS)?
+    let elapsed = std.sys.Clock.now() - start
+    std.sys.Stdio.eprintln("blocking waits while timed: rtt $rtt_waits, bulk ${pair.waits}")
+    let mib = (CHUNK_BYTES * BULK_CHUNKS).to_f64() / 1_048_576.0
+    let rate = mib * 1e9 / elapsed.to_f64()
+
+    "blood rtt_64b_p50_us $p50\nblood rtt_64b_p99_us $p99\nblood bulk_64k_mib_s $rate\n"
+}

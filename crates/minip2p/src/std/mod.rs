@@ -451,24 +451,55 @@ impl Endpoint {
     /// Sleeps until input on any registered source, a `Waker` wake, the
     /// caller's deadline, or the engine's next timer, and dispatches the
     /// transport's share of the readiness. Returns whether it harvested.
-    ///
-    /// The engine's own timers (attempt deadlines, capability drivers) are
-    /// floored at 1 ms, so a driver reporting "due now" without new input
-    /// cannot spin the thread; the swarm's own due work is not.
     fn block(&mut self, deadline: WaitDeadline) -> Result<bool, Error> {
-        let now = self.now();
         let mut budget = deadline.remaining().unwrap_or(MAX_IDLE_WAIT);
-        if let Some(next) = self.engine.swarm_deadline(now) {
-            budget = budget.min(Duration::from_millis(next.millis_until(now)));
-        }
-        if let Some(next) = self.engine.driver_deadline(now) {
-            budget = budget.min(Duration::from_millis(next.millis_until(now).max(1)));
+        if let Some(due) = self.timer_budget() {
+            budget = budget.min(due);
         }
         if budget.is_zero() {
             return Ok(false);
         }
         self.harvest(budget)?;
         Ok(true)
+    }
+
+    /// How long until the engine's next timer; `None` when it has none.
+    ///
+    /// The engine's own timers (attempt deadlines, capability drivers) are
+    /// floored at 1 ms, so a driver reporting "due now" without new input
+    /// cannot spin the thread; the swarm's own due work is not.
+    fn timer_budget(&mut self) -> Option<Duration> {
+        let now = self.now();
+        let swarm = self
+            .engine
+            .swarm_deadline(now)
+            .map(|next| next.millis_until(now));
+        let driver = self
+            .engine
+            .driver_deadline(now)
+            .map(|next| next.millis_until(now).max(1));
+        swarm
+            .into_iter()
+            .chain(driver)
+            .min()
+            .map(Duration::from_millis)
+    }
+
+    /// How long a host that waits outside [`wait`](Self::wait) may idle
+    /// before it must call [`poll`](Endpoint::poll) again: zero while events
+    /// are queued or work is due, `None` when only input can bring more.
+    ///
+    /// It pairs with the endpoint's readiness descriptor (`AsRawFd`, on
+    /// Linux). `poll` until it returns no events and this is not zero, then
+    /// sleep until the descriptor is readable or this long has passed, then
+    /// `poll` again. Any command (`connect`, `send_stream`, ...) can change
+    /// it, so ask again after the last one.
+    pub fn poll_timeout(&mut self) -> Option<Duration> {
+        if self.engine.events.is_empty() {
+            self.timer_budget()
+        } else {
+            Some(Duration::ZERO)
+        }
     }
 
     /// Collects one bounded batch of readiness, blocking up to `timeout`,
@@ -720,6 +751,22 @@ impl Endpoint {
         #[cfg(all(feature = "relay-server", feature = "quic"))]
         let busy = busy || !self.engine.backbone_connections().is_empty();
         busy
+    }
+}
+
+/// The endpoint's one readiness poll, as an epoll descriptor to wait on from
+/// another event loop.
+///
+/// It is readable while a transport or mDNS socket, a finished name lookup,
+/// or a [`WaitHandle`] interrupt waits to be collected, which
+/// [`Endpoint::poll`] does. Use level-triggered interest, and bound every
+/// sleep by [`Endpoint::poll_timeout`], since timers do not show on it. The
+/// endpoint owns the descriptor: never read or close it, and stop waiting on
+/// it before the endpoint is dropped or closed.
+#[cfg(target_os = "linux")]
+impl std::os::fd::AsRawFd for Endpoint {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.platform.poll.as_raw_fd()
     }
 }
 

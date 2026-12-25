@@ -24,3 +24,7 @@ minip2p-core = { path = "../core", version = "0.16.2", default-features = false 
 thiserror = { workspace = true }
 # The shared readiness poll std hosts block on (ADR 0013).
 mio = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# `SourceFd`, to nest the shared poll's descriptor in another epoll set.
+mio = { workspace = true, features = ["os-ext"] }

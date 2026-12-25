@@ -1,0 +1,148 @@
+/// The endpoint: a linear handle the caller drives from its own `std.sys.Poll` loop.
+namespace minip2p
+
+/// Why a native call was refused.
+@derive(Copy, Eq, Show)
+pub enum Reason {
+    /// The library panicked. The endpoint is unusable: close it.
+    Panicked,
+    /// An address that doesn't parse.
+    InvalidArgument,
+    BufferTooSmall,
+    /// This one call can't be done, as when acknowledging more than is owed. The endpoint still works.
+    Refused,
+    /// The stream or connection has ended, perhaps before its event was polled, or never existed.
+    /// Only that stream or connection is affected.
+    Gone,
+    /// [[Endpoint.poll]] could not drive the endpoint, so all of its connections are affected.
+    DriveFailed,
+    /// A code this version doesn't know.
+    Other { code: i64 },
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    /// The native library could not create an endpoint. At most 64 can be open at once.
+    OpenFailed,
+    /// The native function `op` failed.
+    Native { op: str, reason: Reason },
+    /// The native library wrote something that isn't a valid event batch or address.
+    MalformedBatch,
+}
+
+/// A libp2p endpoint listening on a loopback QUIC port. Spend it with [[Endpoint.close]].
+pub linear struct Endpoint { priv handle: u64 }
+
+priv const ADDR_CAPACITY: u64 = 512
+
+priv fn checked(op: str, code: i64) -> u64 fails { Error } {
+    if code >= 0 { return code.to_u64() }
+    let reason: Reason = match code {
+        -2 => .Panicked,
+        -3 => .InvalidArgument,
+        -4 => .BufferTooSmall,
+        -5 => .Refused,
+        -6 => .Gone,
+        -7 => .DriveFailed,
+        _ => .Other { code },
+    }
+    fail .Native { op: op.clone(), reason }
+}
+
+/// Opens an endpoint with a fresh key on `127.0.0.1` and a port the system picks.
+pub fn Endpoint.open() -> Endpoint needs { Native } fails { Error } {
+    let handle = Native.open()
+    if handle == 0 { fail .OpenFailed }
+    Endpoint { handle }
+}
+
+/// Frees the endpoint. Deregister it from any poller first: its descriptor closes too.
+pub fn Endpoint.close(move e: Endpoint) needs { Native } {
+    let Endpoint { handle } = move e
+    // The handle is gone whatever the answer, so there is nothing for a caller to do about it.
+    let _ = Native.close(handle)
+}
+
+/// The address a peer can dial, ending in `/p2p/<peer id>`.
+pub fn Endpoint.addr(e: Endpoint) -> str needs { Native } fails { Error } {
+    let out = std.bytes.Bytes.zeroed(ADDR_CAPACITY)
+    let n = checked("mp_addr", Native.addr(e.handle, mut out.slice_mut(0, ADDR_CAPACITY)).to_i64())?
+    if n > ADDR_CAPACITY { fail .MalformedBatch }
+    out.to_str_range(0, n) catch { std.Malformed { .. } => fail .MalformedBatch }
+}
+
+/// Starts dialing `addr`. One [[Event.ConnectSettled]] with the returned id tells how it went.
+pub fn Endpoint.connect(mut e: Endpoint, addr: str) -> ConnectId needs { Native } fails { Error } {
+    ConnectId { raw: checked("mp_connect", Native.connect(e.handle, addr))? }
+}
+
+/// Starts opening a stream on `conn`. It is ready once [[Event.StreamOpened]] carries the returned
+/// key. [[Event.Failed]] with that key, or the connection closing, means it never will be.
+///
+/// The open first waits for a free stream slot on this side and for the peer to allow another
+/// stream. That wait alone has no limit; agreeing on the protocol afterwards has 30 seconds. Set your
+/// own deadline for the whole open: [[Endpoint.timeout_ns]] doesn't cover the first wait. Giving up
+/// doesn't cancel the open, as there is no stream reset yet: [[Event.StreamOpened]] or
+/// [[Event.Failed]] can still come later, the latter also when the late negotiation times out.
+pub fn Endpoint.open_stream(mut e: Endpoint, conn: u64) -> StreamKey needs { Native } fails { Error } {
+    StreamKey { conn, stream: checked("mp_open_stream", Native.open_stream(e.handle, conn))? }
+}
+
+/// Queues a prefix of `data` and returns its length. `0` is backpressure: poll until
+/// [[Event.Writable]], then send the rest.
+pub fn Endpoint.send(mut e: Endpoint, key: StreamKey, data: [u8]) -> u64 needs { Native } fails { Error } {
+    checked("mp_send", Native.send(e.handle, key.conn, key.stream, data).to_i64())?
+}
+
+/// Returns receive credit for `n` bytes of [[Event.Data]], letting the peer send that many more.
+/// Owed for every byte, handled or dropped, and still accepted after the stream or connection closed.
+/// More than [[Endpoint.poll]] has returned and is still owed fails with [[Reason.Refused]] and
+/// returns nothing.
+pub fn Endpoint.consumed(mut e: Endpoint, key: StreamKey, n: u64) needs { Native } fails { Error } {
+    let _ = checked("mp_consumed", Native.consumed(e.handle, key.conn, key.stream, n).to_i64())?
+}
+
+/// Does pending network work and replaces the contents of `batch` with the events it produced.
+/// Returns `false` once drained: only then may the caller wait.
+pub fn Endpoint.poll(mut e: Endpoint, mut batch: Batch) -> bool needs { Native } fails { Error } {
+    batch.len = 0
+    let capacity = batch.bytes.len()
+    let n = checked("mp_poll_batch", Native.poll_batch(e.handle, mut batch.bytes.slice_mut(0, capacity)).to_i64())?
+    if n > capacity { fail .MalformedBatch }
+    batch.len = n
+    n > 0
+}
+
+/// How long a wait may last before the endpoint must be polled again, counted from
+/// now, in the form `std.sys.Poll.wait` takes. `.None` is no limit.
+pub fn Endpoint.timeout_ns(e: Endpoint) -> Option<u64> needs { Native } fails { Error } {
+    let ms = Native.deadline_ms(e.handle)
+    if ms == -1 { return .None }
+    .Some(checked("mp_deadline_ms", ms.to_i64())? * 1_000_000)
+}
+
+/// Watches the endpoint's readiness descriptor on `poller` under `token`.
+pub fn Endpoint.register(
+    e: Endpoint,
+    mut poller: std.sys.Poller,
+    token: std.sys.Token,
+) needs { Native, std.sys.Poll } fails { Error, std.sys.IoError } {
+    let fd = Native.fd(e.handle)
+    let _ = checked("mp_fd", fd.to_i64())?
+    std.sys.Poll.register(mut poller, fd, token, std.sys.Interest.of(.Readable))?
+}
+
+/// Stops watching the endpoint on `poller`.
+pub fn Endpoint.deregister(
+    e: Endpoint,
+    mut poller: std.sys.Poller,
+) needs { Native, std.sys.Poll } fails { std.sys.IoError } {
+    std.sys.Poll.deregister(mut poller, Native.fd(e.handle))?
+}
+
+/// The shorter of two [[Endpoint.timeout_ns]] answers, for one wait over several endpoints.
+pub fn sooner(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    let .Some(x) = a else { return b }
+    let .Some(y) = b else { return a }
+    .Some(std.num.min(x, y))
+}

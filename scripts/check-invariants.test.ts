@@ -34,6 +34,8 @@ import {
   removeGatedItems,
   stripRust,
   TS_TYPES_FILE,
+  UNSAFE_ABI_FILE,
+  UNSAFE_BUDGETS,
   UNSAFE_FILE,
   wireDecoders,
 } from "./check-invariants.ts";
@@ -248,8 +250,9 @@ describe("async and unsafe", () => {
     pkg("minip2p-a", "crates/a"),
     pkg("minip2p-quic", "transports/quic"),
     pkg("minip2p-nodejs", "crates/nodejs"),
+    pkg("minip2p-blood-cabi", "crates/blood-cabi"),
   ];
-  const files = ["crates/a/src/lib.rs", UNSAFE_FILE];
+  const files = ["crates/a/src/lib.rs", UNSAFE_FILE, UNSAFE_ABI_FILE];
 
   beforeEach(() => {
     write(
@@ -259,6 +262,18 @@ describe("async and unsafe", () => {
     write("crates/a/Cargo.toml", "[lints]\nworkspace = true\n");
     write("transports/quic/Cargo.toml", '[lints.rust]\nunsafe_code = "deny"\n');
     write("crates/nodejs/Cargo.toml", '[lints.rust]\nunsafe_code = "deny"\n');
+    write(
+      "crates/blood-cabi/Cargo.toml",
+      '[lints.rust]\nunsafe_code = "deny"\n'
+    );
+    const abiUses = UNSAFE_BUDGETS.get(UNSAFE_ABI_FILE)?.keywords ?? 0;
+    write(
+      UNSAFE_ABI_FILE,
+      lines(
+        '#![expect(unsafe_code, reason = "a C ABI")]',
+        "unsafe fn f() {}\n".repeat(abiUses)
+      )
+    );
     write(
       UNSAFE_FILE,
       lines(
@@ -307,6 +322,13 @@ describe("async and unsafe", () => {
     appendFileSync(path.join(root, UNSAFE_FILE), "fn h() { unsafe { i() } }\n");
     expect(await run(checkUnsafe(root, pkgs, files))).toEqual([
       `unsafe: ${UNSAFE_FILE} has 2 \`unsafe\` uses, expected 1`,
+    ]);
+  });
+
+  test("the C ABI boundary's budget is exact", async () => {
+    write(UNSAFE_ABI_FILE, "#![expect(unsafe_code)]\nunsafe fn f() {}\n");
+    expect(await run(checkUnsafe(root, pkgs, files))).toEqual([
+      `unsafe: ${UNSAFE_ABI_FILE} has 1 \`unsafe\` uses, expected 18`,
     ]);
   });
 });
