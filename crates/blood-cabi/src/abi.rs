@@ -23,7 +23,7 @@ pub extern "C" fn mp_open() -> u64 {
     host::open()
 }
 
-/// The epoll descriptor to wait on; the handle keeps owning it.
+/// The epoll or kqueue descriptor to wait on; the handle keeps owning it.
 #[unsafe(no_mangle)]
 pub extern "C" fn mp_fd(handle: u64) -> i32 {
     host::fd(handle)

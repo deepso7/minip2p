@@ -4,6 +4,10 @@ Breaking changes and their migrations. Release notes for each tag are generated 
 
 ## Unreleased
 
+### Blood binding and `AsRawFd` on macOS
+
+The Blood package now also runs on macOS 15 or later on Apple silicon, from the same version tag as Linux. Its Linux library moved from `lib/` to `lib/linux-x86_64/`; `blood pkg add` needs no change. `Endpoint` and `minip2p_transport::SharedPoll` implement `AsRawFd` on macOS too, where the descriptor is a kqueue.
+
 ### Install the experimental Blood binding as a package
 
 Releases now also publish the [Blood](https://github.com/anomalyco/blood) binding, with its native library prebuilt, as a version tag in [deepso7/minip2p-blood](https://github.com/deepso7/minip2p-blood). Add it with `blood pkg add github:deepso7/minip2p-blood@v0.17.0 --name minip2p --allow-ffi`. It supports Linux x86-64 with glibc only, and endpoints can only listen on loopback and speak `/echo/1`. Nothing existing changes.

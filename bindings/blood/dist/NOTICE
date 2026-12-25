@@ -1,7 +1,7 @@
 Third-party notices for minip2p for Blood
 =========================================
 
-lib/libminip2p_blood_cabi.a contains the compiled components below. minip2p
+The static libraries in lib contain the compiled components below. minip2p
 itself is under the MIT License in LICENSE. Where a component offers several
 licenses that include MIT, it is used and distributed here under MIT.
 

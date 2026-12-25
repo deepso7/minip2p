@@ -6,9 +6,9 @@
 
 ## Requirements
 
-- Linux on x86-64 with glibc. The library was built on @BUILD_OS@ (glibc @GLIBC@); linking against an older glibc is untested.
+- Linux on x86-64 with glibc, or macOS 15 or later on Apple silicon. The Linux library was built on @BUILD_OS@ (glibc @GLIBC@); linking against an older glibc is untested.
 - Blood @BLOOD@, the version this release is tested with.
-- Clang, `ld.lld` and the GCC runtime library (`libgcc_s`), which Blood uses to link your program.
+- What Blood uses to link your program: on Linux, Clang, `ld.lld` and the GCC runtime library (`libgcc_s`); on macOS, Apple's command line tools (`xcode-select --install`).
 
 ## Install
 
@@ -67,8 +67,9 @@ This repository is generated. Please send issues and changes to [deepso7/minip2p
 | --- | --- |
 | Source | [`@COMMIT@`](https://github.com/deepso7/minip2p/tree/@COMMIT@) |
 | Compiler | `@RUSTC@` |
-| `lib/libminip2p_blood_cabi.a` SHA-256 | `@SHA256@` |
+| `lib/linux-x86_64/libminip2p_blood_cabi.a` SHA-256 | `@SHA256@` |
+| `lib/macos-arm64/libminip2p_blood_cabi.a` SHA-256 | `@MACOS_SHA256@` |
 
-`scripts/package-blood.sh` in that repository builds the library from `crates/blood-cabi` with the locked dependencies, removes its debug information and copies the Blood sources from `bindings/blood/minip2p`.
+`scripts/package-blood.sh` in that repository builds the libraries from `crates/blood-cabi` with the locked dependencies, removes debug information from the Linux one and copies the Blood sources from `bindings/blood/minip2p`.
 
-Licensed under the [MIT License](LICENSE). [NOTICE](NOTICE) has the licenses of the third-party code in the library.
+Licensed under the [MIT License](LICENSE). [NOTICE](NOTICE) has the licenses of the third-party code in the libraries.

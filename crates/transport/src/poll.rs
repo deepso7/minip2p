@@ -414,16 +414,18 @@ impl SharedPoll {
     }
 }
 
-/// The poll's own epoll descriptor, for a host that waits in an event loop
-/// of its own instead of blocking in [`harvest`](SharedPoll::harvest).
+/// The poll's own epoll (Linux) or kqueue (macOS) descriptor, for a host that
+/// waits in an event loop of its own instead of blocking in
+/// [`harvest`](SharedPoll::harvest).
 ///
 /// It is readable while readiness is waiting to be harvested, and a harvest
 /// that leaves nothing behind makes it unreadable again, so it can be nested
-/// in another epoll set or passed to `poll(2)`. Prefer level-triggered
-/// interest: a harvest takes a bounded batch and may leave readiness behind.
+/// in another epoll set or kqueue, or passed to `poll(2)`. Prefer
+/// level-triggered interest: a harvest takes a bounded batch and may leave
+/// readiness behind.
 /// The poll owns the descriptor: only wait on it, and stop before the poll is
 /// dropped. Timers are not visible on it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl std::os::fd::AsRawFd for SharedPoll {
     fn as_raw_fd(&self) -> std::os::fd::RawFd {
         self.poll.as_raw_fd()
@@ -590,9 +592,9 @@ mod tests {
         assert_eq!(first.dispatched, 0, "the waker is nobody's socket");
     }
 
-    /// Whether an epoll set that has just added `fd` reports it readable: a
+    /// Whether an outer poll that has just added `fd` reports it readable: a
     /// fresh registration reports the current level.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn readable(fd: std::os::fd::RawFd) -> bool {
         let mut outer = Poll::new().expect("outer poll");
         outer
@@ -610,7 +612,7 @@ mod tests {
         !events.is_empty()
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn the_descriptor_is_readable_exactly_while_readiness_is_unharvested() {
         use std::os::fd::AsRawFd;

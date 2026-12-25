@@ -8,5 +8,6 @@ Package {
     ffi: Ffi {
         symbols: ["mp_*"]
         linux: Link { libs: ["minip2p_blood_cabi", "gcc_s", "m"] }
+        macos: Link { libs: ["minip2p_blood_cabi"] }
     }
 }

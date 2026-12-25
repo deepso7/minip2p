@@ -3,6 +3,7 @@ set -euo pipefail
 
 BLOOD_VERSION=0.0.22
 BLOOD_SHA256=f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+BLOOD_MACOS_SHA256=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
 LLVM_VERSION=1:21.1.8-6ubuntu1
 DEBS="
 clang-21 792701d9c82e5f237879cc0bda552d8a127ea24b0c7d520e815aff14bd314b03
@@ -17,12 +18,34 @@ RUNTIME_PACKAGES="libedit2 libffi8 libxml2-16"
 here=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 pointer=$here/.toolchain
 
-if [[ $(uname -sm) != "Linux x86_64" ]]; then
-  echo "setup.sh: only Linux x86_64 is supported" >&2
-  exit 1
-fi
+case $(uname -sm) in
+  "Linux x86_64") blood_platform=linux-x86_64 ;;
+  "Darwin arm64")
+    blood_platform=macos-arm64
+    BLOOD_SHA256=$BLOOD_MACOS_SHA256
+    ;;
+  *)
+    echo "setup.sh: only Linux x86_64 and macOS arm64 are supported" >&2
+    exit 1
+    ;;
+esac
+
+check_sha256() {
+  if [[ $blood_platform == macos-arm64 ]]; then
+    shasum -a 256 -c - >/dev/null
+  else
+    sha256sum -c --quiet -
+  fi
+}
 
 check_clang() {
+  if [[ $blood_platform == macos-arm64 ]]; then
+    xcrun clang --version >/dev/null || {
+      echo "setup.sh: install Apple's command line tools with 'xcode-select --install'" >&2
+      return 1
+    }
+    return 0
+  fi
   local libs=$1/clang/usr/lib/x86_64-linux-gnu tool output
   for tool in clang ld.lld; do
     if ! output=$(LD_LIBRARY_PATH=$libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
@@ -45,29 +68,33 @@ mkdir -p "$HOME/tmp"
 root=$(mktemp -d "$HOME/tmp/minip2p-blood-toolchain.XXXXXX")
 trap 'echo "setup.sh: failed, partial files left in $root" >&2' ERR
 trap 'kill %1 2>/dev/null || true' EXIT
-mkdir "$root/debs" "$root/clang" "$root/blood"
+mkdir "$root/blood"
 
-archive=blood-$BLOOD_VERSION-linux-x86_64.tar.gz
+archive=blood-$BLOOD_VERSION-$blood_platform.tar.gz
 curl -fsSL --retry 3 -o "$root/$archive" \
   "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$archive" &
 blood_download=$!
-packages=()
-while read -r package _; do
-  [[ -z $package ]] || packages+=("$package=$LLVM_VERSION")
-done <<<"$DEBS"
-(cd "$root/debs" && apt-get download "${packages[@]}")
+if [[ $blood_platform == linux-x86_64 ]]; then
+  mkdir "$root/debs" "$root/clang"
+  packages=()
+  while read -r package _; do
+    [[ -z $package ]] || packages+=("$package=$LLVM_VERSION")
+  done <<<"$DEBS"
+  (cd "$root/debs" && apt-get download "${packages[@]}")
+  while read -r package sha256; do
+    [[ -n $package ]] || continue
+    deb=$(find "$root/debs" -name "${package}_*.deb")
+    echo "$sha256  $deb" | check_sha256
+    dpkg -x "$deb" "$root/clang"
+  done <<<"$DEBS"
+  rm -r "${root:?}/debs"
+fi
 wait "$blood_download"
 
-echo "$BLOOD_SHA256  $root/$archive" | sha256sum -c --quiet -
+echo "$BLOOD_SHA256  $root/$archive" | check_sha256
 tar -xzf "$root/$archive" -C "$root/blood"
-while read -r package sha256; do
-  [[ -n $package ]] || continue
-  deb=$(find "$root/debs" -name "${package}_*.deb")
-  echo "$sha256  $deb" | sha256sum -c --quiet -
-  dpkg -x "$deb" "$root/clang"
-done <<<"$DEBS"
 
-rm -r "${root:?}/debs" "${root:?}/${archive:?}"
+rm "${root:?}/${archive:?}"
 check_clang "$root"
 touch "$root/.complete"
 echo "$root" >"$pointer"

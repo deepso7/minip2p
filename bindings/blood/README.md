@@ -1,6 +1,6 @@
 # minip2p for Blood
 
-A [Blood](https://github.com/anomalyco/blood) 0.0.22 binding for minip2p, and a program that echoes bytes between two peers over loopback QUIC. This is a validation spike for Linux x86-64: endpoints listen on `127.0.0.1` and speak one protocol, `/echo/1`.
+A [Blood](https://github.com/anomalyco/blood) 0.0.22 binding for minip2p, and a program that echoes bytes between two peers over loopback QUIC. This is a validation spike for Linux x86-64 and macOS on Apple silicon: endpoints listen on `127.0.0.1` and speak one protocol, `/echo/1`.
 
 | Path | What it is |
 | --- | --- |
@@ -17,7 +17,7 @@ Each minip2p release from 0.17.0 on publishes the package, with the Rust library
 blood pkg add github:deepso7/minip2p-blood@v0.17.0 --name minip2p --allow-ffi
 ```
 
-It is experimental and needs Linux x86-64 with glibc. The limits above apply: loopback only, `/echo/1` only. [Releasing](../../scripts/README.md#blood-package) describes how it is built and published.
+It is experimental. Releases after 0.17.0 run on Linux x86-64 with glibc and on macOS 15 or later on Apple silicon; 0.17.0 is Linux only. The limits above apply: loopback only, `/echo/1` only. [Releasing](../../scripts/README.md#blood-package) describes how it is built and published.
 
 ## Run it from this repository
 
@@ -40,7 +40,11 @@ After rebuilding the Rust library, build `out/echo` again: it is linked in stati
 
 `env.sh` looks for the library in `CARGO_TARGET_DIR` if it is set. A relative value counts from the repository root, so run `cargo build` there.
 
-`setup.sh` supports Ubuntu 26.04 on x86-64. It downloads Blood and clang 21 into a new directory under `~/tmp`, installs nothing system-wide, and records the directory in `.toolchain`. The clang packages are pinned to `1:21.1.8-6ubuntu1`: once Ubuntu's archive drops that version, setup fails until `LLVM_VERSION` and the checksums in `setup.sh` are updated.
+`setup.sh` supports Ubuntu 26.04 on x86-64 and macOS on Apple silicon. It downloads Blood into a new directory under `~/tmp`, installs nothing system-wide, and records the directory in `.toolchain`.
+
+On macOS, Blood links with Apple's clang, from `xcode-select --install`. If the linker warns that the library was "built for newer 'macOS' version", rebuild it with `MACOSX_DEPLOYMENT_TARGET=11.0`.
+
+On Ubuntu, `setup.sh` also downloads clang 21. The clang packages are pinned to `1:21.1.8-6ubuntu1`: once Ubuntu's archive drops that version, setup fails until `LLVM_VERSION` and the checksums in `setup.sh` are updated.
 
 Clang also needs `libedit2`, `libffi8` and `libxml2-16` from the system, which a minimal Ubuntu may lack: `sudo apt-get install libedit2 libffi8 libxml2-16`. `setup.sh` runs clang and `ld.lld` each time, also when already set up, and fails if either doesn't start.
 
