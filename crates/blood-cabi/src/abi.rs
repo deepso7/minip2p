@@ -17,6 +17,37 @@ fn plausible<T>(ptr: *const T, len: usize) -> bool {
     !ptr.is_null() && isize::try_from(len).is_ok()
 }
 
+/// Opens an endpoint with the caller's identity, listen address and protocol,
+/// and returns its handle or a negative status.
+///
+/// # Safety
+///
+/// Each pointer must be null or readable for its length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mp_open_with(
+    seed: *const u8,
+    seed_len: usize,
+    listen: *const u8,
+    listen_len: usize,
+    protocol: *const u8,
+    protocol_len: usize,
+) -> i64 {
+    if !plausible(seed, seed_len)
+        || !plausible(listen, listen_len)
+        || !plausible(protocol, protocol_len)
+    {
+        return Status::InvalidArgument.code().into();
+    }
+    // SAFETY: non-null and at most `isize::MAX` bytes, checked above; the
+    // caller promises `seed_len` initialized bytes that do not change meanwhile.
+    let seed = unsafe { core::slice::from_raw_parts(seed, seed_len) };
+    // SAFETY: as for `seed`, with `listen_len` bytes.
+    let listen = unsafe { core::slice::from_raw_parts(listen, listen_len) };
+    // SAFETY: as for `seed`, with `protocol_len` bytes.
+    let protocol = unsafe { core::slice::from_raw_parts(protocol, protocol_len) };
+    host::open_with(seed, listen, protocol)
+}
+
 /// Opens an endpoint and returns its handle, or 0.
 #[unsafe(no_mangle)]
 pub extern "C" fn mp_open() -> u64 {
@@ -51,6 +82,22 @@ pub unsafe extern "C" fn mp_addr(handle: u64, out: *mut u8, cap: usize) -> i32 {
     host::address(handle, out)
 }
 
+/// Writes the verified peer id of a connection and returns its length.
+///
+/// # Safety
+///
+/// `out` must be null or writable for `cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mp_peer_id(handle: u64, conn: u64, out: *mut u8, cap: usize) -> i32 {
+    if !plausible(out, cap) {
+        return Status::InvalidArgument.code();
+    }
+    // SAFETY: non-null and at most `isize::MAX` bytes, checked above; the
+    // caller promises `cap` writable bytes nothing else touches meanwhile.
+    let out = unsafe { core::slice::from_raw_parts_mut(out.cast::<MaybeUninit<u8>>(), cap) };
+    host::peer_id(handle, conn, out)
+}
+
 /// Starts dialing a complete peer address and returns the attempt's id.
 ///
 /// # Safety
@@ -67,7 +114,7 @@ pub unsafe extern "C" fn mp_connect(handle: u64, address: *const u8, len: usize)
     host::connect(handle, address)
 }
 
-/// Starts opening an `/echo/1` stream on a connection and returns its id.
+/// Starts opening a stream on a connection and returns its id.
 #[unsafe(no_mangle)]
 pub extern "C" fn mp_open_stream(handle: u64, conn: u64) -> i64 {
     host::open_stream(handle, conn)
@@ -102,6 +149,30 @@ pub unsafe extern "C" fn mp_send(
 #[unsafe(no_mangle)]
 pub extern "C" fn mp_consumed(handle: u64, conn: u64, stream: u64, bytes: usize) -> i32 {
     host::consumed(handle, conn, stream, bytes)
+}
+
+/// Ends the write side of a stream, behind every byte it accepted.
+#[unsafe(no_mangle)]
+pub extern "C" fn mp_finish(handle: u64, conn: u64, stream: u64) -> i32 {
+    host::finish(handle, conn, stream)
+}
+
+/// Gives up a stream at once, both ways, and everything queued for it.
+#[unsafe(no_mangle)]
+pub extern "C" fn mp_reset(handle: u64, conn: u64, stream: u64) -> i32 {
+    host::reset(handle, conn, stream)
+}
+
+/// Closes one connection at once, and drops everything queued for it.
+#[unsafe(no_mangle)]
+pub extern "C" fn mp_disconnect(handle: u64, conn: u64) -> i32 {
+    host::disconnect(handle, conn)
+}
+
+/// Whether accepted bytes or finishes are still on their way: 1 or 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn mp_pending(handle: u64) -> i32 {
+    host::pending(handle)
 }
 
 /// Drives the endpoint once if nothing is queued and writes event records.

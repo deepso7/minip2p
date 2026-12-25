@@ -328,7 +328,7 @@ describe("async and unsafe", () => {
   test("the C ABI boundary's budget is exact", async () => {
     write(UNSAFE_ABI_FILE, "#![expect(unsafe_code)]\nunsafe fn f() {}\n");
     expect(await run(checkUnsafe(root, pkgs, files))).toEqual([
-      `unsafe: ${UNSAFE_ABI_FILE} has 1 \`unsafe\` uses, expected 18`,
+      `unsafe: ${UNSAFE_ABI_FILE} has 1 \`unsafe\` uses, expected 30`,
     ]);
   });
 });

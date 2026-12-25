@@ -12,6 +12,10 @@ The Blood package now also runs on macOS 15 or later on Apple silicon, from the 
 
 Releases now also publish the [Blood](https://github.com/anomalyco/blood) binding, with its native library prebuilt, as a version tag in [deepso7/minip2p-blood](https://github.com/deepso7/minip2p-blood). Add it with `blood pkg add github:deepso7/minip2p-blood@v0.17.0 --name minip2p --allow-ffi`. It supports Linux x86-64 with glibc only, and endpoints can only listen on loopback and speak `/echo/1`. Nothing existing changes.
 
+### Blood endpoints with their own identity, address and protocol
+
+`Endpoint.open_with(seed, listen, protocol)` in the Blood binding takes a lasting Ed25519 seed, a QUIC listen address and a protocol, so Blood programs can connect machines and keep their peer id across restarts. `peer_id` names the verified peer of a connection, `finish` ends one direction of a stream, `reset` and `disconnect` give up a stream or a connection, and `has_pending` tells whether anything is still being sent. Nothing existing changes.
+
 ### Send borrowed bytes without copying what is not accepted
 
 `Endpoint::try_send_slice(stream, &[u8])` is `try_send_stream` for borrowed bytes: it returns how many the stream accepted, and over QUIC copies only those. `Transport::send_slice` and `SwarmCore::send_slice` carry it down. The transport method has a default that copies into `send_stream`, so existing transports keep working; one that wraps another transport should forward it. Nothing existing changes.

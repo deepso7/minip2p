@@ -204,7 +204,7 @@ test "an echo still queued when the client finishes writing is delivered" {
         pair.client.expected = pattern(16 * 1_048_576)
         let sent = clog_unread(mut pair)?
         assert pair.client.received < sent
-        // A Blood peer can't half-close, so the event is handed over directly.
+        // Finishing for real would close this pair, so the event is handed over directly.
         let .Some(served) = pair.server.key else { fail Fault.Closed }
         remote_finished(mut pair.server, served)
         let _ = pair.server.step()?

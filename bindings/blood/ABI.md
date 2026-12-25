@@ -8,14 +8,20 @@ All functions are `extern "C"`. Handles, connection ids and stream ids are `u64`
 
 | Function | Result |
 | --- | --- |
+| `mp_open_with(seed, seed_len, listen, listen_len, protocol, protocol_len) -> i64` | handle, or a negative code. `seed`: 32 bytes, an Ed25519 secret key. `listen`: a QUIC multiaddress with an IP. `protocol`: `/` and at most 255 more bytes, no line break |
 | `mp_open() -> u64` | handle, 0 on failure. Fresh key, QUIC on 127.0.0.1 UDP port 0, protocol `/echo/1` |
 | `mp_fd(h) -> i32` | borrowed epoll (Linux) or kqueue (macOS) fd, level-triggered readable when there is socket work. Do not close or read it |
 | `mp_deadline_ms(h) -> i32` | ms until the next drive; -1 infinite, 0 now, -2 error |
 | `mp_addr(h, out, cap) -> i32` | byte count of the dialable UTF-8 address (with `/p2p/<id>`, no NUL) |
+| `mp_peer_id(h, conn: u64, out, cap) -> i32` | byte count of the connection's verified peer id, as in `mp_addr`, no NUL |
 | `mp_connect(h, ptr, len) -> i64` | connect id (at least 1) of the started dial; event kind 8 answers it |
 | `mp_open_stream(h, conn: u64) -> i64` | stream id (0 is valid) of the started open; usable from event kind 2 on, which may never come |
 | `mp_send(h, conn: u64, stream: u64, ptr, len) -> i32` | accepted bytes, may be short; 0 = backpressure |
 | `mp_consumed(h, conn: u64, stream: u64, n) -> i32` | 0; returns receive credit for n bytes that kind-3 records have returned |
+| `mp_finish(h, conn: u64, stream: u64) -> i32` | 0; ends this side's writing behind every accepted byte. Once per stream |
+| `mp_reset(h, conn: u64, stream: u64) -> i32` | 0; gives the stream up in both directions |
+| `mp_disconnect(h, conn: u64) -> i32` | 0; closes the connection |
+| `mp_pending(h) -> i32` | 1 while accepted bytes or finishes are on their way, on any connection, else 0 |
 | `mp_poll_batch(h, out, cap) -> i32` | bytes written; 0 = drained |
 | `mp_close(h) -> i32` | 0; the handle is dead afterwards |
 
@@ -25,9 +31,9 @@ Negative results are errors:
 | --- | --- |
 | -1 | unknown or closed handle |
 | -2 | internal panic; the handle is good only for `mp_close`. Also every `mp_deadline_ms` failure |
-| -3 | invalid argument: null pointer, bad UTF-8 or address |
+| -3 | invalid argument: null pointer, bad UTF-8, address, seed or protocol |
 | -4 | output buffer too small |
-| -5 | this one call was refused (stream still opening, more credit than is owed); the endpoint still works |
+| -5 | this one call was refused (stream still opening, more credit than is owed); the endpoint still works. From `mp_open_with`: the address can't be bound, or 64 handles are open |
 | -6 | the stream or connection has ended or never existed; nothing else is affected. Its kind-4 event may still be queued. `mp_consumed`, and `mp_send` with `len = 0`, return 0 instead |
 | -7 | `mp_poll_batch` only: driving the endpoint failed, which concerns all its connections. Queued events are kept for the next call |
 
@@ -45,14 +51,15 @@ Negative results are errors:
 | 4 | closed | id | id, or 2^64-1 for the whole connection | empty |
 | 5 | error | id, or 0 for no particular one | id, or 2^64-1 for no particular one | UTF-8 message |
 | 6 | stream has room again after a short send | id | id | empty |
-| 7 | the remote finished its write side (this ABI can't, so a Blood peer never does) | id | id | empty |
+| 7 | the remote finished its write side; every byte came before this | id | id | empty |
 | 8 | dial settled | id, or 0 when the dial failed | **connect id** | empty, or a UTF-8 message when the dial failed |
 
 Skip any unknown kind by its `payload_len`. Connection ids are never 0; stream ids can be.
 
 - **Every successful `mp_connect` gets exactly one kind 8.** Kind 1 is separate: it announces a new connection once, before the kind 8 of the dial that made it. Dialing an already connected peer gives a kind 8 with the existing connection and no kind 1. The connection may have closed again by the time its kind 8 is read; its kind 4 then comes first, and opening a stream on it returns -6.
 - **An open can wait without limit, with no event, for its stream to start.** The stream first needs a free slot on this side (unsettled streams hold theirs, see `mp_consumed`) and stream credit from the peer. Only that wait is unlimited, and `mp_deadline_ms` does not account for it. Once the stream has both, it has 30 s to agree on the protocol. The open then ends in one kind 2, or in a kind 5 with its stream id. If its connection closes first, that ends it instead.
-- **Set your own deadline for every open.** Giving up does not cancel it, as there is no stream reset yet: its kind 2 or kind 5 can still arrive later, including a kind 5 for a negotiation that started after you gave up and then timed out.
+- **Set your own deadline for every open**, and give up with `mp_reset`. Without it the open goes on: its kind 2 or kind 5 can still arrive later, including a kind 5 for a negotiation that started after you gave up and then timed out.
+- **A kind 4 for a stream or its connection without a kind 7 for the stream means it was cut off:** bytes may be missing. A kind 5 for the stream can come first, saying that the peer stopped reading.
 - Both sides may open at once: match kind 2 by the pair (`conn`, `stream`), as stream ids repeat across connections.
 - **Kind 5 can be about a connection never announced**, such as an inbound handshake that failed. Ignore ids you don't use, or any stranger can end your session.
 
@@ -60,7 +67,7 @@ Skip any unknown kind by its `payload_len`. Connection ids are never 0; stream i
 
 1. Call `mp_poll_batch` and handle every record it wrote.
 2. Call `mp_deadline_ms`; 0 means go to 1.
-3. If step 1 wrote any records, or a command (`mp_connect`, `mp_send`, `mp_consumed`, ...) ran since, go to 1. Other endpoints on the same thread can have their turn first.
+3. If step 1 wrote any records, or a command (`mp_connect`, `mp_send`, `mp_consumed`, `mp_disconnect`, ...) ran since, go to 1. Other endpoints on the same thread can have their turn first.
 4. Wait for `mp_fd` to be readable or for the deadline, whichever is first, then go to 1.
 
 **Wait only after `mp_poll_batch` returned 0 with no command since.** A nonzero deadline after a batch only means that another call right away would most likely return 0. It is not permission to wait.
@@ -70,8 +77,13 @@ Skip any unknown kind by its `payload_len`. Connection ids are never 0; stream i
 - **`mp_poll_batch` needs `cap >= 280`**, else -4. Use 64 KiB or more for throughput. It runs at most one drive per call. One data chunk may be split over several kind-3 records.
 - **`mp_send` offers at most 256 KiB to the stream per call**, and never keeps your buffer after it returns. Keep calling until everything is accepted or it returns 0. Only then does a kind-6 event follow. On a working handle `len = 0` returns 0 and sends nothing, without looking at the ids: it is 0 for an ended or unknown stream too, so it can't test whether a stream is alive.
 - **`mp_consumed` is required.** Kind-3 data is not acknowledged by `mp_poll_batch`; an unacknowledged stream stalls its sender after one receive window. The credit is owed for dropped bytes too, and **after a kind 4**: a closed stream or connection keeps its slot until every delivered byte is returned, and the endpoint refuses new ones once the slots run out. Once an ended stream's bytes are all returned, further calls return 0 and do nothing, as do calls for a stream or connection that never existed: on a working handle `mp_consumed` never returns -6. Only bytes that `mp_poll_batch` has written to your buffer are owed: a chunk's tail still queued for the next batch is not. Returning more than is owed on a stream that is open or has unreturned bytes, queued ones included, is -5 and returns nothing.
+- **`mp_peer_id` is about identity, not permission.** The peer proved that it holds the key behind the id, but any key will do: the caller decides whom to trust. The id is known from the connection's kind 1 until the `mp_poll_batch` after the one that returned its kind 4; before and after that the result is -6. Connection ids are never reused, so a peer that reconnects has a new one.
+- **Call `mp_finish` once per stream.** A second call can still return 0, but then queues a kind 5 for the stream, saying that its write side is already closed.
+- **After `mp_reset` no batch has a record about the stream**, and after `mp_disconnect` the only one about the connection is its kind 4. Until then, a dial that found that connection settles as failed. Records already queued are dropped. Their credit and all that the caller owed is settled, so don't call `mp_consumed` for it; for bytes of the batch being handled it is harmless and returns 0. Both calls return 0 and do nothing for a stream or connection that has ended or never existed.
+- **To close without losing bytes, let the side that receives last close.** `mp_finish` the stream. The peer reads up to its kind 7, then answers, with data or only its own `mp_finish`. Close once you have read the answer up to its kind 7. The side that answered does not close: it polls until the connection's kind 4, with a deadline. If its answer matters, the other side has to confirm it first.
+- **`mp_pending` = 0 means nothing is left to send, not that it arrived.** A lost connection drops its bytes at once, and its kind 4 can come in a later batch. A close can also cut off bytes that the peer's endpoint has acknowledged but holds back because its program has not returned enough credit (more than one receive window, 1.25 MB): that peer gets a kind 4 for the connection without a kind 7 for the stream. No event reports the change to 0, so ask after `mp_poll_batch` and before waiting. A peer that stops reading can hold it at 1, so set a deadline.
 - **`mp_deadline_ms` is relative to the call**, so call it right before waiting.
 - **Remove the fd from any outer epoll set or kqueue before `mp_close`.** At most 64 handles are open at once.
 - Calls are thread safe: one handle's calls run one at a time, different handles run in parallel.
 - **`mp_close` does not wait for calls running on other threads.** New calls get -1 at once. Running ones finish normally, and only when the last returns are the endpoint, its socket and its fd freed and its peers told. To be sure of that when `mp_close` returns, join the other threads first.
-- **`mp_close` aborts.** Accepted bytes the peer has not received yet are dropped: to be sure data arrived, have the peer answer at application level before closing. QUIC's close is sent at once, also in the middle of a transfer, and the peer reports kind 4 with `stream = 2^64-1` about 0.1 s after it next runs (it waits out QUIC's closing period). The close is one UDP packet, sent once. If it is lost, or the socket has no room for it at that moment, the peer notices only at its 30 s idle timeout.
+- **`mp_close` and `mp_disconnect` abort.** Bytes the peer's program has not read yet can be lost: have it answer first, as above. QUIC's close is sent at once, also in the middle of a transfer, and the peer reports kind 4 with `stream = 2^64-1` about 0.1 s after it next runs (it waits out QUIC's closing period). The close is one UDP packet, sent once. If it is lost, or the socket has no room for it at that moment, the peer notices only at its 30 s idle timeout.

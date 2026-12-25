@@ -6,10 +6,11 @@ namespace minip2p
 pub enum Reason {
     /// The library panicked. The endpoint is unusable: close it.
     Panicked,
-    /// An address that doesn't parse.
+    /// An address that doesn't parse, or a seed or protocol that [[Endpoint.open_with]] can't use.
     InvalidArgument,
     BufferTooSmall,
     /// This one call can't be done, as when acknowledging more than is owed. The endpoint still works.
+    /// From [[Endpoint.open_with]], the address can't be used now, as when its port is taken.
     Refused,
     /// The stream or connection has ended, perhaps before its event was polled, or never existed.
     /// Only that stream or connection is affected.
@@ -30,10 +31,14 @@ pub enum Error {
     MalformedBatch,
 }
 
-/// A libp2p endpoint listening on a loopback QUIC port. Spend it with [[Endpoint.close]].
+/// A libp2p endpoint listening on one QUIC port. Spend it with [[Endpoint.close]].
 pub linear struct Endpoint { priv handle: u64 }
 
 priv const ADDR_CAPACITY: u64 = 512
+priv const PEER_ID_CAPACITY: u64 = 128
+
+/// The length of the seed [[Endpoint.open_with]] takes.
+pub const SEED_BYTES: u64 = 32
 
 priv fn checked(op: str, code: i64) -> u64 fails { Error } {
     if code >= 0 { return code.to_u64() }
@@ -56,18 +61,46 @@ pub fn Endpoint.open() -> Endpoint needs { Native } fails { Error } {
     Endpoint { handle }
 }
 
-/// Frees the endpoint. Deregister it from any poller first: its descriptor closes too.
+/// Opens an endpoint with a lasting identity on an address and protocol of the caller's choice.
+///
+/// - `seed` is an Ed25519 secret key: [[SEED_BYTES]] bytes from a secure random source. The same seed
+///   always gives the same peer id. Whoever has it can pose as this endpoint, so keep it private.
+/// - `listen` is a QUIC address with an IP, such as `/ip4/127.0.0.1/udp/0/quic-v1`. Port 0 picks a free
+///   one. Any address but loopback lets others reach this endpoint, and every peer that proves some key
+///   gets connected: check [[Endpoint.peer_id]] before trusting one.
+/// - `protocol` is the one protocol to speak, such as `/my-app/1`: a slash, then at most 255 bytes
+///   without a line break. A peer that doesn't speak it can connect but not open a stream.
+pub fn Endpoint.open_with(seed: [u8], listen: str, protocol: str) -> Endpoint needs { Native } fails { Error } {
+    Endpoint { handle: checked("mp_open_with", Native.open_with(seed, listen, protocol))? }
+}
+
+/// Frees the endpoint, dropping whatever the peer hasn't read: see [[Endpoint.finish]] for how not to. Deregister it from any poller first: its descriptor closes too.
 pub fn Endpoint.close(move e: Endpoint) needs { Native } {
     let Endpoint { handle } = move e
     // The handle is gone whatever the answer, so there is nothing for a caller to do about it.
     let _ = Native.close(handle)
 }
 
-/// The address a peer can dial, ending in `/p2p/<peer id>`.
+/// The address a peer can dial, ending in `/p2p/<peer id>`. For an endpoint listening on every
+/// interface, such as `/ip4/0.0.0.0/...`, put a real IP in place of the zeros first.
 pub fn Endpoint.addr(e: Endpoint) -> str needs { Native } fails { Error } {
     let out = std.bytes.Bytes.zeroed(ADDR_CAPACITY)
     let n = checked("mp_addr", Native.addr(e.handle, mut out.slice_mut(0, ADDR_CAPACITY)).to_i64())?
     if n > ADDR_CAPACITY { fail .MalformedBatch }
+    out.to_str_range(0, n) catch { std.Malformed { .. } => fail .MalformedBatch }
+}
+
+/// The peer id at the other end of `conn`, in the same text as in [[Endpoint.addr]]. The peer proved
+/// that it holds the key, whichever side dialed. Nothing else about it is checked: compare the whole id
+/// with the ones you trust, and [[Endpoint.disconnect]] the rest.
+///
+/// Known from [[Event.Connected]] on, for every stream of `conn` too, and until the poll after the one
+/// that returned its [[Event.ConnClosed]]. Later, or for an unknown `conn`, fails with [[Reason.Gone]].
+/// A peer that reconnects gets a new `conn` with the same id.
+pub fn Endpoint.peer_id(e: Endpoint, conn: u64) -> str needs { Native } fails { Error } {
+    let out = std.bytes.Bytes.zeroed(PEER_ID_CAPACITY)
+    let n = checked("mp_peer_id", Native.peer_id(e.handle, conn, mut out.slice_mut(0, PEER_ID_CAPACITY)).to_i64())?
+    if n > PEER_ID_CAPACITY { fail .MalformedBatch }
     out.to_str_range(0, n) catch { std.Malformed { .. } => fail .MalformedBatch }
 }
 
@@ -81,9 +114,9 @@ pub fn Endpoint.connect(mut e: Endpoint, addr: str) -> ConnectId needs { Native 
 ///
 /// The open first waits for a free stream slot on this side and for the peer to allow another
 /// stream. That wait alone has no limit; agreeing on the protocol afterwards has 30 seconds. Set your
-/// own deadline for the whole open: [[Endpoint.timeout_ns]] doesn't cover the first wait. Giving up
-/// doesn't cancel the open, as there is no stream reset yet: [[Event.StreamOpened]] or
-/// [[Event.Failed]] can still come later, the latter also when the late negotiation times out.
+/// own deadline for the whole open: [[Endpoint.timeout_ns]] doesn't cover the first wait. To give up,
+/// call [[Endpoint.reset]]. Otherwise [[Event.StreamOpened]] or [[Event.Failed]] can still come later,
+/// the latter also when the late negotiation times out.
 pub fn Endpoint.open_stream(mut e: Endpoint, conn: u64) -> StreamKey needs { Native } fails { Error } {
     StreamKey { conn, stream: checked("mp_open_stream", Native.open_stream(e.handle, conn))? }
 }
@@ -100,6 +133,52 @@ pub fn Endpoint.send(mut e: Endpoint, key: StreamKey, data: [u8]) -> u64 needs {
 /// returns nothing.
 pub fn Endpoint.consumed(mut e: Endpoint, key: StreamKey, n: u64) needs { Native } fails { Error } {
     let _ = checked("mp_consumed", Native.consumed(e.handle, key.conn, key.stream, n).to_i64())?
+}
+
+/// Ends this side's writing on `key`, behind every byte [[Endpoint.send]] took. Send what it didn't
+/// take first. The peer sees [[Event.RemoteFinished]] after the last byte, and can still send.
+/// Once both sides have finished, both get [[Event.StreamClosed]].
+///
+/// To close without losing bytes, let the side that receives last close. The peer reads up to
+/// [[Event.RemoteFinished]], then answers, with data or only by finishing its own side. That proves it has
+/// every byte. Nothing else does, [[Endpoint.has_pending]] included. Close after reading the answer up to
+/// its [[Event.RemoteFinished]]. The side that answered waits for [[Event.ConnClosed]] instead, with a
+/// deadline.
+///
+/// Call it once per stream. A second call can succeed, but then causes an [[Event.Failed]] for `key`.
+pub fn Endpoint.finish(mut e: Endpoint, key: StreamKey) needs { Native } fails { Error } {
+    let _ = checked("mp_finish", Native.finish(e.handle, key.conn, key.stream).to_i64())?
+}
+
+/// Gives up on `key` at once, in both directions, also while it's still opening. No later poll returns
+/// an event about it, and it owes no more [[Endpoint.consumed]]. Undelivered bytes are lost. The peer sees
+/// [[Event.StreamClosed]] without [[Event.RemoteFinished]], unless this side had finished, and before it
+/// [[Event.Failed]] for that stream if it was still writing. Other streams carry on. Does nothing to a stream that has ended.
+pub fn Endpoint.reset(mut e: Endpoint, key: StreamKey) needs { Native } fails { Error } {
+    let _ = checked("mp_reset", Native.reset(e.handle, key.conn, key.stream).to_i64())?
+}
+
+/// Closes `conn` and all its streams at once, dropping undelivered bytes like [[Endpoint.close]]. The
+/// only later event about it is its [[Event.ConnClosed]], and it owes no more [[Endpoint.consumed]].
+/// A dial that found `conn` but hasn't been reported yet, or is made before that event, fails.
+/// Other connections carry on. Does nothing to a connection that has ended.
+///
+/// The peer may dial again: it then gets a new connection, to be checked again.
+pub fn Endpoint.disconnect(mut e: Endpoint, conn: u64) needs { Native } fails { Error } {
+    let _ = checked("mp_disconnect", Native.disconnect(e.handle, conn).to_i64())?
+}
+
+/// Whether bytes or finishes are still on their way out, on any connection.
+///
+/// `false` means that nothing is left to send, not that it arrived. A lost connection drops its bytes, and
+/// its [[Event.ConnClosed]] can come in a later poll. A close can also cut off bytes that reached the
+/// peer's endpoint, if its program hasn't made room for them with [[Endpoint.consumed]]: it then sees the
+/// end without [[Event.RemoteFinished]].
+///
+/// No event tells when it changes, so ask after each poll, before waiting. A peer that stops reading
+/// can hold it at `true`: set a deadline.
+pub fn Endpoint.has_pending(e: Endpoint) -> bool needs { Native } fails { Error } {
+    checked("mp_pending", Native.pending(e.handle).to_i64())? > 0
 }
 
 /// Does pending network work and replaces the contents of `batch` with the events it produced.

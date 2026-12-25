@@ -13,7 +13,8 @@ pub struct StreamKey { pub conn: u64, pub stream: u64 }
 @derive(Copy)
 pub enum Event {
     /// A new connection, whichever side dialed it. Dialing a peer that is already connected makes
-    /// none: wait for [[Event.ConnectSettled]] to learn how a dial went.
+    /// none: wait for [[Event.ConnectSettled]] to learn how a dial went. [[Endpoint.peer_id]] says who
+    /// it is.
     Connected { conn: u64 },
     /// The one answer to a dial. `conn` is the connection to use, new or not. It is `.None` when
     /// the dial failed, and `message` then says why, in UTF-8.
@@ -29,8 +30,11 @@ pub enum Event {
     Writable { key: StreamKey },
     /// The peer finished writing. This side can still send.
     RemoteFinished { key: StreamKey },
+    /// The stream is over. Without a [[Event.RemoteFinished]] before it, the peer cut it off and bytes may
+    /// be missing.
     StreamClosed { key: StreamKey },
-    /// The connection and all its streams are gone.
+    /// The connection and all its streams are gone. Of a stream without [[Event.RemoteFinished]], bytes may
+    /// be missing.
     ConnClosed { conn: u64 },
     /// Something failed on `conn`, or on just its `stream`; the rest of the endpoint works on. It may
     /// be a connection never announced, such as a stranger's failed handshake. `.None` is no particular
