@@ -44,6 +44,25 @@ test "an idle pair sleeps instead of spinning, and still works after" {
     }
 }
 
+test "one step handles everything a small batch leaves queued" {
+    provide { std.sys.Host, minip2p.Native } {
+        let pair = Pair.connect()?
+        defer pair.close()
+        pair.client.expected = pattern(1_024)
+        pair.round_trip()?
+        // Each poll now returns at most 256 bytes of the payload; the rest stays due at once.
+        pair.server.batch = minip2p.Batch.with_capacity(minip2p.MIN_BATCH_CAPACITY)
+        pair.server.received = 0
+        assert pair.client.send(pair.client.expected)? == 1_024
+        let end = std.sys.Clock.now() + 5 * SECOND
+        while pair.server.received == 0 && std.sys.Clock.now() < end {
+            let _ = pair.client.step()?
+            let _ = pair.server.step()?
+        }
+        assert pair.server.received == 1_024
+    }
+}
+
 test "another task cancels a wait through a waker" {
     provide { std.sys.Host, minip2p.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
         let pair = Pair.connect()?

@@ -1497,6 +1497,22 @@ impl Transport for QuicTransport {
         result
     }
 
+    fn send_slice(
+        &mut self,
+        id: ConnectionId,
+        stream_id: StreamId,
+        data: &[u8],
+    ) -> Result<usize, TransportError> {
+        let conn = self
+            .connections
+            .get_mut(&id)
+            .ok_or(TransportError::ConnectionNotFound { id })?;
+
+        let result = conn.send_slice(stream_id, data, &mut self.pending_events);
+        self.service(id, Instant::now());
+        result
+    }
+
     fn close_stream_write(
         &mut self,
         id: ConnectionId,

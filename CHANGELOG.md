@@ -4,6 +4,10 @@ Breaking changes and their migrations. Release notes for each tag are generated 
 
 ## Unreleased
 
+### Send borrowed bytes without copying what is not accepted
+
+`Endpoint::try_send_slice(stream, &[u8])` is `try_send_stream` for borrowed bytes: it returns how many the stream accepted, and over QUIC copies only those. `Transport::send_slice` and `SwarmCore::send_slice` carry it down. The transport method has a default that copies into `send_stream`, so existing transports keep working; one that wraps another transport should forward it. Nothing existing changes.
+
 ### Drive a std endpoint from another event loop
 
 On Linux, `Endpoint` and `minip2p_transport::SharedPoll` implement `AsRawFd`: the descriptor is the endpoint's one epoll set, readable while input waits to be collected. With the new `Endpoint::poll_timeout()`, which says how long the host may sleep before the next `poll()`, a foreign event loop can drive an endpoint without blocking in `wait`. Nothing existing changes.

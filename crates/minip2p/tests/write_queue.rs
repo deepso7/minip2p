@@ -88,6 +88,7 @@ fn a_queued_write_completes_on_writable_and_the_fin_waits_for_it() {
             unsent: vec![8].into()
         }
     );
+    assert_eq!(writer.try_send_slice(stream, &[8]).expect("try"), 0);
 
     writer.close_stream_write(stream).expect("close write");
     let closing = writer
@@ -100,6 +101,10 @@ fn a_queued_write_completes_on_writable_and_the_fin_waits_for_it() {
     assert!(!closing.is_retryable() && !closing.is_stream_gone());
     assert!(matches!(
         writer.try_send_stream(stream, vec![3]),
+        Err(DriverError::Swarm(SwarmError::WriteClosed { .. }))
+    ));
+    assert!(matches!(
+        writer.try_send_slice(stream, &[3]),
         Err(DriverError::Swarm(SwarmError::WriteClosed { .. }))
     ));
 
@@ -414,6 +419,34 @@ fn a_bare_write_waiting_on_writable_is_woken_after_the_queue_drains() {
         }
     }
     assert!(!unsent.is_empty());
+}
+
+/// Over TCP, whose transport has no borrowed path of its own.
+#[test]
+fn a_borrowed_bare_write_resends_its_tail_on_writable() {
+    let mut reader = bind(0);
+    let mut writer = bind(PAYLOAD);
+    let stream = open(&mut writer, &mut reader);
+    let payload = payload();
+
+    let mut sent = writer.try_send_slice(stream, &payload).expect("try");
+    assert!(0 < sent && sent < PAYLOAD, "a prefix is accepted: {sent}");
+    let mut received = Vec::new();
+    let deadline = Instant::now() + BACKSTOP;
+    while received.len() < PAYLOAD {
+        assert!(Instant::now() < deadline, "stalled at {}", received.len());
+        if let Some(EndpointEvent::StreamWritable { stream: s, .. }) = next(&mut writer)
+            && s == stream
+        {
+            sent += writer
+                .try_send_slice(stream, &payload[sent..])
+                .expect("resend");
+        }
+        if let Some(EndpointEvent::StreamData { data, .. }) = next(&mut reader) {
+            received.extend_from_slice(&data);
+        }
+    }
+    assert!(received == payload, "every byte arrives once, in order");
 }
 
 /// A write-side close between the queue's completion and the wakeup it

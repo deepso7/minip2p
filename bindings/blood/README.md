@@ -48,8 +48,11 @@ Nothing calls back into Blood. The caller drives each endpoint:
 
 1. `provide { std.sys.Host, minip2p.Native }` at the root.
 2. `Endpoint.open()`, then `register` it on a `std.sys.Poll` queue.
-3. `poll(mut batch)` until it returns `false`, handling `batch.events()` each time.
-4. `std.sys.Poll.wait` for at most `timeout_ns()`, then go to 3. With several endpoints on one queue, combine their timeouts with `minip2p.sooner`.
+3. `poll(mut batch)` every endpoint once. If it returns `true`, handle all of `batch.events()`, then `poll` that endpoint again right away only if `timeout_ns()` is `.Some(0)`.
+4. If any `poll` returned `true`, or you called `send`, `consumed` or another command since, go to 3.
+5. `std.sys.Poll.wait` for at most `timeout_ns()`, then go to 3. With several endpoints on one queue, combine their timeouts with `minip2p.sooner`.
+
+Step 3 skips the empty `poll` that would otherwise follow nearly every batch. Step 4 makes that safe: never wait straight after a batch or a command, whatever `timeout_ns()` says.
 
 - `send` may take only part of the data. `0` means the stream is full: wait for `Writable`.
 - `connect` and `open_stream` return ids at once. Match them against `ConnectSettled`, which answers every dial exactly once, and `StreamOpened`. `Connected` only announces new connections, so redialing a connected peer doesn't cause one.

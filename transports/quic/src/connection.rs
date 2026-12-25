@@ -6,6 +6,7 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io;
 use std::mem;
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -1129,8 +1130,47 @@ impl QuicConnection {
         data: Bytes,
         events: &mut Vec<TransportEvent>,
     ) -> Result<(), TransportError> {
+        let retain =
+            |queued: Range<usize>| PendingStreamWrite::data(data.slice(queued), data.len());
+        let accepted = self.write(stream_id, &data, retain, events)?;
+        if accepted < data.len() {
+            return Err(TransportError::Full {
+                id: self.id,
+                stream_id,
+                unsent: data.slice(accepted..),
+            });
+        }
+        Ok(())
+    }
+
+    /// [`Self::send_stream`] for borrowed bytes, copying only what it
+    /// accepts. Returns how many bytes that was; fewer than `data` holds is
+    /// its `Full`.
+    pub(crate) fn send_slice(
+        &mut self,
+        stream_id: StreamId,
+        data: &[u8],
+        events: &mut Vec<TransportEvent>,
+    ) -> Result<usize, TransportError> {
+        let retain = |queued: Range<usize>| {
+            let counted = queued.len();
+            let bytes = Bytes::copy_from_slice(data.get(queued).unwrap_or_default());
+            PendingStreamWrite::data(bytes, counted)
+        };
+        self.write(stream_id, data, retain, events)
+    }
+
+    /// Writes what the engine takes now, queues what fits of the rest as
+    /// `retain` makes it outlive the call, and returns the bytes accepted.
+    fn write(
+        &mut self,
+        stream_id: StreamId,
+        data: &[u8],
+        retain: impl FnOnce(Range<usize>) -> PendingStreamWrite,
+        events: &mut Vec<TransportEvent>,
+    ) -> Result<usize, TransportError> {
         if data.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         let raw = stream_id.as_u64();
         self.reject_if_closing()?;
@@ -1148,7 +1188,7 @@ impl QuicConnection {
             0
         } else {
             let room = self.wt.as_ref().map_or(usize::MAX, WtSession::data_room);
-            let offer = data.get(..room).unwrap_or(&data);
+            let offer = data.get(..room).unwrap_or(data);
             match self.conn.send_stream(engine_stream(raw)).write(offer) {
                 Ok(written) => {
                     if let Some(wt) = self.wt.as_mut() {
@@ -1181,20 +1221,12 @@ impl QuicConnection {
             self.pending_write_bytes += queued;
             let queue = self.queue_mut(raw);
             queue.pending += queued;
-            queue.writes.push_back(PendingStreamWrite::data(
-                data.slice(direct..accepted),
-                data.len(),
-            ));
+            queue.writes.push_back(retain(direct..accepted));
         }
         if accepted < data.len() {
             self.writable_armed.insert(raw);
-            return Err(TransportError::Full {
-                id: self.id,
-                stream_id,
-                unsent: data.slice(accepted..),
-            });
         }
-        Ok(())
+        Ok(accepted)
     }
 
     /// Bytes stream `raw` may still queue: the smaller of what is left of

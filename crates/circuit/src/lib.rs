@@ -1030,6 +1030,22 @@ impl<T: Transport, E: EntropySource> Transport for CircuitTransport<T, E> {
             })
     }
 
+    fn send_slice(
+        &mut self,
+        id: ConnectionId,
+        stream_id: StreamId,
+        data: &[u8],
+    ) -> Result<usize, TransportError> {
+        if !id.is_circuit() {
+            return self.inner.send_slice(id, stream_id, data);
+        }
+        match self.send_stream(id, stream_id, Bytes::copy_from_slice(data)) {
+            Ok(()) => Ok(data.len()),
+            Err(TransportError::Full { unsent, .. }) => Ok(data.len().saturating_sub(unsent.len())),
+            Err(error) => Err(error),
+        }
+    }
+
     fn close_stream_write(
         &mut self,
         id: ConnectionId,

@@ -187,7 +187,9 @@ mod bench {
             Ok(elapsed)
         }
 
-        /// Drains both endpoints; sleeps once neither has work.
+        /// Polls each endpoint at least once, and again after events only if
+        /// it is due at once. Sleeps only after turns without any event, so
+        /// input that arrives after a skipped poll is read by the next turn.
         fn turn(&mut self) -> Result<()> {
             let mut handled = false;
             for side in [Side::Server, Side::Client] {
@@ -199,6 +201,9 @@ mod bench {
                     handled = true;
                     for event in events {
                         self.handle(side, event)?;
+                    }
+                    if self.endpoint(side).poll_timeout() != Some(Duration::ZERO) {
+                        break;
                     }
                 }
             }

@@ -11,9 +11,7 @@ use std::os::fd::AsRawFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use minip2p::{
-    Bytes, ConnectionId, DriverError, Endpoint, PeerAddr, SendOutcome, StreamId, StreamKey,
-};
+use minip2p::{ConnectionId, DriverError, Endpoint, PeerAddr, StreamId, StreamKey};
 
 use crate::batch::{MIN_BATCH, Record, Slot, Writer};
 
@@ -21,8 +19,8 @@ const PROTOCOL: &str = "/echo/1";
 const LISTEN: &str = "/ip4/127.0.0.1/udp/0/quic-v1";
 /// Most endpoints open at once.
 pub(crate) const MAX_HANDLES: usize = 64;
-/// Most bytes one [`send`] copies, so a caller retrying a large payload
-/// against a full stream does not copy all of it each time.
+/// Most bytes one [`send`] offers to the stream; the rest of a longer buffer is
+/// left for later calls. The caller's buffer is never retained.
 pub(crate) const MAX_SEND: usize = 256 * 1024;
 
 /// Most bytes one [`poll_batch`] writes: the largest count it can return.
@@ -235,14 +233,9 @@ pub(crate) fn send(handle: u64, conn: u64, stream: u64, data: &[u8]) -> i32 {
         if data.is_empty() {
             return Ok(0);
         }
-        match host
-            .endpoint
-            .try_send_stream(key(conn, stream), Bytes::copy_from_slice(data))
-            .map_err(stream_failure)?
-        {
-            SendOutcome::Accepted => Ok(data.len()),
-            SendOutcome::Full { unsent } => Ok(data.len().saturating_sub(unsent.len())),
-        }
+        host.endpoint
+            .try_send_slice(key(conn, stream), data)
+            .map_err(stream_failure)
     }))
 }
 

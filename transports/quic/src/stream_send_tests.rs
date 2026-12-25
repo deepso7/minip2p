@@ -497,6 +497,92 @@ fn partially_written_queue_drains_once_the_stream_is_writable() {
     assert_eq!(connection.queued_stream_count(), 0);
 }
 
+/// A borrowed write accepts exactly what an owned one does, keeps nothing of
+/// the caller's buffer, and wakes the caller for each tail it left.
+///
+/// Each turn blocks on the peer's socket until the server's next datagram,
+/// with a timeout so engine timers still run when none comes.
+#[test]
+fn a_borrowed_write_keeps_its_own_copy_and_wakes_for_the_tail() {
+    let payload: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+
+    let mut owned = server_with_queue(4_000);
+    let (_owned_peer, owned_id) = accept(&mut owned, &mut [], small_stream_window);
+    let owned_stream = owned.open_stream(owned_id).expect("open");
+    let Err(TransportError::Full { unsent, .. }) =
+        owned.send_stream(owned_id, owned_stream, Bytes::from(payload.clone()))
+    else {
+        panic!("a write past the queue cap must be Full");
+    };
+
+    let mut server = server_with_queue(4_000);
+    let (mut peer, id) = accept(&mut server, &mut [], small_stream_window);
+    let stream = server.open_stream(id).expect("open");
+    let mut buffer = payload.clone();
+    let mut sent = server.send_slice(id, stream, &buffer).expect("send");
+    buffer.fill(0xff);
+    assert_eq!(sent, payload.len() - unsent.len());
+    assert_eq!(pending_write_bytes(&server, id), 4_000);
+    assert_eq!(server.send_slice(id, stream, &payload[sent..]), Ok(0));
+    assert_eq!(server.send_slice(id, stream, &[]), Ok(0));
+
+    let writable = TransportEvent::StreamWritable {
+        id,
+        stream_id: stream,
+    };
+    peer.socket
+        .set_read_timeout(Some(Duration::from_millis(5)))
+        .expect("read timeout");
+    let mut probe = [0u8; 65_535];
+    let mut received = Vec::new();
+    let start = Instant::now();
+    loop {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "stalled at {sent} sent, {} received",
+            received.len()
+        );
+        peer.pump();
+        let woken = server.poll(now()).expect("poll").contains(&writable);
+        if woken {
+            assert!(sent < payload.len(), "woken with nothing left to send");
+            buffer.copy_from_slice(&payload);
+            let accepted = server
+                .send_slice(id, stream, &buffer[sent..])
+                .expect("resend");
+            buffer.fill(0xff);
+            assert!(accepted > 0, "a woken stream takes bytes");
+            sent += accepted;
+            if sent == payload.len() {
+                server.close_stream_write(id, stream).expect("fin");
+            }
+        }
+        peer.pump();
+        let (data, fin) = peer.read(stream.as_u64());
+        received.extend(data);
+        if fin {
+            break;
+        }
+        peer.service();
+        peer.socket.set_nonblocking(false).expect("blocking");
+        if let Err(error) = peer.socket.peek_from(&mut probe) {
+            assert!(
+                matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ),
+                "waiting for the server: {error}"
+            );
+        }
+        peer.socket.set_nonblocking(true).expect("nonblocking");
+    }
+    assert!(received == payload, "every byte arrives, in order");
+    assert!(matches!(
+        server.send_slice(id, stream, b"late"),
+        Err(TransportError::StreamSendFailed { .. } | TransportError::StreamNotFound { .. })
+    ));
+}
+
 /// Fills the server's whole 4,000-byte queue from stream `filler` and arms
 /// the second stream too, neither able to drain: the peer grants 1,000 bytes
 /// per stream and never reads.

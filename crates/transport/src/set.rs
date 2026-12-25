@@ -356,6 +356,15 @@ impl Transport for TransportSet {
         self.for_id(id)?.send_stream(id, stream_id, data)
     }
 
+    fn send_slice(
+        &mut self,
+        id: ConnectionId,
+        stream_id: StreamId,
+        data: &[u8],
+    ) -> Result<usize, TransportError> {
+        self.for_id(id)?.send_slice(id, stream_id, data)
+    }
+
     fn close_stream_write(
         &mut self,
         id: ConnectionId,
@@ -653,6 +662,16 @@ mod tests {
             Ok(())
         }
 
+        fn send_slice(
+            &mut self,
+            _id: ConnectionId,
+            _stream_id: StreamId,
+            data: &[u8],
+        ) -> Result<usize, TransportError> {
+            self.record("send_slice");
+            Ok(data.len())
+        }
+
         fn close_stream_write(
             &mut self,
             _id: ConnectionId,
@@ -820,6 +839,7 @@ mod tests {
         set.open_stream(id).expect("open");
         set.send_stream(id, stream, Bytes::from_static(&[1]))
             .expect("send");
+        assert_eq!(set.send_slice(id, stream, &[1, 2]), Ok(2));
         set.close_stream_write(id, stream).expect("close write");
         set.reset_stream(id, stream).expect("reset");
         set.close(id).expect("close");
@@ -829,6 +849,7 @@ mod tests {
             vec![
                 "open_stream",
                 "send_stream",
+                "send_slice",
                 "close_stream_write",
                 "reset_stream",
                 "close"
