@@ -103,9 +103,9 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-          - runner: macos-26
+          - runner: macos-26-intel
             target: x86_64-apple-darwin
-          - runner: macos-26
+          - runner: macos-26-intel
             target: aarch64-apple-darwin
           - runner: windows-latest
             target: x86_64-pc-windows-msvc
@@ -483,7 +483,7 @@ jobs:
   ios-native:
     name: Build iOS release artifacts
     needs: verify-release
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 60
     defaults:
       run:
