@@ -91,14 +91,23 @@ fn open_node(seed: [u8]) -> minip2p.Endpoint needs { minip2p.Native } fails { mi
 | Listens on | `127.0.0.1`, QUIC, a free port | one QUIC address | each `with_listen`, QUIC, WebTransport or TCP |
 | Protocols | `/echo/1` | one | each `with_protocol`, or none |
 | Events | `batch.events()` | `batch.events()` | `batch.all_events()` |
-| On failure | `Error.OpenFailed` | a `Reason` | a `Reason` and a message |
+| On failure | `Error.OpenFailed` | a `Reason` | a `Reason`, a message and a cause |
 
 - An endpoint needs a listen address, and can only dial over a transport that it also listens on. Add a TCP address to dial TCP.
 - `with_listen_default()` listens for QUIC on every IPv4 and IPv6 interface, each on a free port. Don't combine it with QUIC addresses of your own.
 - `listen_addrs()` returns every address with the peer id, and `addr()` the first. Put a real IP in place of a `0.0.0.0` before you give one to a peer.
 - `open_stream(conn)` opens a stream for the first protocol, `open_stream_on(conn, protocol)` for any of them.
 - Browsers can connect to `/ip4/0.0.0.0/udp/4001/quic-v1/webtransport`. It shares its port with the QUIC address. The endpoint makes its own certificate, whose hash is in the address, and replaces it every 13 days: on `ListenAddressesChanged`, give browsers the new address. `with_webtransport_certificate` uses the certificate of your domain instead.
-- Settings are checked only when the endpoint opens. `ConfigError.message` then says which one is wrong. After a later call fails, `last_error()` can say more.
+- Settings are checked only when the endpoint opens. `ConfigError.message` then says which one is wrong. For later calls, see [Errors](#errors).
+
+### Errors
+
+- **Opening:** `ConfigError.cause` is for your program to act on, `message` for people to read. `AddressInUse`, `AddressNotAvailable` and `PermissionDenied` are about your `with_listen` addresses, and `TooManyEndpoints` means that 64 are open. For `Other`, read the message.
+- **Later calls:** an `Error.Native` has only a `Reason`. `last_error()` says more in words, and `last_driver_error()` as a value, such as `.Swarm { error: .RemoteDoesNotSupport }`. It is `.None` if no driver error was behind the failure, as for an address that doesn't parse or a connection that is gone.
+- **Ask right after the failure**, before you close the endpoint. Both are about the last call on it that failed: the next failure replaces them, but a success doesn't clear them. So they never tell whether a call failed.
+- **Trying again:** if `error.is_retryable()`, the stream is full: make the same call again after its `Writable`. Other errors need something else first. For `StreamNotReady`, wait for `StreamOpened`. For `ResourceExhausted`, wait until something has ended, such as a connection. After `RemoteDoesNotSupport`, trying again won't help. A `send` that returns less than you gave it, or 0, hasn't failed.
+- **`ListenerFailed`** has a `TransportError` in `error`, such as `.Io { kind }`. The listener keeps trying by itself: wait for `ListenerRecovered`.
+- **Closing:** each of `report.errors` has an `error`, a `DriverError`, and a `message`. `report.outcome` alone says how the close went: a peer that couldn't be told is among the errors too. Like all event data, the messages last only until the next poll.
 
 ### Events
 
