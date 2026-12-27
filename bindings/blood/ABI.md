@@ -37,7 +37,7 @@ Negative results are errors:
 | -4 | output buffer too small |
 | -5 | this one call was refused (stream still opening, more credit than is owed); the endpoint still works. From `mp_open_with`: the address can't be bound, or 64 handles are open |
 | -6 | the stream or connection has ended or never existed; nothing else is affected. Its kind-4 event may still be queued. `mp_consumed`, and `mp_send` with `len = 0`, return 0 instead |
-| -7 | `mp_poll_batch` only: driving the endpoint failed, which concerns all its connections. Queued events are kept for the next call. Operation `0x0101` says why |
+| -7 | `mp_poll_batch` only: driving the endpoint failed, which concerns all its connections. Queued events are kept for the next call. Operations `0x0101` and `0x0114` say why |
 | -8 | a portable endpoint was used on another thread than the one that opened it |
 
 ## Event batch
@@ -131,18 +131,27 @@ Causes 1 to 3 are only about `0x0201` and `0x0202`, not about a mesh or mDNS soc
 | `0x0703` | `rx_buffer: u32, tx_buffer: u32, backlog: u32, max_sockets: u32, connect_timeout_ms`: optional `u64`, `first_port: u16, last_port: u16`: the TCP sockets. `SmoltcpConfig` in `transports/tcp` describes them |
 | `0x0704` | `rx_payload_bytes: u32, tx_payload_bytes: u32, packet_slots: u32`: mDNS's buffers. -3 unless `0x0603` turns mDNS on |
 
-Two more types:
+Three more types:
 
 - `path`: a `u8`: 0 direct, 1 direct by hole punching, 2 relayed, and then `relay: str`, the relay's peer id, 255 any other. Only the side that dialed has 1; the other has 0.
 - `identity`: `protocol_version`: optional `str`, `agent_version`: optional `str`, `public_key`: optional bytes, `observed_addr`: optional `str`, `listen_addrs`: list of `str`, `protocols`: list of `str`. All of it is what the peer claims, without addresses that don't parse.
+- `driver_error`: `family: u8, code: u8, io: u8`, as below.
+
+| Family | `code` |
+| --- | --- |
+| 1 swarm | 1 not connected, 2 protocol not registered, 3 reserved protocol, 4 a deadline of 0, 5 the peer does not support the protocol, 6 stream not found, 7 the stream is still opening, 8 the ping could not start, 9 this side's writing has ended, 10 full. 0 any other |
+| 2 transport | 1 invalid address, 2 no listen address, 3 a listen address that peers can't use, 4 no random bytes, 5 I/O, with `io`, 6 a limit is reached, 7 unsupported, 8 connection not found, 9 connection closed, 10 connection in the wrong state, 11 listening failed, with `io`, 12 a dial could not start, 13 stream not found, 14 stream exists already, 15 full, 16 more acknowledged than is owed, 17 sending failed, 18 finishing failed, 19 resetting failed, 20 closing failed, 21 driving the transport failed. 0 any other |
+| 3 the stream is full, 4 a defect in the library, 5 no random bytes, 255 any other | 0 |
+
+`io` is 0 but for codes 5 and 11 of family 2, where it is 1 not found, 2 permission denied, 3 address in use, 4 address not available, 5 network unreachable, 6 host unreachable, 7 connection refused, 8 connection reset, 9 connection aborted, 10 not connected, 11 broken pipe, 12 would block, 13 invalid input, 14 timed out, 15 interrupted, 16 unsupported, 17 out of memory, 0 any other. After a "full", kind 6 says when to try again.
 
 ### Operations
 
-After an error other than -4, operation `0x0101` returns the reason. After -4 nothing has changed: call again with a larger `out`. Input left over is -3.
+After an error, operation `0x0101` returns the reason and `0x0114` the driver error behind it, until the next one replaces both. That goes for every function above that takes a handle, `mp_poll_batch` included, but not for -1, -2, -4, -8, a null pointer, or `mp_fd`. After -4 nothing has changed: call again with a larger `out`. Input left over is -3.
 
 | Op | Input | Result |
 | --- | --- | --- |
-| `0x0101` | none | why the handle's last failure happened, of `mp_call` or a -7 of `mp_poll_batch`: UTF-8, no length before it |
+| `0x0101` | none | why the handle's last failed call failed: UTF-8, no length before it |
 | `0x0102` | none | `u64`: the `cap` that `mp_poll_batch` needs for the next queued record, 0 without one |
 | `0x0103` | `conn: u64, protocol: str` | `u64`: stream id, as `mp_open_stream` for any registered protocol |
 | `0x0105` | list of `str`: addresses of one peer | `u64`: connect id, as `mp_connect`. Dials all of them at once. -3 for none, or for several peers |
@@ -159,6 +168,7 @@ After an error other than -4, operation `0x0101` returns the reason. After -4 no
 | `0x0111` | `conn: u64, stream: u64` | `pending: bool, finishing: bool`: whether `0x0110` holds something for the stream, and whether an `mp_finish` waits |
 | `0x0112` | none | `u64`: bytes that `0x0110` holds on all streams |
 | `0x0113` | `ms: u64` | none; closes the endpoint in an orderly way, blocking for at most `ms`. A portable endpoint doesn't wait. See below |
+| `0x0114` | none | the `driver_error` behind that failure, all 0 if it was something else, such as input that can't be used |
 | `0x0201` | none | list of `str`: every dialable address |
 | `0x0202` | none | list of `str`: every address the sockets are bound to, without the peer id |
 | `0x0203` | `chain: bytes, key: bytes` | none; replaces the certificate of setting `0x0205`. -5 without one, -3 for one that can't be used; both keep the old one |
@@ -169,7 +179,7 @@ After an error other than -4, operation `0x0101` returns the reason. After -4 no
 
 **After `0x0113` the handle only has its last events left, ending with kind 29.** Call `mp_poll_batch` until it returns 0, then `mp_close`. `mp_fd` closes with the endpoint, so remove it from any poller first. Until `mp_close`:
 
-- `mp_poll_batch`, `mp_addr`, `mp_peer_id` and operations `0x0101`, `0x0102` and `0x0703` still work.
+- `mp_poll_batch`, `mp_addr`, `mp_peer_id` and operations `0x0101`, `0x0102`, `0x0114` and `0x0703` still work.
 - `mp_consumed` returns 0 and does nothing. `mp_deadline_ms` is 0 while events are left, then -1.
 - Everything else is -1.
 
@@ -194,9 +204,9 @@ A configured endpoint has more kinds, and its kind 2 has the protocol's UTF-8 af
 | 26 | the peer stopped reading; a kind 5 is next | id | id | `code: u64` |
 | 27 | a dial that the endpoint started by itself failed | 0 | 2^64-1 | `conn: u64, address: str, reason: str` |
 | 28 | the cause of the kind 5 right after it | as that one | as that one | `kind: u8`: 0 transport, 1 negotiation, 2 Identify, 3 ping, 4 Identify rejected, 5 stream not opened, 6 protocol not supported, 7 other; `peer`: optional `str` |
-| 29 | the endpoint has closed, after `0x0113` | 0 | 2^64-1 | `outcome: u8`: 0 every connection finished, 1 time ran out, 2 the network failed; unfinished connections, a list of `conn: u64, peer`: optional `str`; errors, a list of `str` |
+| 29 | the endpoint has closed, after `0x0113` | 0 | 2^64-1 | `outcome: u8`: 0 every connection finished, 1 time ran out, 2 the network failed; unfinished connections, a list of `conn: u64, peer`: optional `str`; errors, a list of `driver_error, message: str` |
 | 32 | the listen addresses have changed | 0 | 2^64-1 | list of `str`: all of them, as from `0x0201` |
-| 33 | a listener can't accept connections; it keeps trying | 0 | 2^64-1 | `address: str, message: str` |
+| 33 | a listener can't accept connections; it keeps trying | 0 | 2^64-1 | `address: str, message: str, code: u8, io: u8`, the last two as in a `driver_error` of family 2 |
 | 34 | that listener accepts connections again | 0 | 2^64-1 | `address: str` |
 
 The `outcome` of kind 18:

@@ -30,7 +30,7 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `EndpointBuilder`, `Endpoint<Std>::builder` | `Config`, `Config.new` | covered | See each method's row |
 | `EndpointBuilder<Std>: Default` | `Endpoint.open` | equivalent | Same as `builder()` |
 | `EndpointBuilder<Std>::identity` | `Endpoint.open_with`, `Config.{with_seed, with_hybrid_seed, with_keypair}` | covered |  |
-| `Ed25519Keypair`, `HybridKeypair`, `Keypair` | `SEED_BYTES`, `HYBRID_SEED_BYTES`, `Config.{with_seed, with_hybrid_seed, with_keypair}` | partial | Passed as bytes. No key type, so no signing, and a fresh key can't be read back |
+| `Ed25519Keypair`, `HybridKeypair`, `Keypair` | `SEED_BYTES`, `HYBRID_SEED_BYTES`, `Config.{with_seed, with_hybrid_seed, with_keypair}` | partial | Passed as bytes, and 32 or 64 random ones make a new key. No key type: Blood can't sign, get a key's public key or peer id without an endpoint, or write one as protobuf |
 | `Keypair::{Ed25519, HybridEd25519MlDsa65}` | `Config.{with_seed, with_hybrid_seed, with_keypair}` | covered |  |
 | `EndpointBuilder::pq_kex_policy`, `PqKexPolicy`, `PqKexPolicy::{Prefer, Require, Classical}` | `Config.with_key_exchange`, `KeyExchange`, `KeyExchange.{PreferPostQuantum, RequirePostQuantum, Classical}` | covered |  |
 | `EndpointBuilder::pq_auth_policy`, `PqAuthPolicy`, `PqAuthPolicy::{Prefer, Require}` | `Config.with_post_quantum_peers_only` | covered | `Prefer` without it. As in Rust, `Require` needs a required key exchange and a post-quantum key, which only a portable endpoint has to be given |
@@ -47,7 +47,7 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `DEFAULT_CLOSE_TIMEOUT` | `DEFAULT_CLOSE_TIMEOUT_MS` | covered |  |
 | `CloseReport`, `CloseReport.{outcome, unfinished}` | `ControlEvent.Closed`, `ControlEvent.Closed.report`, `CloseReport`, `CloseReport.{outcome, unfinished}`, `Unfinished`, `Unfinished.{next, len}`, `UnfinishedConn`, `UnfinishedConn.{conn, peer}` | covered |  |
 | `CloseReport.events` | `Closing.poll`, `PortableClosing.poll` | equivalent | They come in batches, before the report |
-| `CloseReport.errors` | `CloseReport.errors` | partial | Text only |
+| `CloseReport.errors` | `CloseReport.errors`, `CloseErrors`, `CloseErrors.{next, len}`, `CloseError`, `CloseError.{error, message}` | covered |  |
 | `CloseOutcome`, `CloseOutcome::{Drained, DeadlineExpired, Failed}` | `CloseOutcome`, `CloseOutcome.{Drained, DeadlineExpired, Failed}` | covered |  |
 
 ## Addresses and transports
@@ -65,8 +65,7 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `Protocol`, `TransportKind` |  | n/a | Parts of a parsed address; Blood has text |
 | `Endpoint::set_external_addresses` | `Endpoint.set_external_addrs` | covered |  |
 | `EndpointEvent::ListenAddressesChanged`, `EndpointEvent::ListenAddressesChanged.addrs` | `TransportEvent.ListenAddressesChanged`, `TransportEvent.ListenAddressesChanged.addrs` | covered |  |
-| `EndpointEvent::ListenerError`, `EndpointEvent::ListenerError.addr` | `TransportEvent.ListenerFailed`, `TransportEvent.ListenerFailed.addr` | covered |  |
-| `EndpointEvent::ListenerError.error` | `TransportEvent.ListenerFailed.message` | partial | Text only |
+| `EndpointEvent::ListenerError`, `EndpointEvent::ListenerError.{addr, error}` | `TransportEvent.ListenerFailed`, `TransportEvent.ListenerFailed.{addr, error, message}` | covered |  |
 | `EndpointEvent::ListenerRecovered`, `EndpointEvent::ListenerRecovered.addr` | `TransportEvent.ListenerRecovered`, `TransportEvent.ListenerRecovered.addr` | covered |  |
 | `EndpointBuilder<Std>::quic_limits`, `QuicLimits` | `Config.with_quic_limits`, `QuicLimits` | covered | Unset fields keep their defaults |
 | `QuicLimits.{max_connections, max_streams_per_connection, max_pending_bytes_per_stream, max_pending_connection_bytes, control_stream_reserve_bytes, max_pending_datagrams, idle_timeout_ms, require_address_validation, stream_receive_window, connection_receive_window, send_window, webtransport_handshake_timeout_ms, congestion_controller, packet_threshold, time_threshold}` | `QuicLimits.{max_connections, max_streams_per_connection, max_pending_bytes_per_stream, max_pending_connection_bytes, control_stream_reserve_bytes, max_pending_datagrams, idle_timeout_ms, require_address_validation, stream_receive_window, connection_receive_window, send_window, webtransport_handshake_timeout_ms, congestion_controller, packet_threshold, time_threshold}`, `Limit`, `Limit.{AtMost, Unlimited}` | covered |  |
@@ -145,7 +144,7 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `EndpointEvent::StreamWritable`, `EndpointEvent::StreamWritable.{peer_id, stream}` | `Event.Writable`, `Event.Writable.key`, `Endpoint.peer_id` | covered |  |
 | `Endpoint::send_stream`, `SendError`, `SendError::{OverBudget, TooLarge, Closing}`, `SendError::{OverBudget.available, TooLarge.budget}` | `Endpoint.send_queued`, `Queued`, `Queued.{Taken, OverBudget, OverBudget.available, TooLarge, TooLarge.budget, Finishing}` | covered |  |
 | `SendError::{OverBudget.unsent, TooLarge.unsent, Closing.stream, Closing.unsent}` | `Endpoint.send_queued` | equivalent | The caller still has what it passed |
-| `SendError::Driver` | `Error.Native`, `Endpoint.last_error` | equivalent | As every other failure |
+| `SendError::Driver` | `Error.Native`, `Endpoint.last_driver_error` | equivalent | As every other failure |
 | `Endpoint::{is_write_pending, is_write_closing}` | `Endpoint.write_state`, `WriteState`, `WriteState.{pending, finishing}` | covered |  |
 | `Endpoint::queued_write_bytes` | `Endpoint.queued_bytes` | covered |  |
 | `EndpointEvent::StreamWriteAccepted`, `EndpointEvent::StreamWriteAccepted.{peer_id, stream}` | `ControlEvent.WriteAccepted`, `ControlEvent.WriteAccepted.key`, `Endpoint.peer_id` | covered |  |
@@ -166,7 +165,7 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | Rust | Blood | Status | Notes |
 | --- | --- | --- | --- |
 | `Endpoint::poll` | `Endpoint.poll`, `Batch`, `Batch.{with_capacity, events}`, `Events`, `Events.next` | covered |  |
-| `EndpointEvent` | `EndpointEvent`, `Event` | partial | All but the typed `ListenerError.error`. See each event's row |
+| `EndpointEvent` | `EndpointEvent`, `Event` | covered | See each event's row |
 | `Endpoint<Std>::poll_timeout` | `Endpoint.timeout_ns` | covered |  |
 | `Endpoint<Std>: AsRawFd` | `Endpoint.{register, deregister}` | covered |  |
 | `Endpoint<Std>::{wait, wait_handle}`, `EndpointWaitOutcome`, `WaitDeadline`, `WaitHandle` | `Endpoint.{register, poll, timeout_ns}` | equivalent | The caller waits on `std.sys.Poll`, and wakes it with `Poller.waker` |
@@ -180,11 +179,18 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `BindError::{Options, Swarm, Entropy, NatConfig, Discovery, RelayServer, RelayServerAnnounce, Gossipsub, Mdns, MdnsSocket, RelayMesh, Signing, ReadinessPoll, Invariant}`, `BindError::{ReadinessPoll.operation, ReadinessPoll.kind, ReadinessPoll.detail, Invariant.reason}` | `ConfigError.message` | partial | Only in words |
 | `BindError::{Quic, Listen}` | `ConfigError.{message, cause}`, `OpenCause.{AddressInUse, AddressNotAvailable, PermissionDenied}` | partial | Typed when a listen address is taken, missing or forbidden, otherwise in words |
 | `EndpointOptionsError`, `IpFamily`, `QuicBindError` | `ConfigError` | equivalent | The same words; `Reason.Refused` where the system said no, else `Reason.InvalidArgument` |
-| `DriverError` | `Error.Native`, `Reason.{Refused, Gone, DriveFailed}`, `Endpoint.last_error` | partial | Its class. The words too, for `Endpoint.poll` and the functions that `Endpoint.open_config` endpoints add, but not for others such as `connect` and `send` |
-| `DriverError::Full` | `Endpoint.send` | equivalent | Returns the accepted length |
-| `DriverError::{Transport, Swarm, Invariant, Entropy}`, `DriverError::Invariant.reason` | `Reason.{Refused, Gone, DriveFailed}`, `Endpoint.last_error` | partial | As `DriverError` |
+| `DriverError`, `DriverError::{Swarm, Transport, Full, Invariant, Entropy}` | `Endpoint.last_driver_error`, `DriverError`, `DriverError.{Swarm, Swarm.error, Transport, Transport.error, Full, Invariant, Entropy, is_retryable}`, `Error.Native`, `Reason.{Refused, Gone, DriveFailed}` | covered | Asked for after the call that failed. `Reason.Gone` is `is_stream_gone` |
+| `DriverError::Full.{conn_id, stream_id, unsent}` | `Endpoint.send` | equivalent | The caller's own stream, and what is left after the accepted length |
+| `DriverError::Invariant.reason` | `Endpoint.last_error` | equivalent | Text in Rust too |
 | `DriverError::EventBacklogExceeded` |  | n/a | Only `Swarm::run_until` returns it |
-| `SwarmError`, `TransportError`, `IoErrorKind` |  | gap | No typed detail, only what `BindError` and `DriverError` have |
+| `SwarmError`, `SwarmError::{NotConnected, ProtocolNotRegistered, ReservedProtocol, ZeroTimeout, RemoteDoesNotSupport, StreamNotFound, StreamNotReady, PingError, WriteClosed, Full}` | `SwarmError`, `SwarmError.{NotConnected, ProtocolNotRegistered, ReservedProtocol, ZeroTimeout, RemoteDoesNotSupport, StreamNotFound, StreamNotReady, PingError, WriteClosed, Full}` | covered |  |
+| `SwarmError::{NotConnected.peer_id, ProtocolNotRegistered.protocol_id, ReservedProtocol.protocol_id, RemoteDoesNotSupport.peer_id, RemoteDoesNotSupport.protocol_id, StreamNotFound.peer_id, StreamNotFound.conn_id, StreamNotFound.stream_id, StreamNotReady.conn_id, StreamNotReady.stream_id, WriteClosed.conn_id, WriteClosed.stream_id, Full.conn_id, Full.stream_id, Full.unsent}` | `Error.Native`, `Endpoint.last_error` | equivalent | What the caller passed to the call that failed, and in the words |
+| `SwarmError::{ZeroTimeout.field, PingError.reason}` | `Endpoint.last_error`, `ConfigError.message` | equivalent | Text in Rust too |
+| `TransportError`, `TransportError::{InvalidAddress, NotListening, LocalPeerAddr, Entropy, Io, ResourceExhausted, Unsupported, ConnectionNotFound, ConnectionClosed, InvalidState, ListenFailed, DialFailed, StreamNotFound, StreamExists, Full, AckExceedsDelivered, StreamSendFailed, StreamCloseWriteFailed, StreamResetFailed, CloseFailed, PollError}` | `TransportError`, `TransportError.{InvalidAddress, NotListening, LocalPeerAddr, Entropy, Io, ResourceExhausted, Unsupported, ConnectionNotFound, ConnectionClosed, InvalidState, ListenFailed, DialFailed, StreamNotFound, StreamExists, Full, AckExceedsDelivered, StreamSendFailed, StreamCloseWriteFailed, StreamResetFailed, CloseFailed, PollError}` | covered |  |
+| `TransportError::{Io.kind, ListenFailed.kind}` | `TransportError.{Io.kind, ListenFailed.kind}` | covered |  |
+| `TransportError::{InvalidAddress.context, InvalidAddress.reason, Io.operation, Io.detail, ResourceExhausted.resource, Unsupported.operation, ConnectionClosed.reason, ListenFailed.detail, DialFailed.reason, StreamSendFailed.reason, StreamCloseWriteFailed.reason, StreamResetFailed.reason, CloseFailed.reason, PollError.reason}` | `Endpoint.last_error`, `CloseError.message`, `TransportEvent.ListenerFailed.message` | equivalent | Text in Rust too |
+| `TransportError::{LocalPeerAddr.addr, LocalPeerAddr.error, ConnectionNotFound.id, ConnectionClosed.id, InvalidState.id, InvalidState.state, InvalidState.expected, ListenFailed.addr, DialFailed.id, StreamNotFound.id, StreamNotFound.stream_id, StreamExists.id, StreamExists.stream_id, Full.id, Full.stream_id, Full.unsent, AckExceedsDelivered.id, AckExceedsDelivered.stream_id, AckExceedsDelivered.acked, AckExceedsDelivered.unacked, StreamSendFailed.id, StreamSendFailed.stream_id, StreamCloseWriteFailed.id, StreamCloseWriteFailed.stream_id, StreamResetFailed.id, StreamResetFailed.stream_id, CloseFailed.id}` | `Endpoint.last_error`, `CloseError.message`, `TransportEvent.ListenerFailed.message` | partial | Only in words, unless the caller passed it to the call that failed |
+| `IoErrorKind`, `IoErrorKind::{NotFound, PermissionDenied, AddrInUse, AddrNotAvailable, NetworkUnreachable, HostUnreachable, ConnectionRefused, ConnectionReset, ConnectionAborted, NotConnected, BrokenPipe, WouldBlock, InvalidInput, TimedOut, Interrupted, Unsupported, OutOfMemory, Other}` | `IoErrorKind`, `IoErrorKind.{NotFound, PermissionDenied, AddrInUse, AddrNotAvailable, NetworkUnreachable, HostUnreachable, ConnectionRefused, ConnectionReset, ConnectionAborted, NotConnected, BrokenPipe, WouldBlock, InvalidInput, TimedOut, Interrupted, Unsupported, OutOfMemory, Other}` | covered | `MdnsError.Io.kind` has it as text |
 | `Error` |  | n/a | Another name for `DriverError` |
 | `EndpointEvent::Error`, `SwarmRuntimeError`, `SwarmRuntimeError.{kind, peer_id, conn_id, stream_id, detail}` | `Event.Failed`, `Event.Failed.{conn, stream, message}`, `ControlEvent.FailureCause`, `ControlEvent.FailureCause.{conn, stream, kind, peer}` | covered | The cause comes right before the message |
 | `SwarmErrorKind`, `SwarmErrorKind::{Transport, Multistream, Identify, Ping, IdentifyStreamRejected, OpenStreamFailed, UnsupportedProtocol}` | `FailureKind`, `FailureKind.{Transport, Negotiation, Identify, Ping, IdentifyRejected, OpenStream, UnsupportedProtocol}` | covered |  |
@@ -352,7 +358,7 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `EndpointBuilder<Smoltcp>::tcp_config` | `Config.with_tcp_config` | equivalent | Unset fields keep the defaults of `TcpConfig::default` |
 | `EndpointBuilder<Smoltcp>::circuit_limits` | `Config.with_circuit_limit` | equivalent | One limit at a time; the others keep their defaults |
 |  | `PortableEndpoint.with` | blood-only | Every other `Endpoint` function, on a portable endpoint |
-|  | `PortableEndpoint.{close, connect, consumed, disconnect, finish, last_error, listen_addrs, open_stream, open_stream_on, peer_id, reset, send}` | blood-only | As on `Endpoint`, which has the rows for them |
+|  | `PortableEndpoint.{close, connect, consumed, disconnect, finish, last_driver_error, last_error, listen_addrs, open_stream, open_stream_on, peer_id, reset, send}` | blood-only | As on `Endpoint`, which has the rows for them |
 
 ## Only for Rust
 
@@ -371,6 +377,6 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 |  | `ConfigError`, `Endpoint.last_error` | blood-only | Why the native library refused something, in words |
 |  | `Batch.all_events`, `AllEvents`, `AllEvents.next`, `Texts`, `Texts.{len, next}` | blood-only | Reading a batch in place |
 |  | `EndpointEvent`, `ControlEvent`, `TransportEvent`, `NatEvent`, `RelayServerEvent`, `PubsubEvent`, `DiscoveryEvent` | blood-only | Groups of the events above |
-|  | `ControlEvent.Unknown`, `DialOutcome.{Disconnected, Other}`, `IdentifyFailure.Other`, `PingFailure.Other`, `FailureKind.Other` | blood-only | A dial whose connection `Endpoint.disconnect` ended, and what a newer native library may add |
+|  | `ControlEvent.Unknown`, `DialOutcome.{Disconnected, Other}`, `IdentifyFailure.Other`, `PingFailure.Other`, `FailureKind.Other`, `DriverError.Other`, `SwarmError.Other`, `TransportError.Other` | blood-only | A dial whose connection `Endpoint.disconnect` ended, and what a newer native library may add |
 |  | `OpenCause.TooManyEndpoints` | blood-only | The C ABI holds 64 endpoints |
 |  | `sooner` | blood-only | One wait over several endpoints |
