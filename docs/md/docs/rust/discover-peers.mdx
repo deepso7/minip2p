@@ -57,6 +57,20 @@ let node = minip2p::Endpoint::builder()
 
 mDNS needs no pubsub or relay. Its observations are unauthenticated until the transport verifies the remote peer, and its automatic dials remain direct-only. `KnownPeer::beacon_addrs` and `KnownPeer::mdns_addrs` show where each address came from.
 
+mDNS runs on every network interface, whatever addresses the endpoint listens on. On a machine with several networks, name the local addresses of the interfaces it may use:
+
+```rust
+let node = minip2p::Endpoint::builder()
+    .mdns_config(minip2p::MdnsConfig {
+        interfaces: Some(vec!["192.168.1.5".parse()?]),
+        ..Default::default()
+    })
+    .listen_default()?
+    .bind()?;
+```
+
+mDNS is silent on every other interface, including ones that appear later. It never falls back: if no interface has the address, for example because DHCP assigned another, you get `MdnsFailed` with `MdnsError::SelectedAddressUnavailable`, and mDNS starts there once the address is back. An empty list is an error.
+
 An invalid configuration passed to `mdns_config` returns `MdnsConfigError` immediately. If the network interfaces cannot be listed during `bind`, it returns `BindError::MdnsSocket`. Any other mDNS socket failure, at startup or later, is `EndpointEvent::MdnsFailed { error }`, not a `wait` error: mDNS keeps retrying, the other interfaces and the rest of the endpoint are unaffected, and `EndpointEvent::MdnsRecovered` follows once nothing is failing. Call `shutdown_mdns()` to send goodbyes and stop mDNS; it returns the first goodbye that could not be sent.
 
 Enable both methods on the same builder when the application needs LAN and pubsub-based discovery.

@@ -51,6 +51,15 @@ impl Fields {
         self
     }
 
+    fn texts(mut self, values: &[&str]) -> Self {
+        self.0.option(Some(values), |out, values| {
+            out.list(values, |out, value| {
+                out.str(value);
+            });
+        });
+        self
+    }
+
     fn bytes(self) -> Vec<u8> {
         self.0.into_vec()
     }
@@ -312,7 +321,7 @@ fn a_dial_that_fails_and_a_peer_that_falls_silent_are_reported() {
 #[test]
 fn mdns_finds_a_peer_without_an_address_and_its_shutdown_says_goodbye() {
     let mut lan = Lan::of(2, |config| {
-        config.with(MDNS, [0; 6]).with(PEERS, eager_book(5000))
+        config.with(MDNS, [0; 7]).with(PEERS, eager_book(5000))
     });
     lan.run("mDNS found nobody", |lan| {
         lan.connected(0, 1) && lan.connected(1, 0)
@@ -390,6 +399,13 @@ fn an_mdns_failure_says_what_failed_and_its_end_is_reported() {
     };
     assert_eq!(failed(MdnsError::Unsupported), 1u32.to_le_bytes());
     assert_eq!(failed(MdnsError::InterfaceIdsExhausted), 6u32.to_le_bytes());
+    let address = "10.0.0.9".parse().expect("an address");
+    let mut expected = Encoder::default();
+    expected.u32(8).str("10.0.0.9");
+    assert_eq!(
+        failed(MdnsError::SelectedAddressUnavailable { address }),
+        expected.as_slice()
+    );
     let error = MdnsError::io(
         MdnsIoOperation::Send,
         IoErrorKind::NetworkUnreachable,
@@ -407,13 +423,56 @@ fn an_mdns_failure_says_what_failed_and_its_end_is_reported() {
     assert!(payload_of(EndpointEvent::MdnsRecovered, MDNS_RECOVERED).is_empty());
 }
 
+/// mDNS on the interfaces with these addresses.
+fn selecting(addresses: &[&str]) -> Vec<u8> {
+    Fields::default().defaults(6).texts(addresses).bytes()
+}
+
+#[test]
+fn mdns_says_nothing_while_the_selected_address_is_missing() {
+    let open = |selected| {
+        Config::default()
+            .with(ADDRESS, "10.0.0.1/24")
+            .with(LISTEN, listen(0))
+            .with(MDNS, selecting(&[selected]))
+            .open()
+            .expect("open")
+    };
+    let spoken = |node: &Node| {
+        let events = node.drain(4096);
+        let failures = events
+            .into_iter()
+            .filter(|event| event.kind == MDNS_FAILED.0);
+        let failures: Vec<_> = failures.map(|event| event.payload).collect();
+        node.call(SHUTDOWN_MDNS, &[], 0).expect("shut down");
+        let mdns_packets = core::iter::from_fn(|| {
+            let packet = node.call(TAKE_PACKET, &[], MTU).expect("take");
+            (!packet.is_empty()).then_some(packet)
+        })
+        .filter(|packet| packet[9] == 17)
+        .count();
+        (failures, mdns_packets)
+    };
+    let (failures, packets) = spoken(&open("10.0.0.1"));
+    assert!(failures.is_empty() && packets == 2, "a query and a goodbye");
+
+    let (failures, packets) = spoken(&open("10.0.0.2"));
+    assert_eq!(packets, 0);
+    let [failure] = &failures[..] else {
+        panic!("{failures:?}");
+    };
+    let mut fields = Reader::new(failure);
+    assert!(fields.str().expect("message").contains("10.0.0.2"));
+    assert_eq!((fields.u32(), fields.str()), (Ok(8), Ok("10.0.0.2")));
+}
+
 /// Whether a goodbye can leave is up to this machine's network.
 #[test]
 fn an_endpoint_with_sockets_takes_mdns_and_outlives_its_shutdown() {
     let quiet = Fields::default().defaults(2).flag(false).defaults(8);
     let node = Config::default()
         .with(LISTEN, LOOPBACK)
-        .with(MDNS, [0; 6])
+        .with(MDNS, [0; 7])
         .with(PEERS, quiet.bytes())
         .open()
         .expect("open");
@@ -442,7 +501,7 @@ fn a_goodbye_that_cannot_be_sent_is_refused_and_reported_but_ends_mdns() {
         .with(LINK, words([1500, 1]))
         .with(MDNS_BUFFERS, one_datagram)
         .with(LISTEN, listen(0))
-        .with(MDNS, [0; 6])
+        .with(MDNS, [0; 7])
         .open()
         .expect("open");
     let batch = read_out(4096, |out| host::poll_batch(node.handle, out)).expect("poll");
@@ -469,11 +528,15 @@ fn discovery_settings_that_cannot_work_say_why() {
     let topic = Fields::default().text("").defaults(2).bytes();
     refused(&[(BEACON, topic)], "topic must be non-empty");
     refused(&[(BEACON, vec![0; 3]), (PEERS, eager_book(0))], "TTL");
-    let packet = Fields::default().defaults(3).number(511).defaults(2);
+    let packet = Fields::default().defaults(3).number(511).defaults(3);
     refused(&[(MDNS, packet.bytes())], "packet size");
+    refused(&[(MDNS, selecting(&[]))], "at least one address");
+    refused(&[(MDNS, selecting(&["eth0"]))], "not an IP address: eth0");
+    refused(&[(MDNS, selecting(&["0.0.0.0"]))], "0.0.0.0");
+    refused(&[(MDNS, selecting(&["fd00::1"]))], "enable_ipv6");
     let dials = Fields::default().defaults(8).number(1 << 32).defaults(2);
     refused(&[(PEERS, dials.bytes())], "0x0602: a number is too large");
-    for (key, fields) in [(BEACON, 3), (PEERS, 11), (MDNS, 6)] {
+    for (key, fields) in [(BEACON, 3), (PEERS, 11), (MDNS, 7)] {
         let whole = vec![0; fields];
         refused(&[(key, whole.clone()), (key, whole.clone())], "given twice");
         refused(&[(key, whole[1..].to_vec())], "malformed");

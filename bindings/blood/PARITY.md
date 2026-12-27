@@ -318,7 +318,7 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `DISCOVERY_TOPIC` | `DISCOVERY_TOPIC` | covered |  |
 | `EndpointBuilder::peer_discovery_config` | `Config.with_peer_discovery_config` | covered |  |
 | `PeerDiscoveryConfig`, `PeerDiscoveryConfig.{max_known_peers, max_addrs_per_peer, auto_dial, dial_tie_break, redial_backoff_ms, beacon_peer_ttl_ms, max_observed_ttl_ms, mdns_dial_window_ms, max_mdns_dials_per_window, max_mdns_dials_per_window_global, max_pending_violations}` | `PeerDiscoveryConfig`, `PeerDiscoveryConfig.{new, max_known_peers, max_addrs_per_peer, auto_dial, dial_tie_break, redial_backoff_ms, beacon_peer_ttl_ms, max_observed_ttl_ms, mdns_dial_window_ms, max_mdns_dials_per_window, max_mdns_dials_per_window_global, max_pending_violations}` | covered |  |
-| `DiscoveryConfigError`, `MdnsConfigError`, `DiscoveryConfigError::{EmptyTopic, InvalidMaxAnnouncedAddrs, LocalPublicKeyTooLarge, TopicTooLong, ZeroBeaconInterval, ZeroBeaconPeerTtl, ZeroMaxAddrs, ZeroMaxKnownPeers, ZeroMaxObservedTtl, ZeroMdnsDialLimit, ZeroMdnsDialWindow, ZeroPendingViolations}`, `MdnsConfigError::{InvalidMaxPacketBytes, ZeroInterfaceRefresh, ZeroMaxAnnouncedAddrs, ZeroQueryInterval, ZeroTtl}` | `ConfigError` | partial | Which one is only in words |
+| `DiscoveryConfigError`, `MdnsConfigError`, `DiscoveryConfigError::{EmptyTopic, InvalidMaxAnnouncedAddrs, LocalPublicKeyTooLarge, TopicTooLong, ZeroBeaconInterval, ZeroBeaconPeerTtl, ZeroMaxAddrs, ZeroMaxKnownPeers, ZeroMaxObservedTtl, ZeroMdnsDialLimit, ZeroMdnsDialWindow, ZeroPendingViolations}`, `MdnsConfigError::{InvalidMaxPacketBytes, Ipv6InterfaceWithoutIpv6, NoInterfaces, UnusableInterfaceAddress, ZeroInterfaceRefresh, ZeroMaxAnnouncedAddrs, ZeroQueryInterval, ZeroTtl}`, `MdnsConfigError::{Ipv6InterfaceWithoutIpv6.address, UnusableInterfaceAddress.address}` | `ConfigError` | partial | Which one is only in words |
 | `Endpoint::known_peers` | `Endpoint.known_peers` | covered |  |
 | `KnownPeer`, `KnownPeer.{peer, addrs, beacon_addrs, mdns_addrs, beacon_last_seen_ms, mdns_last_seen_ms, connected}` | `KnownPeer`, `KnownPeer.{peer, addrs, beacon_addrs, mdns_addrs, beacon_last_seen_ms, mdns_last_seen_ms, connected}` | covered |  |
 | `Endpoint::discovery_now_ms` | `Endpoint.discovery_now_ms` | covered |  |
@@ -331,7 +331,7 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `DiscoverySource`, `DiscoverySource::{SignedBeacon, Mdns}` | `DiscoverySource`, `DiscoverySource.{SignedBeacon, Mdns}` | covered |  |
 | `EndpointBuilder<Std>::mdns` | `Config.with_mdns` | equivalent | `mdns_config` with the defaults |
 | `EndpointBuilder<Std>::mdns_config` | `Config.with_mdns_config` | covered |  |
-| `MdnsConfig`, `MdnsConfig.{enable_ipv6, ttl_ms, query_interval_ms, max_packet_bytes, max_announced_addrs, interface_refresh_ms}` | `MdnsConfig`, `MdnsConfig.{new, enable_ipv6, ttl_ms, query_interval_ms, max_packet_bytes, max_announced_addrs, interface_refresh_ms}` | covered |  |
+| `MdnsConfig`, `MdnsConfig.{enable_ipv6, ttl_ms, query_interval_ms, max_packet_bytes, max_announced_addrs, interface_refresh_ms, interfaces}` | `MdnsConfig`, `MdnsConfig.{new, enable_ipv6, ttl_ms, query_interval_ms, max_packet_bytes, max_announced_addrs, interface_refresh_ms, interfaces}` | covered |  |
 | `Endpoint::shutdown_mdns` | `Endpoint.shutdown_mdns` | covered | The typed error comes with `DiscoveryEvent.MdnsFailed` |
 | `EndpointEvent::MdnsFailed`, `EndpointEvent::MdnsFailed.error` | `DiscoveryEvent.MdnsFailed`, `DiscoveryEvent.MdnsFailed.{error, message}` | covered |  |
 | `EndpointEvent::MdnsRecovered` | `DiscoveryEvent.MdnsRecovered` | covered |  |
@@ -340,6 +340,7 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `MdnsError::{NoInterfaceAddress, UnknownInterface, Congested, Oversized}` | `MdnsError.{NoInterfaceAddress, UnknownInterface, Congested, Oversized}` | covered |  |
 | `MdnsError::{NoInterfaceAddress.interface, UnknownInterface.interface, Congested.interface, Oversized.interface, Io.interface}` | `MdnsError.{NoInterfaceAddress.interface, UnknownInterface.interface, Congested.interface, Oversized.interface, Io.interface}` | covered | The number of the `InterfaceId` |
 | `MdnsError::Oversized.{len, capacity}` | `MdnsError.Oversized.{len, capacity}` | covered |  |
+| `MdnsError::SelectedAddressUnavailable`, `MdnsError::SelectedAddressUnavailable.address` | `MdnsError.{SelectedAddressUnavailable, SelectedAddressUnavailable.address}` | covered |  |
 | `MdnsError::Io.{operation, detail}` | `MdnsError.Io.{operation, detail}` | covered |  |
 | `MdnsError`, `MdnsError::Io`, `MdnsError::Io.kind` | `MdnsError`, `MdnsError.{Io, Io.kind}` | partial | `kind` is only in words |
 | `MdnsIoOperation`, `MdnsIoOperation::{EnumerateInterfaces, OpenSocket, ConfigureSocket, Bind, JoinGroup, Register, Send, Receive, Poll}` | `MdnsIoOperation`, `MdnsIoOperation.{EnumerateInterfaces, OpenSocket, ConfigureSocket, Bind, JoinGroup, Register, Send, Receive, Poll, Other, Other.code}` | covered |  |

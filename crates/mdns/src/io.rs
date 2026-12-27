@@ -62,6 +62,18 @@ pub enum MdnsError {
         /// The largest datagram that buffer can ever hold.
         capacity: usize,
     },
+    /// No interface in use holds an address that
+    /// [`MdnsConfig::interfaces`](crate::MdnsConfig::interfaces) selects.
+    ///
+    /// Nothing is sent for it. The driver finds this out itself, on its first
+    /// tick and on every interface refresh, and it ends when the address
+    /// returns. If an interface has the address but could not be set up, that
+    /// is reported too, as its own failure.
+    #[error("no interface that mDNS can use has the selected address {address}")]
+    SelectedAddressUnavailable {
+        /// The address nothing holds.
+        address: IpAddr,
+    },
     /// The stable interface-id counter was exhausted.
     #[error("mDNS interface id space is exhausted")]
     InterfaceIdsExhausted,
@@ -106,7 +118,9 @@ impl MdnsError {
             | Self::Congested { interface }
             | Self::Oversized { interface, .. } => Some(*interface),
             Self::Io { interface, .. } => *interface,
-            Self::Unsupported | Self::InterfaceIdsExhausted => None,
+            Self::Unsupported
+            | Self::SelectedAddressUnavailable { .. }
+            | Self::InterfaceIdsExhausted => None,
         }
     }
 
@@ -210,6 +224,11 @@ pub struct MdnsDatagram {
 /// stays up and must never be reused for a different one: the agent tracks
 /// per-interface state against them, and a reused id would attach one
 /// interface's history to another.
+///
+/// The driver applies [`MdnsConfig::interfaces`](crate::MdnsConfig::interfaces)
+/// itself: it never sends on an interface that isn't selected, and drops what
+/// arrives there. An implementation can leave such interfaces out, as
+/// `MdnsSockets` does to not even listen on them, but needn't.
 ///
 /// # Receiving
 ///

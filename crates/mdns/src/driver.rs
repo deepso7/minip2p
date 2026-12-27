@@ -80,6 +80,9 @@ const SHUTDOWN_DRAIN_ATTEMPTS: usize = 4;
 ///   restarts once it reads cleanly.
 /// - **Setting an interface up** ([`MdnsIo::setup_errors`]). The carrier tries
 ///   again on each interface refresh.
+/// - **Finding a selected address**
+///   ([`MdnsError::SelectedAddressUnavailable`]). Every interface refresh
+///   looks again.
 /// - **Refreshing the interfaces.** The ones already known keep running.
 /// - **The carrier itself**: [`MdnsIo::poll`], or a send or receive error that
 ///   names no interface. Nothing can run without it, so ticks before the retry
@@ -257,7 +260,8 @@ impl<I: MdnsIo> MdnsDriver<I> {
     }
 
     /// Re-reads the interfaces when that is due, and takes in which of them
-    /// could not be set up. The first call only does the latter.
+    /// could not be set up and which selected addresses none of them holds.
+    /// The first call only does the latter.
     fn refresh_if_due(&mut self, io: &mut I, now: Now) {
         let now_ms = now.monotonic_ms;
         let next_refresh = now_ms.saturating_add(self.interface_refresh_ms);
@@ -282,12 +286,13 @@ impl<I: MdnsIo> MdnsDriver<I> {
         }
         self.next_interface_refresh_ms = Some(next_refresh);
 
-        let interfaces = io.interfaces();
-        let errors = io.setup_errors();
+        let unavailable = self.agent.unavailable_addresses();
+        let errors: Vec<MdnsError> = unavailable
+            .map(|address| MdnsError::SelectedAddressUnavailable { address })
+            .chain(io.setup_errors().iter().cloned())
+            .collect();
         self.failures.retain(|failure| match failure.scope {
-            Scope::Send(id) | Scope::Receive(id) => {
-                interfaces.iter().any(|snapshot| snapshot.id == id)
-            }
+            Scope::Send(id) | Scope::Receive(id) => self.agent.interface(id).is_some(),
             Scope::Setup => errors
                 .iter()
                 .any(|error| same_failure(error, &failure.error)),
@@ -295,13 +300,13 @@ impl<I: MdnsIo> MdnsDriver<I> {
         });
         for error in errors {
             let known = self.failures.iter().any(|failure| {
-                failure.scope == Scope::Setup && same_failure(error, &failure.error)
+                failure.scope == Scope::Setup && same_failure(&error, &failure.error)
             });
             if !known {
-                self.report(error);
+                self.report(&error);
                 self.failures.push(Failure {
                     scope: Scope::Setup,
-                    error: error.clone(),
+                    error,
                     retry_at: Deadline::NEVER,
                     delay_ms: 0,
                 });
@@ -435,8 +440,10 @@ impl<I: MdnsIo> MdnsDriver<I> {
                     let Some(interface) = error.interface() else {
                         return Err(error);
                     };
-                    self.fail(Scope::Receive(interface), error, now);
-                    failed.push(interface);
+                    if self.agent.interface(interface).is_some() {
+                        self.fail(Scope::Receive(interface), error, now);
+                        failed.push(interface);
+                    }
                     errors_in_a_row += 1;
                     if errors_in_a_row > io.interfaces().len() {
                         self.end_receive_failures(&failed, now);
@@ -449,11 +456,7 @@ impl<I: MdnsIo> MdnsDriver<I> {
             if datagram.len > MAX_DATAGRAM_BYTES {
                 continue;
             }
-            let Some(snapshot) = io
-                .interfaces()
-                .iter()
-                .find(|snapshot| snapshot.id == datagram.interface)
-            else {
+            let Some(snapshot) = self.agent.interface(datagram.interface) else {
                 continue;
             };
             if !source_is_on_link(snapshot, datagram.from) {
@@ -1320,6 +1323,106 @@ mod tests {
         io.refresh_changes = true;
         driver.tick(Now::from_millis(2 * refresh_ms), &[]);
         assert_eq!(failure_states(&mut driver), [MdnsEvent::Recovered]);
+    }
+
+    /// A driver over `io` that may use only the interface with `selected`.
+    fn selective_driver(io: FakeIo, selected: Ipv4Addr) -> MdnsDriver<FakeIo> {
+        let peer = PeerId::from_public_key(&PublicKey::new(KeyType::Ed25519, vec![1; 32]));
+        let config = MdnsConfig {
+            interfaces: Some(vec![selected.into()]),
+            ..MdnsConfig::default()
+        };
+        let agent = MdnsAgent::new(peer, config.clone(), [7; 32]).expect("a valid config");
+        MdnsDriver::new(agent, io, &config)
+    }
+
+    fn holding(index: u32, addrs: &[Ipv4Addr]) -> InterfaceSnapshot {
+        let net = |addr: &Ipv4Addr| IpNet::new(IpAddr::V4(*addr), 24).expect("prefix");
+        InterfaceSnapshot {
+            addrs: addrs.iter().map(net).collect(),
+            ..snapshot(index)
+        }
+    }
+
+    const SELECTED: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
+    const OTHER: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 1);
+
+    #[test]
+    fn a_carrier_that_offers_every_interface_is_used_only_on_the_selected_one() {
+        let mut io = FakeIo {
+            interfaces: vec![
+                holding(1, &[OTHER]),
+                holding(2, &[OTHER, SELECTED]),
+                holding(3, &[OTHER]),
+            ],
+            receive_fails: vec![InterfaceId::new(3)],
+            ..FakeIo::default()
+        };
+        let query = encode_query();
+        io.queue(1, CLAIM);
+        io.queue(1, &query);
+        io.queue(2, CLAIM);
+        io.queue_from(2, Ipv4Addr::new(10, 0, 0, 9), &query, query.len());
+        let sent = io.sent.clone();
+        let mut driver = selective_driver(io, SELECTED);
+        let listen = "/ip4/0.0.0.0/udp/4001/quic-v1".parse().expect("listen");
+
+        driver.tick(Now::from_millis(0), core::slice::from_ref(&listen));
+        driver.tick(Now::from_millis(200), &[listen]);
+        driver.shutdown(Now::from_millis(300)).expect("goodbye");
+        assert_eq!(driver.poll_event(), None, "the others don't matter");
+
+        let sent = sent.borrow();
+        assert_eq!(sent.len(), 3, "a query, an answer and a goodbye: {sent:?}");
+        for MdnsAction::Send {
+            interface, payload, ..
+        } in sent.iter()
+        {
+            assert_eq!(*interface, InterfaceId::new(2));
+            assert!(!payload.windows(11).any(|text| text == b"192.168.1.1"));
+        }
+        let announced = |MdnsAction::Send { payload, .. }: &&MdnsAction| {
+            payload.windows(8).any(|text| text == b"10.0.0.1")
+        };
+        assert_eq!(sent.iter().filter(announced).count(), 2);
+    }
+
+    #[test]
+    fn a_selected_address_fails_while_no_interface_holds_it() {
+        let mut io = FakeIo {
+            interfaces: vec![holding(1, &[OTHER, SELECTED])],
+            send_fails: vec![InterfaceId::new(1)],
+            ..FakeIo::default()
+        };
+        io.refresh_changes = true;
+        let sent = io.sent.clone();
+        let mut driver = selective_driver(io, SELECTED);
+        driver.tick(Now::from_millis(0), &[]);
+        assert_eq!(failure_states(&mut driver).len(), 1, "only the send");
+
+        let refresh_ms = MdnsConfig::default().interface_refresh_ms;
+        let io = driver.io_mut().expect("running");
+        io.interfaces = vec![holding(1, &[OTHER])];
+        io.send_fails.clear();
+        driver.tick(Now::from_millis(refresh_ms), &[]);
+        let missing = MdnsEvent::Failed {
+            error: MdnsError::SelectedAddressUnavailable {
+                address: SELECTED.into(),
+            },
+        };
+        assert_eq!(failure_states(&mut driver), [missing]);
+        driver.tick(Now::from_millis(2 * refresh_ms), &[]);
+        assert_eq!(failure_states(&mut driver), [], "reported once");
+        assert!(
+            sent.borrow().is_empty(),
+            "an interface left without the address isn't even retried"
+        );
+
+        let io = driver.io_mut().expect("running");
+        io.interfaces = vec![holding(1, &[SELECTED])];
+        driver.tick(Now::from_millis(3 * refresh_ms), &[]);
+        assert_eq!(failure_states(&mut driver), [MdnsEvent::Recovered]);
+        assert_eq!(sent.borrow().len(), 1);
     }
 
     #[test]

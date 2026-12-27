@@ -90,6 +90,18 @@ pub struct MdnsConfig {
     pub max_announced_addrs: Option<u64> = .None,
     /// How often to look for new or changed network interfaces. 10,000.
     pub interface_refresh_ms: Option<u64> = .None,
+    /// IP addresses of this machine, such as `["192.168.1.5"]`: mDNS then works only on the network
+    /// interfaces that hold one of them, and is silent on all others. Every interface.
+    ///
+    /// - It never falls back to another interface. While none has a selected address, also because the
+    ///   router has given out another, that is an [[DiscoveryEvent.MdnsFailed]] with
+    ///   [[MdnsError.SelectedAddressUnavailable]]. mDNS starts there when the address is back.
+    /// - IPv4 and IPv6 are separate. IPv6 also needs `enable_ipv6`, and an address that isn't link-local
+    ///   (`fe80::`).
+    /// - Of a wildcard listen address, only the selected addresses are announced. Other listen addresses
+    ///   are still announced on every interface in use.
+    /// - [[Endpoint.open_config]] refuses an empty list, and what can't be the address of one interface.
+    pub interfaces: Option<Vec<str>> = .None,
 }
 
 /// Every default.
@@ -143,6 +155,8 @@ pub fn Config.with_mdns_config(move c: Config, mdns: MdnsConfig) -> Config {
         mdns.max_announced_addrs,
         mdns.interface_refresh_ms,
     ])
+    fields.push_byte(if mdns.interfaces.is_some() { 1 } else { 0 })
+    if mdns.interfaces is .Some(addresses) { put_texts(mut fields, addresses) }
     put_setting(mut c, SET_MDNS, fields)
     move c
 }
@@ -280,6 +294,9 @@ pub enum MdnsError {
     /// The system refused `operation`. `kind` is UTF-8 for its class, such as `address in use`,
     /// and `detail` its own words. `interface` is `.None` for what is about no single one.
     Io { operation: MdnsIoOperation, kind: [u8], interface: Option<u32>, detail: [u8] },
+    /// No interface that mDNS can use has this address, which [[MdnsConfig.interfaces]] selects. `address`
+    /// is UTF-8.
+    SelectedAddressUnavailable { address: [u8] },
     /// One this version doesn't know.
     Other { code: u32 },
 }
@@ -354,6 +371,7 @@ priv fn take_mdns_error(data: [u8], mut at: u64) -> Option<MdnsError> {
             let interface: Option<u32> = if take_bool(data, mut at)? { .Some(take_u32(data, mut at)?) } else { .None }
             .Some(.Io { operation, kind, interface, detail: take_bytes(data, mut at)? })
         }
+        8 => .Some(.SelectedAddressUnavailable { address: take_bytes(data, mut at)? }),
         _ => .Some(.Other { code }),
     }
 }
@@ -416,6 +434,7 @@ priv fn mdns_failure_fields(code: u32) -> std.bytes.Bytes {
         out.push_u32_le(3)
         put_bytes(mut out, b"port 5353")
     }
+    if code == 8 { put_bytes(mut out, b"10.0.0.9") }
     out
 }
 
@@ -437,7 +456,7 @@ test "every discovery event decodes" {
 }
 
 test "each mDNS failure decodes to its own error" {
-    for code in 1u32..9 {
+    for code in 1u32..10 {
         let fields = mdns_failure_fields(code)
         let .Some(.MdnsFailed { error, message }) = discovery_event(discovery_record(101, fields)) else { fail Error.MalformedBatch }
         assert std.bytes.eq(message, b"why")
@@ -449,6 +468,7 @@ test "each mDNS failure decodes to its own error" {
             .Oversized { interface, len, capacity } => if interface == 3 && len == 9_000 && capacity == 4_096 { 5 } else { 0 },
             .InterfaceIdsExhausted => 6,
             .Io { operation, kind, interface, detail } => if operation == .Bind && std.bytes.eq(kind, b"address in use") && interface == .Some(3) && std.bytes.eq(detail, b"port 5353") { 7 } else { 0 },
+            .SelectedAddressUnavailable { address } => if std.bytes.eq(address, b"10.0.0.9") { 8 } else { 0 },
             .Other { code } => code,
         }
         assert read == code
@@ -469,7 +489,7 @@ test "a discovery event cut short anywhere is malformed" {
         let end = if kind == 98 { 8 } else { whole.len() }
         for cut in 0..end { assert discovery_event(discovery_record(kind, whole.view_range(0, cut))) is .None }
     }
-    for code in 1u32..8 {
+    for code in 1u32..9 {
         let failure = mdns_failure_fields(code)
         for cut in 0..failure.len() { assert discovery_event(discovery_record(101, failure.view_range(0, cut))) is .None }
     }

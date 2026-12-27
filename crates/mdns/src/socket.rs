@@ -155,7 +155,7 @@ impl Registration {
 pub struct MdnsSockets {
     /// The host's shared poll, once attached.
     registration: Option<Registration>,
-    enable_ipv6: bool,
+    config: MdnsConfig,
     registry: InterfaceRegistry,
     /// The snapshots of `pairs`, in order.
     snapshots: Vec<InterfaceSnapshot>,
@@ -169,6 +169,9 @@ pub struct MdnsSockets {
 
 impl MdnsSockets {
     /// Enumerates active interfaces and constructs non-blocking socket pairs.
+    ///
+    /// Interfaces that [`MdnsConfig::interfaces`] doesn't select get no
+    /// socket, now or on a refresh.
     ///
     /// Fails only if the interfaces cannot be listed, or the target is
     /// unsupported. An interface whose sockets cannot be set up is left out
@@ -184,7 +187,7 @@ impl MdnsSockets {
         {
             let mut sockets = Self {
                 registration: None,
-                enable_ipv6: config.enable_ipv6,
+                config: config.clone(),
                 registry: InterfaceRegistry::default(),
                 snapshots: Vec::new(),
                 pairs: Vec::new(),
@@ -197,7 +200,7 @@ impl MdnsSockets {
     }
 
     fn refresh_interfaces(&mut self) -> Result<bool, MdnsError> {
-        let grouped = enumerate_interfaces(self.enable_ipv6)?;
+        let grouped = enumerate_interfaces(&self.config)?;
         let mut registry = self.registry.clone();
         let snapshots = registry.assign(&grouped)?;
         self.registry = registry;
@@ -371,13 +374,13 @@ impl SocketPair {
     }
 }
 
-/// Lists the interfaces to run on, with their addresses.
+/// Lists the interfaces to run on, with the addresses to use there.
 ///
 /// IPv6 on Linux's loopback is left out: it has no multicast route there by
 /// default, so every send would fail for good. Endpoints on one host still
 /// hear each other through multicast loopback on the other interfaces.
 fn enumerate_interfaces(
-    enable_ipv6: bool,
+    config: &MdnsConfig,
 ) -> Result<BTreeMap<InterfaceKey, Vec<IpNet>>, MdnsError> {
     let mut grouped: BTreeMap<InterfaceKey, Vec<IpNet>> = BTreeMap::new();
     let interfaces = if_addrs::get_if_addrs()
@@ -392,7 +395,7 @@ fn enumerate_interfaces(
                 IpNet::new(IpAddr::V4(addr.ip), addr.prefixlen),
             ),
             IfAddr::V6(_) if cfg!(target_os = "linux") && iface.name == "lo" => continue,
-            IfAddr::V6(addr) if enable_ipv6 => (
+            IfAddr::V6(addr) if config.enable_ipv6 => (
                 IpFamily::V6,
                 IpNet::new(IpAddr::V6(addr.ip), addr.prefixlen),
             ),
@@ -407,7 +410,7 @@ fn enumerate_interfaces(
             addrs.sort_unstable();
         }
     }
-    grouped.retain(|_, addrs| !addrs.is_empty());
+    grouped.retain(|_, addrs| config.select(addrs));
     Ok(grouped)
 }
 
@@ -646,7 +649,7 @@ impl MdnsSockets {
     fn from_pairs(pairs: Vec<SocketPair>) -> Self {
         Self {
             registration: None,
-            enable_ipv6: false,
+            config: MdnsConfig::default(),
             registry: InterfaceRegistry::default(),
             snapshots: pairs.iter().map(|pair| pair.snapshot.clone()).collect(),
             pairs,

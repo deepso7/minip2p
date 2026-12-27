@@ -156,6 +156,31 @@ priv fn discovery_refusal(config: minip2p.Config) -> str needs { minip2p.Native 
     try { minip2p.Endpoint.open_config(config)?.close(); "" } catch { e => e.message.clone() }
 }
 
+priv fn selective_config(addresses: Vec<str>) -> minip2p.Config {
+    let mdns = minip2p.MdnsConfig.new()
+    mdns.interfaces = .Some(addresses.clone())
+    minip2p.Config.new().with_listen(QUIC).with_mdns_config(mdns)
+}
+
+test "a selected address that this machine lacks is named by an mDNS failure" {
+    provide { std.sys.Host, minip2p.Native } {
+        let endpoint = minip2p.Endpoint.open_config(selective_config(["192.0.2.77"]))?
+        defer endpoint.close()
+        let batch = minip2p.Batch.with_capacity(65_536)
+        let missing: Vec<str> = []
+        while endpoint.poll(mut batch)? {
+            let events = batch.all_events()
+            while events.next()? is .Some(event) {
+                if event is .Discovery { event: .MdnsFailed { error: .SelectedAddressUnavailable { address }, .. } } {
+                    missing.push(std.text.from_utf8_lossy(address))
+                }
+            }
+        }
+        assert missing == ["192.0.2.77"]
+        endpoint.shutdown_mdns()?
+    }
+}
+
 test "discovery settings reach their own fields, and bad ones are refused by name" {
     provide { std.sys.Host, minip2p.Native } {
         let beacon = minip2p.BeaconConfig.new()
@@ -172,5 +197,9 @@ test "discovery settings reach their own fields, and bad ones are refused by nam
         refresh.interface_refresh_ms = .Some(0)
         assert discovery_refusal(minip2p.Config.new().with_listen(QUIC).with_mdns_config(refresh)).contains("interface refresh")
         assert discovery_refusal(minip2p.Config.new().with_listen(QUIC).with_mdns().with_mdns()).contains("given twice")
+        assert discovery_refusal(selective_config([])).contains("at least one address")
+        assert discovery_refusal(selective_config(["eth0"])).contains("not an IP address: eth0")
+        assert discovery_refusal(selective_config(["127.0.0.1", "0.0.0.0"])).contains("0.0.0.0")
+        assert discovery_refusal(selective_config(["fd00::1"])).contains("enable_ipv6")
     }
 }

@@ -410,7 +410,7 @@ Every field in them is optional, and one left out has its default. They are `u64
 
 - `0x0601`: `topic: str`, `beacon_interval_ms`, `max_announced_addrs`. `BeaconConfig` in `crates/discovery` describes them.
 - `0x0602`: `max_known_peers`, `max_addrs_per_peer`, `auto_dial: bool`, `dial_tie_break: bool`, `redial_backoff_ms`, `beacon_peer_ttl_ms`, `max_observed_ttl_ms`, `mdns_dial_window_ms`, `max_mdns_dials_per_window`, `max_mdns_dials_per_window_global`, `max_pending_violations`. The last three have to be below 2^32. `PeerDiscoveryConfig` in `crates/discovery` describes them.
-- `0x0603`: `enable_ipv6: bool`, `ttl_ms`, `query_interval_ms`, `max_packet_bytes`, `max_announced_addrs`, `interface_refresh_ms`. `MdnsConfig` in `crates/mdns` describes them.
+- `0x0603`: `enable_ipv6: bool`, `ttl_ms`, `query_interval_ms`, `max_packet_bytes`, `max_announced_addrs`, `interface_refresh_ms`, `interfaces`: list of `str`, each a local IP address such as `10.0.0.1`. `MdnsConfig` in `crates/mdns` describes them. mDNS then uses only the network interfaces that hold one of these addresses; an empty list or an address that can't belong to one interface is -3.
 
 | Op | Input | Result |
 | --- | --- | --- |
@@ -441,6 +441,7 @@ These events have `conn` 0 and `stream` 2^64-1. `source` is a `u8`: 0 for a sign
 | 5 | the packet can never fit. Then `interface: u32, len: u64, capacity: u64` |
 | 6 | out of interface ids |
 | 7 | the system refused an operation. Then `operation: u32, kind: str, interface`: optional `u32`, absent for what is about no single one; `detail: str`, the system's own words. The operation is 1 list interfaces, 2 open, 3 configure, 4 bind, 5 join the group, 6 register, 7 send, 8 receive, 9 poll, 0 any other |
+| 8 | no interface that mDNS can use has a selected address. Then `address: str`. It ends when the address is back |
 
 `interface` is the library's own number for one network interface and address family. It stays the same while the interface is up and is never used for another. It isn't necessarily the system's interface index.
 

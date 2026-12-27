@@ -263,6 +263,15 @@ fn local_network() -> minip2p.Config {
 ```
 
 - `with_mdns()` finds peers on the same local network. Everyone there can see the peer id and addresses.
+- mDNS works on every network interface, whatever addresses you listen on. On a machine with several networks, name the local addresses of those it may use:
+
+  ```blood
+  let mdns = minip2p.MdnsConfig.new()
+  mdns.interfaces = .Some(["192.168.1.5"])
+  let config = minip2p.Config.new().with_mdns_config(mdns)
+  ```
+
+  It is silent everywhere else, also when that address goes away, for example because the router gives out another. `MdnsFailed` then has `SelectedAddressUnavailable`, and mDNS starts there again once the address is back.
 - `with_discovery()` tells the peers of a Gossipsub network about each other with signed beacons, and turns Gossipsub on. It needs a first connection, by `connect` or mDNS.
 - Both dial the peers they find. The result is a `Connected`, without `ConnectSettled`, or a `.Discovery` event `DialFailed`. To choose yourself, set `auto_dial` to `.Some(false)` in a `PeerDiscoveryConfig`, pass it to `with_peer_discovery_config`, and dial from `PeerDiscovered` or `known_peers()`. Add `/p2p/` and the peer id to an address before you pass it to `connect`.
 - **Being found is no reason to trust a peer.** Check `peer_id(conn)` as always. Over mDNS, anyone can claim any address for any peer.
