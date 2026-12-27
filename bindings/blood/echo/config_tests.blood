@@ -89,13 +89,13 @@ test "a stream names its protocol, and a peer's long protocol list outgrows the 
 test "a configured endpoint says why it can't be opened or do something" {
     provide { std.sys.Host, minip2p.Native } {
         let bad: Option<minip2p.ConfigError> = try { minip2p.Endpoint.open_config(two_protocols().with_listen("nonsense"))?.close(); .None } catch { e => .Some(e) }
-        assert bad is .Some(e) && e.reason == .InvalidArgument && e.message.starts_with("setting 0x0201: ")
+        assert bad is .Some(e) && e.reason == .InvalidArgument && e.message.starts_with("setting 0x0201: ") && e.cause == .Other
         let first = minip2p.Endpoint.open_config(two_protocols())?
         defer first.close()
         let addr = first.addr()?
         let again = minip2p.Config.new().with_listen(addr[..addr.find("/p2p/")?])
         let taken: Option<minip2p.ConfigError> = try { minip2p.Endpoint.open_config(again)?.close(); .None } catch { e => .Some(e) }
-        assert taken is .Some(e) && e.reason == .Refused && !e.message.is_empty()
+        assert taken is .Some(e) && e.reason == .Refused && !e.message.is_empty() && e.cause == .AddressInUse
         let gone: Option<minip2p.Error> = try { let _ = first.open_stream_on(12_345, "/first/1")?; .None } catch { e => .Some(e) }
         assert gone == .Some(.Native { op: "open_stream_on", reason: .Gone })
         assert first.last_error()? == "Gone"

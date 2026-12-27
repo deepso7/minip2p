@@ -42,6 +42,15 @@ impl Config {
                 (handle, text.to_owned())
             })
     }
+
+    /// The status, text and cause of an open that has to fail.
+    pub(super) fn refusal(&self) -> (i64, String, u8) {
+        let mut error = [0xff; 512];
+        let status = host::open_config(self.0.as_slice(), &mut error);
+        let mut fields = Reader::new(&error);
+        let text = fields.str().expect("a framed message").to_owned();
+        (status, text, fields.u8().expect("a cause"))
+    }
 }
 
 impl Node {
@@ -277,16 +286,29 @@ fn settings_that_cannot_work_name_themselves() {
     short.0.raw(&[1]);
     refused(short, "malformed");
 
-    let first = base().open().expect("open");
-    let address = String::from_utf8(first.address()).expect("utf-8");
-    let (taken, _) = address.split_once("/p2p/").expect("peer id");
-    let again = Config::default().with(LISTEN, taken).open();
-    let (status, message) = again.map(|_node| ()).expect_err("the port is taken");
-    assert_eq!(status, code(Status::Refused), "{message}");
+    for listen in [LOOPBACK, TCP] {
+        let first = Config::default().with(LISTEN, listen).open().expect("open");
+        let address = String::from_utf8(first.address()).expect("utf-8");
+        let (taken, _) = address.split_once("/p2p/").expect("peer id");
+        let (status, message, cause) = Config::default().with(LISTEN, taken).refusal();
+        assert_eq!((status, cause), (code(Status::Refused), 1), "{message}");
+    }
+    let (status, _, cause) = Config::default().with(LISTEN, "nonsense").refusal();
+    assert_eq!((status, cause), (code(Status::InvalidArgument), 0));
 
     let mut tiny = [0xff; 6];
     assert_eq!(host::open_config(&[1], &mut tiny), -3);
     assert_eq!(tiny, [2, 0, 0, 0, b'm', b'a'], "cut to fit");
+    let whole = [&[15, 0, 0, 0][..], b"malformed input"].concat();
+    for (room, written) in [
+        (3, vec![0xff; 3]),
+        (19, whole.clone()),
+        (21, [&whole[..], &[0, 0xff]].concat()),
+    ] {
+        let mut error = vec![0xff; room];
+        assert_eq!(host::open_config(&[1], &mut error[..]), -3);
+        assert_eq!(error, written, "a cause only if it fits");
+    }
     assert_eq!(host::open_config(&[1], &mut [0u8; 0]), -3);
 }
 

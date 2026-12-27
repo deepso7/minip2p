@@ -7,6 +7,7 @@
 //! 64, 80 and 96; portable has none.
 
 use minip2p::{DriverError, EndpointBuilder, StdPlatform};
+use minip2p_core::platform::IoErrorKind;
 
 use crate::control::Control;
 use crate::discovery::Discovery;
@@ -18,12 +19,37 @@ use crate::relay_server::RelayServer;
 use crate::transport::Transport;
 use crate::wire::{Encoder, Malformed, Reader};
 
+/// What an app can act on about an endpoint that did not open: the `u8` that
+/// `mp_open_config` writes behind its text.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+pub(crate) enum OpenCause {
+    #[default]
+    Other = 0,
+    AddressInUse = 1,
+    AddressNotAvailable = 2,
+    PermissionDenied = 3,
+    TooManyEndpoints = 4,
+}
+
+impl From<IoErrorKind> for OpenCause {
+    fn from(kind: IoErrorKind) -> Self {
+        match kind {
+            IoErrorKind::AddrInUse => Self::AddressInUse,
+            IoErrorKind::AddrNotAvailable => Self::AddressNotAvailable,
+            IoErrorKind::PermissionDenied => Self::PermissionDenied,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// A failed call: the status it returns, and the text `mp_open_config` writes
 /// or `LAST_ERROR` returns afterwards.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Failure {
     pub(crate) status: Status,
     pub(crate) detail: String,
+    pub(crate) cause: OpenCause,
 }
 
 impl Failure {
@@ -31,6 +57,7 @@ impl Failure {
         Self {
             status: Status::InvalidArgument,
             detail: detail.to_string(),
+            cause: OpenCause::Other,
         }
     }
 
@@ -38,6 +65,7 @@ impl Failure {
         Self {
             status: Status::Refused,
             detail: detail.to_string(),
+            cause: OpenCause::Other,
         }
     }
 
@@ -45,6 +73,7 @@ impl Failure {
         Self {
             status: Status::Gone,
             detail: detail.to_string(),
+            cause: OpenCause::Other,
         }
     }
 }
@@ -54,6 +83,7 @@ impl From<Status> for Failure {
         Self {
             status,
             detail: format!("{status:?}"),
+            cause: OpenCause::Other,
         }
     }
 }
@@ -73,6 +103,7 @@ impl From<DriverError> for Failure {
                 Status::Refused
             },
             detail: error.to_string(),
+            cause: OpenCause::Other,
         }
     }
 }

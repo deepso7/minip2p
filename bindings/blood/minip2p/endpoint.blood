@@ -16,6 +16,7 @@ pub enum Reason {
     /// Only that stream or connection is affected.
     Gone,
     /// [[Endpoint.poll]] could not drive the endpoint, so all of its connections are affected.
+    /// [[Endpoint.last_error]] says why.
     DriveFailed,
     /// A code this version doesn't know.
     Other { code: i64 },
@@ -84,10 +85,7 @@ pub fn Endpoint.open_with(seed: [u8], listen: str, protocol: str) -> Endpoint ne
 pub fn Endpoint.open_config(config: Config) -> Endpoint needs { Native } fails { ConfigError } {
     let text = std.bytes.Bytes.zeroed(ERROR_CAPACITY)
     let code = Native.open_config(config.fields, mut text.slice_mut(0, ERROR_CAPACITY))
-    if code < 0 {
-        let at = 0u64
-        fail ConfigError { reason: reason_of(code), message: std.text.from_utf8_lossy(take_bytes(text, mut at) ?? b"") }
-    }
+    if code < 0 { fail config_error(code, text) }
     Endpoint { handle: code.to_u64() }
 }
 

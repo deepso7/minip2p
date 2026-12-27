@@ -22,7 +22,7 @@ use minip2p::{
 
 use crate::batch::{MIN_BATCH, Queue, Record, Slot, Writer};
 use crate::control::{self, Protocol};
-use crate::lane::{self, Failure, Out, Settings};
+use crate::lane::{self, Failure, OpenCause, Out, Settings};
 use crate::portable::{self, PortablePlatform};
 use crate::wire::{Encoder, Reader};
 
@@ -150,7 +150,7 @@ pub(crate) struct Host<P: HostPlatform = StdPlatform> {
     pub(crate) extra: P::Extra,
     /// Whether it came from [`open_config`], whose callers know every kind.
     configured: bool,
-    /// Why the last failed [`call`] did.
+    /// Why the last failed [`call`] or drive did.
     pub(crate) last_error: String,
     address: String,
     /// The protocol `mp_open_stream` opens; empty when there is none.
@@ -346,9 +346,17 @@ impl<P: HostPlatform> Host<P> {
             return Ok(());
         }
         P::before_poll(self);
-        let events = self.endpoint.poll().map_err(|_error| Status::DriveFailed)?;
-        self.absorb(events);
+        match self.endpoint.poll() {
+            Ok(events) => self.absorb(events),
+            Err(error) => return Err(self.drive_failure(&error)),
+        }
         Ok(())
+    }
+
+    /// Keeps why a drive failed for `LAST_ERROR`.
+    fn drive_failure(&mut self, error: &DriverError) -> Status {
+        self.last_error = error.to_string();
+        Status::DriveFailed
     }
 
     /// Queues what the endpoint reported.
@@ -513,22 +521,56 @@ fn bind(identity: Option<Ed25519Keypair>, listen: &str, protocol: &str) -> Resul
 fn bind_configured(mut settings: Settings) -> Result<Host, Failure> {
     let builder = settings.apply(Endpoint::builder())?;
     let builder = settings.apply_std(builder)?;
-    let endpoint = builder.bind().map_err(|error| match error {
-        BindError::Entropy(_)
-        | BindError::Listen(_)
-        | BindError::MdnsSocket(_)
-        | BindError::ReadinessPoll { .. } => Failure::refused(error),
+    let endpoint = builder.bind().map_err(|error| bind_failure(&error))?;
+    Host::configured(endpoint, (), settings.control.protocols)
+}
+
+/// Tells settings that can never work from what may work later. Only the
+/// endpoint's own listen addresses have a cause: for a mesh or mDNS socket,
+/// changing those would not help.
+fn bind_failure(error: &BindError) -> Failure {
+    let cause = match error {
+        BindError::Listen(TransportError::ListenFailed { kind, .. })
+        | BindError::Quic(QuicBindError::Socket { kind, .. }) => (*kind).into(),
+        _ => OpenCause::Other,
+    };
+    let failure = match error {
         BindError::Quic(
             QuicBindError::PqPolicy(_)
             | QuicBindError::InvalidLimit { .. }
             | QuicBindError::InvalidAddress { .. }
             | QuicBindError::AddressFamilies { .. }
             | QuicBindError::WebTransportCertificate(_),
+        )
+        | BindError::RelayMesh(
+            QuicBindError::PqPolicy(_)
+            | QuicBindError::InvalidLimit { .. }
+            | QuicBindError::InvalidAddress { .. }
+            | QuicBindError::AddressFamilies { .. }
+            | QuicBindError::WebTransportCertificate(_),
         ) => Failure::invalid(error),
-        BindError::Quic(_) | BindError::RelayMesh(_) => Failure::refused(error),
+        BindError::Entropy(_)
+        | BindError::Listen(_)
+        | BindError::MdnsSocket(_)
+        | BindError::ReadinessPoll { .. }
+        | BindError::Quic(_)
+        | BindError::RelayMesh(_)
+        | BindError::Signing(_)
+        | BindError::Invariant { .. } => Failure::refused(error),
         _ => Failure::invalid(error),
-    })?;
-    Host::configured(endpoint, (), settings.control.protocols)
+    };
+    Failure { cause, ..failure }
+}
+
+/// Why an endpoint that did open got no handle.
+fn insert_failure(status: Status) -> Failure {
+    match status {
+        Status::Refused => Failure {
+            cause: OpenCause::TooManyEndpoints,
+            ..Failure::refused("too many endpoints are open")
+        },
+        other => other.into(),
+    }
 }
 
 /// Whether an application protocol's id can be negotiated at all.
@@ -588,21 +630,19 @@ pub(crate) fn open_with(seed: &[u8], listen: &[u8], protocol: &[u8]) -> i64 {
 /// See `mp_open_config`.
 pub(crate) fn open_config(config: &[u8], error: &mut [impl Slot]) -> i64 {
     let mut detail = String::from("the library panicked");
+    let mut cause = OpenCause::Other;
     let opened = contain(|| {
         Settings::read(config)
             .and_then(|settings| {
-                let full = |status| match status {
-                    Status::Refused => Failure::refused("too many endpoints are open"),
-                    other => other.into(),
-                };
                 if settings.portable.addresses.is_empty() {
-                    insert(bind_configured(settings)?).map_err(full)
+                    insert(bind_configured(settings)?).map_err(insert_failure)
                 } else {
-                    insert_local(portable::bind(settings)?).map_err(full)
+                    insert_local(portable::bind(settings)?).map_err(insert_failure)
                 }
             })
             .map_err(|failure| {
                 detail = failure.detail;
+                cause = failure.cause;
                 failure.status
             })
     });
@@ -611,7 +651,10 @@ pub(crate) fn open_config(config: &[u8], error: &mut [impl Slot]) -> i64 {
         detail.truncate(detail.floor_char_boundary(room));
         let mut text = Encoder::default();
         text.str(&detail);
-        Writer::new(error).put(text.as_slice());
+        let mut error = Writer::new(error);
+        if error.put(text.as_slice()) {
+            error.put(&[cause as u8]);
+        }
     }
     id(opened)
 }
@@ -850,4 +893,68 @@ pub(crate) fn run_inside(handle: u64, body: impl FnOnce()) -> i32 {
         body();
         Ok(0)
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use minip2p_core::platform::IoErrorKind;
+
+    use super::*;
+
+    fn socket(kind: IoErrorKind) -> QuicBindError {
+        QuicBindError::Socket {
+            addr: ([127, 0, 0, 1], 1).into(),
+            operation: "bind",
+            kind,
+            detail: String::new(),
+        }
+    }
+
+    #[test]
+    fn bind_failures_tell_settings_from_circumstances() {
+        let check = |error: BindError, status, cause| {
+            let failure = bind_failure(&error);
+            assert_eq!((failure.status, failure.cause), (status, cause), "{error}");
+            assert_eq!(failure.detail, error.to_string());
+        };
+        for (kind, cause) in [
+            (IoErrorKind::AddrInUse, OpenCause::AddressInUse),
+            (
+                IoErrorKind::AddrNotAvailable,
+                OpenCause::AddressNotAvailable,
+            ),
+            (IoErrorKind::PermissionDenied, OpenCause::PermissionDenied),
+            (IoErrorKind::Other, OpenCause::Other),
+        ] {
+            check(BindError::Quic(socket(kind)), Status::Refused, cause);
+            let listen = TransportError::ListenFailed {
+                addr: LISTEN.parse().expect("an address"),
+                kind,
+                detail: String::new(),
+            };
+            check(BindError::Listen(listen), Status::Refused, cause);
+            let mesh = BindError::RelayMesh(socket(kind));
+            check(mesh, Status::Refused, OpenCause::Other);
+        }
+        let families = || QuicBindError::AddressFamilies { count: 2 };
+        for error in [
+            BindError::Quic(families()),
+            BindError::RelayMesh(families()),
+        ] {
+            check(error, Status::InvalidArgument, OpenCause::Other);
+        }
+        let defect = BindError::Invariant { reason: "a defect" };
+        check(defect, Status::Refused, OpenCause::Other);
+    }
+
+    #[test]
+    fn a_failed_drive_says_why() {
+        let mut host = bind(None, LISTEN, PROTOCOL).expect("bind");
+        host.last_error = "an older failure".to_owned();
+        let error = DriverError::Invariant { reason: "a defect" };
+        assert_eq!(host.drive_failure(&error), Status::DriveFailed);
+        let mut out = [0; 64];
+        let len = host.call(control::LAST_ERROR, &[], &mut out).expect("text");
+        assert_eq!(out.get(..len), Some(error.to_string().as_bytes()));
+    }
 }

@@ -207,6 +207,19 @@ fn relay_settings_that_cannot_work_say_why() {
     refused(twice, "twice");
     let own = relay().with(SEED, [9; 32]).with(MESH, mesh(9, &[]));
     refused(own, "must differ");
+
+    let on = |listen: &[&str]| {
+        let mut mesh = Encoder::default();
+        mesh.bytes(&[9; 32]).bool(true).raw(&texts(listen));
+        relay().with(MESH, mesh.raw(&texts(&[])).as_slice())
+    };
+    refused(on(&[LOOPBACK, "/ip4/127.0.0.2/udp/0/quic-v1"]), "one /ip4");
+    refused(on(&[]), "one /ip4");
+    let first = relay().open().expect("open");
+    let address = String::from_utf8(first.address()).expect("utf-8");
+    let (taken, _) = address.split_once("/p2p/").expect("peer id");
+    let (status, message, cause) = on(&[taken]).refusal();
+    assert_eq!((status, cause), (code(Status::Refused), 0), "{message}");
 }
 
 /// A client of the relay at `relay`, over circuits alone.

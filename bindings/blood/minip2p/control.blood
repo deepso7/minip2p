@@ -676,7 +676,7 @@ pub fn Closing.close(move c: Closing) needs { Native } {
     let _ = Native.close(handle)
 }
 
-/// Why the last call that failed did, in words. Only for the functions that
+/// Why the last call that failed did, in words. Only for [[Reason.DriveFailed]] and the functions that
 /// [[Endpoint.open_config]] endpoints add, whose [[Error.Native]] names the function and not a C symbol.
 pub fn Endpoint.last_error(e: Endpoint) -> str needs { Native } fails { Error } {
     std.text.from_utf8_lossy(query(e.handle, "last_error", OP_LAST_ERROR, b"")?)
