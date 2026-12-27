@@ -128,6 +128,43 @@ A configured endpoint has more kinds, and its kind 2 has the protocol's UTF-8 af
 
 The high byte of a key or operation names its feature, and so does a kind's block of 16: control `0x01xx` and 16, transport `0x02xx` and 32, NAT and relays `0x03xx` and 48, relay server `0x04xx` and 64, pubsub `0x05xx` and 80, discovery `0x06xx` and 96, portable `0x07xx`.
 
+### Gossipsub
+
+| Key | Value |
+| --- | --- |
+| `0x0501` | empty. Turns Gossipsub on, with the defaults unless `0x0502` is there too |
+| `0x0502` | Turns Gossipsub on with settings of its own. Only once |
+
+`0x0502` has 24 optional fields, and one left out has its default. The first 22 are `u64`: `d`, `d_low`, `d_high`, `d_lazy`, `heartbeat_interval_ms`, `mcache_len`, `mcache_gossip`, `max_mcache_messages`, `fanout_ttl_ms`, `prune_backoff_ms`, `unsubscribe_backoff_ms`, `max_backoff_ms`, `max_ihave_length`, `max_ihave_messages_per_heartbeat`, `max_iwant_ids_per_heartbeat`, `max_iwant_serves_per_heartbeat`, `seen_ttl_ms`, `max_seen_messages`, `max_pending_per_peer`, `max_topics_per_peer`, `max_inbound_streams_per_peer`, `send_timeout_ms`. The last two are `bool`: `allow_unsigned`, `require_pq_auth`. `GossipsubConfig` in `crates/pubsub` describes them.
+
+| Op | Input | Result when done |
+| --- | --- | --- |
+| `0x0501` | `topic: str` | `0: u8`, `bool`: subscribed now, and not before |
+| `0x0502` | `topic: str` | `0: u8`, `bool`: unsubscribed now, and subscribed before |
+| `0x0503` | `topic: str, data: bytes` | `0: u8`: the message was accepted for sending, which doesn't mean delivered |
+
+**A refusal is a result too, not a negative code:** `code: u8, reason: str`, with a code other than 0. Nothing has changed then.
+
+| Code | Meaning |
+| --- | --- |
+| 1 | Gossipsub is off |
+| 2 | the topic is reserved for peer discovery |
+| 3 | the topic is empty |
+| 4 | the topic is over 1024 bytes |
+| 5 | the message, with its topic, author and signature, is over 64 KiB |
+| 6 | too many messages wait for one of the peers: poll, then publish again |
+| 7 | signing failed |
+
+These events have `conn` 0 and `stream` 2^64-1. Peers are peer ids.
+
+| Kind | Event | Payload |
+| --- | --- | --- |
+| 80 | a message on a subscribed topic | `from: str`, its author; list of `str`: its topics; `data: bytes, seqno: bytes, signed: bool` |
+| 81 | a peer subscribed | `peer: str, topic: str` |
+| 82 | a peer's subscription ended | `peer: str, topic: str` |
+| 83 | something for a peer was dropped before it was sent | `peer: str, reason: str` |
+| 84 | a peer sent something invalid | `peer: str, reason: str` |
+
 ### Portable endpoints
 
 A portable endpoint has no sockets: TCP runs over IP packets that the caller moves, on a clock that the caller sets. It belongs to the thread that opened it, and ends with it. `mp_fd` is -5. To drive it, set the clock, hand over what arrived, call `mp_poll_batch` until it returns 0, take every packet, then ask `mp_deadline_ms`, which counts from the clock last set. While 256 packets wait to be taken, the endpoint can't get further.

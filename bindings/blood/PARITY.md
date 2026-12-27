@@ -170,11 +170,24 @@ Feature `relay-server`, which `crates/blood-cabi` doesn't enable.
 
 ## Gossipsub
 
-Feature `pubsub`, which `crates/blood-cabi` doesn't enable.
-
 | Rust | Blood | Status | Notes |
 | --- | --- | --- | --- |
-| `EndpointBuilder::{gossipsub, gossipsub_config}`, `Endpoint::{subscribe, unsubscribe, publish}`, `EndpointEvent::Gossipsub`, `GOSSIPSUB_PROTOCOL_IDS`, `GossipsubConfig`, `GossipsubConfigError`, `GossipsubError`, `GossipsubEvent`, `PublishError`, `TopicError` |  | gap |  |
+| `EndpointBuilder::gossipsub` | `Config.with_gossipsub` | covered |  |
+| `EndpointBuilder::gossipsub_config` | `Config.with_gossipsub_config` | covered |  |
+| `GossipsubConfig`, `GossipsubConfig.{d, d_low, d_high, d_lazy, heartbeat_interval_ms, mcache_len, mcache_gossip, max_mcache_messages, fanout_ttl_ms, prune_backoff_ms, unsubscribe_backoff_ms, max_backoff_ms, max_ihave_length, max_ihave_messages_per_heartbeat, max_iwant_ids_per_heartbeat, max_iwant_serves_per_heartbeat, seen_ttl_ms, max_seen_messages, max_pending_per_peer, max_topics_per_peer, max_inbound_streams_per_peer, send_timeout_ms, allow_unsigned, require_pq_auth}` | `GossipsubConfig`, `GossipsubConfig.new` | covered | A field left at `.None` has Rust's default |
+| `GossipsubConfigError` | `Endpoint.open_config` | equivalent | A `ConfigError` whose message names the field |
+| `GOSSIPSUB_PROTOCOL_IDS` | `GOSSIPSUB_PROTOCOL_IDS` | covered |  |
+| `Endpoint::subscribe` | `Endpoint.subscribe` | covered |  |
+| `Endpoint::unsubscribe` | `Endpoint.unsubscribe` | covered |  |
+| `Endpoint::publish` | `Endpoint.publish` | covered |  |
+| `GossipsubError`, `GossipsubError::{NotEnabled, DiscoveryTopicReserved, Publish, Topic}`, `PublishError`, `PublishError::{Topic, TooLarge, Backpressure, Signing}`, `TopicError`, `TopicError::{Empty, TooLong}` | `GossipsubError`, `GossipsubError.{NotEnabled, DiscoveryTopicReserved, EmptyTopic, TopicTooLong, TooLarge, Backpressure, Signing}` | covered | One flat enum |
+| `GossipsubError::Driver` | `Error.Native` | covered |  |
+| `EndpointEvent::Gossipsub`, `GossipsubEvent` | `EndpointEvent.Pubsub`, `PubsubEvent` | covered |  |
+| `GossipsubEvent::Message`, `GossipsubEvent::Message.{from, topics, data, seqno, signed}` | `PubsubEvent.Message`, `PubsubEvent.Message.{from, topics, data, seqno, signed}` | covered |  |
+| `GossipsubEvent::PeerSubscribed`, `GossipsubEvent::PeerSubscribed.{peer, topic}` | `PubsubEvent.PeerSubscribed`, `PubsubEvent.PeerSubscribed.{peer, topic}` | covered |  |
+| `GossipsubEvent::PeerUnsubscribed`, `GossipsubEvent::PeerUnsubscribed.{peer, topic}` | `PubsubEvent.PeerUnsubscribed`, `PubsubEvent.PeerUnsubscribed.{peer, topic}` | covered |  |
+| `GossipsubEvent::OutboundFailure`, `GossipsubEvent::OutboundFailure.{peer, reason}` | `PubsubEvent.OutboundFailure`, `PubsubEvent.OutboundFailure.{peer, reason}` | covered |  |
+| `GossipsubEvent::ProtocolViolation`, `GossipsubEvent::ProtocolViolation.{peer, reason}` | `PubsubEvent.ProtocolViolation`, `PubsubEvent.ProtocolViolation.{peer, reason}` | covered |  |
 
 ## Discovery and mDNS
 
