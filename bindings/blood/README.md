@@ -1,12 +1,14 @@
 # minip2p for Blood
 
-A [Blood](https://github.com/anomalyco/blood) 0.0.22 binding for minip2p, and a program that echoes bytes between two peers over loopback QUIC. It is experimental, for Linux x86-64 and macOS on Apple silicon. `Endpoint.open()` is a loopback endpoint with a fresh key that speaks `/echo/1`; `Endpoint.open_with()` takes your own key, address and protocol.
+A [Blood](https://github.com/anomalyco/blood) 0.0.22 binding for minip2p, and a program that echoes bytes between two peers over loopback QUIC. It is experimental, for Linux x86-64 and macOS on Apple silicon. `Endpoint.open()` is a loopback endpoint with a fresh key that speaks `/echo/1`; `Endpoint.open_with()` takes your own key, address and protocol. `Endpoint.open_config()` takes any number of addresses and protocols, and turns on [more features](#configured-endpoints). A `PortableEndpoint` has no sockets: the caller moves its packets.
 
 | Path | What it is |
 | --- | --- |
 | `minip2p/` | The package: a linear `Endpoint`, typed errors, and a reusable event `Batch` |
 | `echo/` | The consumer, its benchmark mode and the live tests |
+| `dist/README.md` | The published package's README, with the guide to every feature |
 | `ABI.md` | The C functions, from `crates/blood-cabi` |
+| `PARITY.md` | What of the Rust API the package has, checked in CI |
 | `BENCH.md` | The workload `echo bench` shares with the Rust baseline |
 
 ## Install it
@@ -17,7 +19,7 @@ Each minip2p release from 0.17.0 on publishes the package, with the Rust library
 blood pkg add github:deepso7/minip2p-blood@v0.17.1 --name minip2p --allow-ffi
 ```
 
-It is experimental. Releases after 0.17.0 run on Linux x86-64 with glibc and on macOS 15 or later on Apple silicon; 0.17.0 is Linux only and has only `open()`: loopback and `/echo/1`. [Releasing](../../scripts/README.md#blood-package) describes how it is built and published.
+It is experimental. Releases after 0.17.0 run on Linux x86-64 with glibc and on macOS 15 or later on Apple silicon; 0.17.0 is Linux only and has only `open()`: loopback and `/echo/1`. 0.17.1 adds `open_with()`. `open_config()`, its features and `PortableEndpoint` come in the release after 0.17.1; before it, use them [from this repository](#run-it-from-this-repository). [Releasing](../../scripts/README.md#blood-package) describes how it is built and published.
 
 ## Run it from this repository
 
@@ -89,9 +91,39 @@ let endpoint = minip2p.Endpoint.open_with(seed, "/ip4/192.0.2.7/udp/4001/quic-v1
 
 `echo/peer.blood` does all of this.
 
+### Configured endpoints
+
+```blood
+let config = minip2p.Config.new()
+    .with_seed(seed)
+    .with_listen("/ip4/0.0.0.0/udp/4001/quic-v1")
+    .with_listen("/ip4/0.0.0.0/tcp/4001")
+    .with_protocol("/my-app/1")
+    .with_gossipsub()
+let endpoint = minip2p.Endpoint.open_config(config)?
+```
+
+Drive it like any other endpoint, but read `batch.all_events()`: `batch.events()` skips what only configured endpoints report. The [guide](dist/README.md#configured-endpoints) explains each feature, and the tests are working examples:
+
+| Feature | Settings | Events | Example |
+| --- | --- | --- | --- |
+| [Several addresses and protocols](dist/README.md#configured-endpoints) | `with_listen`, `with_listen_default`, `with_protocol` | `StreamReady`, `Control` | `echo/config_tests.blood` |
+| [Limits](dist/README.md#backpressure-and-memory) and WebTransport certificates | `with_quic_limits`, `with_tcp_config`, `with_webtransport_certificate` | `Transport` | `echo/transport_tests.blood` |
+| [Gossipsub](dist/README.md#gossipsub) | `with_gossipsub`, `with_gossipsub_config` | `Pubsub` | `echo/pubsub_tests.blood` |
+| [Beacons and mDNS](dist/README.md#finding-peers) | `with_discovery`, `with_mdns`, `with_peer_discovery_config` | `Discovery` | `echo/discovery_tests.blood` |
+| [Relay server and mesh](dist/README.md#relaying-for-others) | `with_relay_server`, `with_relay_server_announce`, `with_relay_mesh` | `RelayServer` | `echo/relay_server_tests.blood` |
+| [Portable endpoints](dist/README.md#portable-endpoints) | `with_address`, `with_link`, `with_socket_limits`, `with_mdns_buffers` | as above | `echo/portable_tests.blood` |
+
+A portable endpoint works only on the thread that opened it. Any other can be used from every thread.
+
+### Where it is tested
+
+CI builds the package and runs these tests on Ubuntu 24.04 on x86-64 and macOS 26 on Apple silicon. They use loopback, or a simulated network for portable endpoints. mDNS between real machines isn't tested from Blood.
+
 ## Known limits
 
 - `close` and `disconnect` can lose data the other program hasn't read yet. `finish` your stream, and close only after the peer has answered and finished too. The side that answered waits for `ConnClosed` instead of closing. `has_pending()` being `false` only means that nothing is left to send. Data without a `RemoteFinished` after it may be incomplete.
 - The other peer normally sees a close within a fraction of a second, also in the middle of a transfer. The close is sent once, in one UDP packet: if the packet is lost, or the socket has no room for it, the other peer notices only after the 30-second QUIC idle timeout.
-- An endpoint has one listen address and one protocol, and `has_pending` covers all its connections together.
-- There is no per-dial cancellation, relay or peer discovery in the ABI.
+- `has_pending` covers all connections of an endpoint together.
+- You can't cancel a single dial.
+- At most 64 endpoints can be open at once, portable ones included.

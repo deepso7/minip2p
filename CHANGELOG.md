@@ -4,6 +4,14 @@ Breaking changes and their migrations. Release notes for each tag are generated 
 
 ## Unreleased
 
+### Blood endpoints with TCP, Gossipsub, discovery, a relay server or no sockets
+
+`Endpoint.open_config(Config)` in the Blood binding opens an endpoint with any number of listen addresses and protocols, over QUIC, WebTransport and TCP, and with limits for each. `Config` also turns on Gossipsub, signed discovery beacons, mDNS, and a relay server that can join a mesh. Read the new events with `Batch.all_events()`; `Batch.events()` skips them. When settings can't work, `ConfigError` says why.
+
+`PortableEndpoint` runs TCP over IP packets and a clock that the caller moves, for simulations and userspace networks. It works only on the thread that opened it, and needs `provide { minip2p.PortableNative, minip2p.Native }`.
+
+`Endpoint.open()` and `Endpoint.open_with()` work as before. Nothing existing changes.
+
 ### Blood binding and `AsRawFd` on macOS
 
 The Blood package now also runs on macOS 15 or later on Apple silicon, from the same version tag as Linux. Its Linux library moved from `lib/` to `lib/linux-x86_64/`; `blood pkg add` needs no change. `Endpoint` and `minip2p_transport::SharedPoll` implement `AsRawFd` on macOS too, where the descriptor is a kqueue.
