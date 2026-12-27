@@ -70,7 +70,7 @@ Nothing calls back into Blood. The caller drives each endpoint:
 
 Step 3 skips the empty `poll` that would otherwise follow nearly every batch. Step 4 makes that safe: never wait straight after a batch or a command, whatever `timeout_ns()` says.
 
-- `send` may take only part of the data. `0` means the stream is full: wait for `Writable`.
+- `send` may take only part of the data. Send the rest at once, until all is taken or it returns `0`. Only `0` means that the stream is full: then wait for `Writable`. One call takes at most 256 KiB, so after a larger one `Writable` may never come. Empty data always returns `0`, and no `Writable` follows.
 - `connect` and `open_stream` return ids at once. Match them against `ConnectSettled`, which answers every dial exactly once, and `StreamOpened`. `Connected` only announces new connections, so redialing a connected peer doesn't cause one.
 - Call `consumed` for every byte of a `Data` event once it is handled, or the sender stalls. Bytes you drop count too, also after the stream or connection has closed: until then a closed connection keeps its slot.
 - `Failed`, `StreamClosed` and `ConnClosed` name what they are about. Ignore the ones about connections you don't use: anyone can cause a failed handshake.

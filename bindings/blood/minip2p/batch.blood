@@ -26,7 +26,7 @@ pub enum Event {
     /// dropped, also after the stream has closed. Otherwise the peer stalls after one receive
     /// window, and a closed connection keeps its slot.
     Data { key: StreamKey, payload: [u8] },
-    /// A stream that had taken less than it was given has room again.
+    /// A stream that was full has room again: [[Endpoint.send]] had returned `0`, or had no room for the rest.
     Writable { key: StreamKey },
     /// The peer finished writing. This side can still send.
     RemoteFinished { key: StreamKey },

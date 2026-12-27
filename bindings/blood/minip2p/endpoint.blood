@@ -137,8 +137,11 @@ pub fn Endpoint.open_stream(mut e: Endpoint, conn: u64) -> StreamKey needs { Nat
     StreamKey { conn, stream: checked("mp_open_stream", Native.open_stream(e.handle, conn))? }
 }
 
-/// Queues a prefix of `data` and returns its length. `0` is backpressure: poll until
-/// [[Event.Writable]], then send the rest.
+/// Queues a prefix of `data` and returns its length. Send the rest at once, until all is taken or this
+/// returns `0`. Only `0` means that the stream is full: poll until [[Event.Writable]], then go on. One call
+/// takes at most 256 KiB, so after a larger one [[Event.Writable]] may never come.
+///
+/// Empty `data` always returns `0`, also for a stream that has ended, and no [[Event.Writable]] follows.
 pub fn Endpoint.send(mut e: Endpoint, key: StreamKey, data: [u8]) -> u64 needs { Native } fails { Error } {
     checked("mp_send", Native.send(e.handle, key.conn, key.stream, data).to_i64())?
 }

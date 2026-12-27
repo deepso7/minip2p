@@ -51,7 +51,7 @@ Nothing calls back into Blood. Your program drives each endpoint:
 2. `poll(mut batch)`. If it returns `true`, handle all of `batch.events()` and poll again.
 3. When it returns `false`, and you haven't called `send`, `consumed` or another command since, wait with `std.sys.Poll.wait` for at most `timeout_ns()`. Then go to 2.
 
-- `send` may take only part of the data. `0` means the stream is full: wait for `Writable`.
+- `send` may take only part of the data. Send the rest at once, until all is taken or it returns `0`. Only `0` means that the stream is full: then wait for `Writable`. See [Backpressure and memory](#backpressure-and-memory).
 - Call `consumed` for every byte of a `Data` event once you've handled or dropped it, or the sender stalls.
 - `ConnectSettled` answers each `connect`, and `StreamOpened` tells you a stream is ready.
 - `finish` ends your writing and leaves reading open. Call it once per stream.
@@ -201,7 +201,8 @@ Deregister the endpoint, or close the poller, first. That everything was sent do
 
 ### Backpressure and memory
 
-- **Sending:** the endpoint queues at most 256 KiB per stream that the connection can't take yet, and per connection 1 MiB with QUIC or 4 MiB with TCP. Beyond that, `send` returns less than you gave it, or 0. Keep the rest, and go on after `Writable`.
+- **Sending:** `send` returns how many bytes it took. Skip those and send the rest at once, until all is taken or it returns 0. **Wait for `Writable` only after a 0.** One call takes at most 256 KiB, whatever the settings, so a smaller number doesn't mean that the stream is full, and `Writable` may then never come. Don't send empty data: that always returns 0, and no `Writable` follows.
+- **The send queue** holds what the connection can't take yet: by default 256 KiB per stream, and per connection 1 MiB with QUIC or 4 MiB with TCP, of which 256 KiB are kept for the library's own streams. To change that, set `max_pending_bytes_per_stream` and `max_pending_connection_bytes` in `QuicLimits`, or `max_buffered_send` and `max_total_buffered_send` in `YamuxConfig`.
 - **`send_queued`** takes everything or nothing, and holds what the stream has no room for. `WriteAccepted` tells when it is all sent on. It holds at most 8 MiB on all streams, or what `with_write_budget` says, and then answers `OverBudget`.
 - **Receiving:** a peer can send one window on each stream, 1.25 MB with QUIC, before it needs `consumed`. Hold that back while you are busy, and the peer waits. For a protocol added by `with_protocol_options` with `.Automatic`, the endpoint does it for you, and a slow program no longer slows the peer down. The same setting limits how many streams peers can open. QUIC has no limit for a whole connection by default, so a peer with many streams can use much more.
 - **The batch** grows only when one event doesn't fit, such as a large Gossipsub message, and then keeps its size. Data is split to fit.
