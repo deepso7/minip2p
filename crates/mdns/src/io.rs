@@ -5,7 +5,7 @@ use core::net::{IpAddr, SocketAddr};
 
 use minip2p_core::platform::{Deadline, IoErrorKind, Now};
 
-use crate::{InterfaceId, InterfaceSnapshot, IpNet, MdnsAction};
+use crate::{InterfaceId, InterfaceSnapshot, IpFamily, IpNet, MdnsAction};
 
 /// The largest datagram mDNS will accept.
 ///
@@ -332,11 +332,20 @@ impl<I: MdnsIo + ?Sized> MdnsIo for alloc::boxed::Box<I> {
 /// acting on it would let a remote host inject addresses into a local peer
 /// book. Checked here rather than in an implementation, so every one of them
 /// gets it.
-pub(crate) fn source_is_on_link(snapshot: &InterfaceSnapshot, source: IpAddr) -> bool {
+///
+/// An IPv6 link-local source is on some link by definition, whether or not the
+/// snapshot lists the interface's own link-local address. Its scope says which
+/// one, so it must name this interface; a stack without scopes leaves it zero.
+pub(crate) fn source_is_on_link(snapshot: &InterfaceSnapshot, source: SocketAddr) -> bool {
+    if let SocketAddr::V6(source) = source
+        && source.ip().is_unicast_link_local()
+    {
+        return snapshot.family == IpFamily::V6 && [0, snapshot.index].contains(&source.scope_id());
+    }
     snapshot
         .addrs
         .iter()
-        .any(|network| same_subnet(*network, source))
+        .any(|network| same_subnet(*network, source.ip()))
 }
 
 fn same_subnet(network: IpNet, source: IpAddr) -> bool {
@@ -373,10 +382,9 @@ fn prefix_mask_u128(prefix: u8) -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::IpFamily;
     use alloc::vec;
     use alloc::vec::Vec;
-    use core::net::{Ipv4Addr, Ipv6Addr};
+    use core::net::{Ipv4Addr, Ipv6Addr, SocketAddrV6};
 
     fn net(ip: IpAddr, prefix: u8) -> IpNet {
         IpNet::new(ip, prefix).expect("a valid prefix")
@@ -470,10 +478,10 @@ mod tests {
         );
         assert!(source_is_on_link(
             &snapshot,
-            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 99))
+            (Ipv4Addr::new(192, 168, 1, 99), 5353).into()
         ));
         assert!(
-            !source_is_on_link(&snapshot, IpAddr::V4(Ipv4Addr::new(192, 168, 2, 1))),
+            !source_is_on_link(&snapshot, (Ipv4Addr::new(192, 168, 2, 1), 5353).into()),
             "a host outside the prefix is not on this link"
         );
     }
@@ -486,7 +494,7 @@ mod tests {
         );
         assert!(!source_is_on_link(
             &snapshot,
-            IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1))
+            (Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1), 5353).into()
         ));
     }
 
@@ -495,7 +503,21 @@ mod tests {
         let snapshot = snapshot(IpFamily::V6, vec![net(IpAddr::V6(Ipv6Addr::LOCALHOST), 0)]);
         assert!(source_is_on_link(
             &snapshot,
-            IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1))
+            (Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1), 5353).into()
         ));
+    }
+
+    #[test]
+    fn a_link_local_source_is_on_link_unless_its_scope_names_another_interface() {
+        let global = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2);
+        let snapshot = snapshot(IpFamily::V6, vec![net(global.into(), 64)]);
+        let link_local = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1);
+        let on_link = |scope_id| {
+            let source = SocketAddrV6::new(link_local, 5353, 0, scope_id);
+            source_is_on_link(&snapshot, source.into())
+        };
+        assert!(on_link(snapshot.index), "this interface's scope");
+        assert!(!on_link(snapshot.index + 1), "another interface's scope");
+        assert!(on_link(0), "a stack without scopes");
     }
 }

@@ -21,6 +21,10 @@ const MDNS_PORT: u16 = 5353;
 const MDNS_V4_GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 const MDNS_V6_GROUP: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0x00fb);
 
+/// "Protocol not available", which has no [`io::ErrorKind`] of its own.
+#[cfg(target_os = "linux")]
+const ENOPROTOOPT: i32 = 92;
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct InterfaceKey {
     index: u32,
@@ -64,11 +68,17 @@ impl InterfaceRegistry {
     }
 }
 
+/// One interface's sockets for one address family.
+///
+/// On Linux a single socket bound to the multicast group does both jobs.
+/// Elsewhere a wildcard socket receives and one bound to the interface's
+/// address sends.
 #[derive(Debug)]
 struct SocketPair {
     snapshot: InterfaceSnapshot,
     /// Registered with the host's shared poll, once attached.
     receive: mio::net::UdpSocket,
+    #[cfg(not(target_os = "linux"))]
     send: UdpSocket,
 }
 
@@ -135,6 +145,15 @@ impl Registration {
 }
 
 /// Per-interface mDNS receive/send socket collection.
+///
+/// # Sharing port 5353
+///
+/// On Linux each interface and address family has one socket, bound to the
+/// mDNS group on that interface, so other programs on the host keep the
+/// unicast sent to their own port 5353 sockets. Unicast sent to this one is
+/// not received; minip2p's queries never ask for a unicast response. Other
+/// systems use a wildcard receive socket and a send socket bound to the
+/// interface's address.
 ///
 /// The sockets are a list rather than a map: there are a handful of them, a
 /// receive happens up to a full budget's worth per tick, and walking a short
@@ -297,19 +316,10 @@ impl MdnsIo for MdnsSockets {
                 interface: *interface,
             })?;
         let destination = match target {
-            MdnsTarget::Multicast => match pair.snapshot.family {
-                IpFamily::V4 => SocketAddr::V4(SocketAddrV4::new(MDNS_V4_GROUP, MDNS_PORT)),
-                IpFamily::V6 => SocketAddr::V6(SocketAddrV6::new(
-                    MDNS_V6_GROUP,
-                    MDNS_PORT,
-                    0,
-                    pair.snapshot.index,
-                )),
-            },
+            MdnsTarget::Multicast => multicast_group(&pair.snapshot),
             MdnsTarget::Unicast { to } => *to,
         };
-        pair.send
-            .send_to(payload, destination)
+        pair.send_to(payload, destination)
             .map_err(|error| send_error(*interface, error))?;
         Ok(())
     }
@@ -336,15 +346,26 @@ impl PollSource for MdnsSockets {
 }
 
 impl SocketPair {
-    /// Opens and configures both sockets for `snapshot`'s interface.
+    /// Opens and configures the sockets for `snapshot`'s interface.
     fn new(snapshot: InterfaceSnapshot) -> Result<Self, MdnsError> {
-        let receive = mio::net::UdpSocket::from_std(create_receive_socket(&snapshot)?);
-        let send = create_send_socket(&snapshot)?;
+        #[cfg(target_os = "linux")]
+        let receive = create_group_socket(&snapshot)?;
+        #[cfg(not(target_os = "linux"))]
+        let receive = create_receive_socket(&snapshot)?;
         Ok(Self {
+            receive: mio::net::UdpSocket::from_std(receive),
+            #[cfg(not(target_os = "linux"))]
+            send: create_send_socket(&snapshot)?,
             snapshot,
-            receive,
-            send,
         })
+    }
+
+    fn send_to(&self, payload: &[u8], destination: SocketAddr) -> io::Result<usize> {
+        #[cfg(target_os = "linux")]
+        let socket = &self.receive;
+        #[cfg(not(target_os = "linux"))]
+        let socket = &self.send;
+        socket.send_to(payload, destination)
     }
 }
 
@@ -382,87 +403,162 @@ fn enumerate_interfaces(
     Ok(grouped)
 }
 
-fn create_receive_socket(snapshot: &InterfaceSnapshot) -> Result<UdpSocket, MdnsError> {
-    use MdnsIoOperation::{Bind, ConfigureSocket, JoinGroup, OpenSocket};
+/// Opens the one socket Linux uses to receive and send on `snapshot`'s
+/// interface.
+///
+/// Binding the group rather than the wildcard or interface address leaves
+/// unicast to port 5353 with whichever other program wants it. Binding the
+/// device as well puts each interface's socket in a `SO_REUSEPORT` group of its
+/// own: within a shared one, newer kernels can hand a multicast datagram to a
+/// socket that joined on a different interface.
+///
+/// The IPv4 multicast source is set before the device, because Linux refuses
+/// an address it resolves to another interface once a device is bound, and two
+/// interfaces may share an address.
+#[cfg(target_os = "linux")]
+fn create_group_socket(snapshot: &InterfaceSnapshot) -> Result<UdpSocket, MdnsError> {
+    use MdnsIoOperation::{Bind, ConfigureSocket, JoinGroup};
     let id = snapshot.id;
-    let domain = match snapshot.family {
-        IpFamily::V4 => Domain::IPV4,
-        IpFamily::V6 => Domain::IPV6,
-    };
-    let socket = Socket::new(domain, Type::DGRAM, Some(SocketProtocol::UDP))
-        .map_err(io_error(id, OpenSocket))?;
-    configure_reuse(&socket, id)?;
-    if snapshot.family == IpFamily::V6 {
-        socket
-            .set_only_v6(true)
-            .map_err(io_error(id, ConfigureSocket))?;
+    let configure = io_error(id, ConfigureSocket);
+    let socket = open_socket(snapshot)?;
+    configure_multicast_send(&socket, snapshot)?;
+    match snapshot.family {
+        IpFamily::V4 => {
+            bind_device_v4(&socket, snapshot.index).map_err(configure)?;
+            socket.set_multicast_all_v4(false).map_err(configure)?;
+        }
+        IpFamily::V6 => socket.set_multicast_all_v6(false).map_err(configure)?,
     }
+    socket
+        .bind(&multicast_group(snapshot).into())
+        .map_err(io_error(id, Bind))?;
+    match snapshot.family {
+        IpFamily::V4 => socket.join_multicast_v4_n(
+            &MDNS_V4_GROUP,
+            &socket2::InterfaceIndexOrAddress::Index(snapshot.index),
+        ),
+        IpFamily::V6 => socket.join_multicast_v6(&MDNS_V6_GROUP, snapshot.index),
+    }
+    .map_err(io_error(id, JoinGroup))?;
+    socket.set_nonblocking(true).map_err(configure)?;
+    Ok(socket.into())
+}
+
+/// Ties `socket` to the interface with this index, where the kernel allows it.
+///
+/// Linux 5.1 through 5.6 refuse an unprivileged program with `EPERM`, and
+/// older kernels lack the option (`ENOPROTOOPT`). Both go without: the group
+/// bind still works, and the misdelivery that the device bind prevents comes
+/// only with newer kernels.
+#[cfg(target_os = "linux")]
+fn bind_device_v4(socket: &Socket, index: u32) -> io::Result<()> {
+    match socket.bind_device_by_index_v4(core::num::NonZeroU32::new(index)) {
+        Err(error)
+            if error.kind() == io::ErrorKind::PermissionDenied
+                || error.raw_os_error() == Some(ENOPROTOOPT) =>
+        {
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn create_receive_socket(snapshot: &InterfaceSnapshot) -> Result<UdpSocket, MdnsError> {
+    use MdnsIoOperation::{Bind, ConfigureSocket, JoinGroup};
+    let id = snapshot.id;
+    let socket = open_socket(snapshot)?;
     let bind = match snapshot.family {
         IpFamily::V4 => SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, MDNS_PORT)),
         IpFamily::V6 => SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, MDNS_PORT, 0, 0)),
     };
     socket.bind(&bind.into()).map_err(io_error(id, Bind))?;
-
     match snapshot.family {
-        IpFamily::V4 => {
-            let interface = primary_v4(snapshot)?;
-            #[cfg(target_os = "linux")]
-            socket
-                .set_multicast_all_v4(false)
-                .map_err(io_error(id, ConfigureSocket))?;
-            socket
-                .join_multicast_v4(&MDNS_V4_GROUP, &interface)
-                .map_err(io_error(id, JoinGroup))?;
-        }
-        IpFamily::V6 => {
-            #[cfg(target_os = "linux")]
-            socket
-                .set_multicast_all_v6(false)
-                .map_err(io_error(id, ConfigureSocket))?;
-            socket
-                .join_multicast_v6(&MDNS_V6_GROUP, snapshot.index)
-                .map_err(io_error(id, JoinGroup))?;
-        }
+        IpFamily::V4 => socket.join_multicast_v4(&MDNS_V4_GROUP, &primary_v4(snapshot)?),
+        IpFamily::V6 => socket.join_multicast_v6(&MDNS_V6_GROUP, snapshot.index),
     }
+    .map_err(io_error(id, JoinGroup))?;
     socket
         .set_nonblocking(true)
         .map_err(io_error(id, ConfigureSocket))?;
     Ok(socket.into())
 }
 
+#[cfg(not(target_os = "linux"))]
 fn create_send_socket(snapshot: &InterfaceSnapshot) -> Result<UdpSocket, MdnsError> {
-    use MdnsIoOperation::{Bind, ConfigureSocket, OpenSocket};
+    use MdnsIoOperation::{Bind, ConfigureSocket};
     let id = snapshot.id;
-    let configure = io_error(id, ConfigureSocket);
+    let socket = open_socket(snapshot)?;
+    configure_multicast_send(&socket, snapshot)?;
+    let bind = match snapshot.family {
+        IpFamily::V4 => SocketAddr::V4(SocketAddrV4::new(primary_v4(snapshot)?, MDNS_PORT)),
+        IpFamily::V6 => SocketAddr::V6(SocketAddrV6::new(
+            primary_v6(snapshot)?,
+            MDNS_PORT,
+            0,
+            snapshot.index,
+        )),
+    };
+    socket.bind(&bind.into()).map_err(io_error(id, Bind))?;
+    socket
+        .set_nonblocking(true)
+        .map_err(io_error(id, ConfigureSocket))?;
+    Ok(socket.into())
+}
+
+/// Opens an unbound socket of `snapshot`'s family that can share port 5353.
+fn open_socket(snapshot: &InterfaceSnapshot) -> Result<Socket, MdnsError> {
+    let id = snapshot.id;
     let domain = match snapshot.family {
         IpFamily::V4 => Domain::IPV4,
         IpFamily::V6 => Domain::IPV6,
     };
     let socket = Socket::new(domain, Type::DGRAM, Some(SocketProtocol::UDP))
-        .map_err(io_error(id, OpenSocket))?;
+        .map_err(io_error(id, MdnsIoOperation::OpenSocket))?;
     configure_reuse(&socket, id)?;
-    let bind = match snapshot.family {
+    if snapshot.family == IpFamily::V6 {
+        socket
+            .set_only_v6(true)
+            .map_err(io_error(id, MdnsIoOperation::ConfigureSocket))?;
+    }
+    Ok(socket)
+}
+
+/// Sends `socket`'s multicast out of `snapshot`'s interface, looped back to
+/// this host, with the hop limit mDNS calls for.
+fn configure_multicast_send(
+    socket: &Socket,
+    snapshot: &InterfaceSnapshot,
+) -> Result<(), MdnsError> {
+    let configure = io_error(snapshot.id, MdnsIoOperation::ConfigureSocket);
+    match snapshot.family {
         IpFamily::V4 => {
             let interface = primary_v4(snapshot)?;
             socket.set_multicast_if_v4(&interface).map_err(configure)?;
             socket.set_multicast_loop_v4(true).map_err(configure)?;
-            socket.set_multicast_ttl_v4(255).map_err(configure)?;
-            SocketAddr::V4(SocketAddrV4::new(interface, MDNS_PORT))
+            socket.set_multicast_ttl_v4(255).map_err(configure)
         }
         IpFamily::V6 => {
-            socket.set_only_v6(true).map_err(configure)?;
             socket
                 .set_multicast_if_v6(snapshot.index)
                 .map_err(configure)?;
             socket.set_multicast_loop_v6(true).map_err(configure)?;
-            socket.set_multicast_hops_v6(255).map_err(configure)?;
-            let interface = primary_v6(snapshot)?;
-            SocketAddr::V6(SocketAddrV6::new(interface, MDNS_PORT, 0, snapshot.index))
+            socket.set_multicast_hops_v6(255).map_err(configure)
         }
-    };
-    socket.bind(&bind.into()).map_err(io_error(id, Bind))?;
-    socket.set_nonblocking(true).map_err(configure)?;
-    Ok(socket.into())
+    }
+}
+
+/// The mDNS group of `snapshot`'s family, scoped to its interface for IPv6.
+fn multicast_group(snapshot: &InterfaceSnapshot) -> SocketAddr {
+    match snapshot.family {
+        IpFamily::V4 => SocketAddr::V4(SocketAddrV4::new(MDNS_V4_GROUP, MDNS_PORT)),
+        IpFamily::V6 => SocketAddr::V6(SocketAddrV6::new(
+            MDNS_V6_GROUP,
+            MDNS_PORT,
+            0,
+            snapshot.index,
+        )),
+    }
 }
 
 /// What a failed send means.
@@ -518,6 +614,7 @@ fn primary_v4(snapshot: &InterfaceSnapshot) -> Result<Ipv4Addr, MdnsError> {
         })
 }
 
+#[cfg(not(target_os = "linux"))]
 fn primary_v6(snapshot: &InterfaceSnapshot) -> Result<Ipv6Addr, MdnsError> {
     snapshot
         .addrs
@@ -564,7 +661,6 @@ mod tests {
         receive.set_nonblocking(true).expect("nonblocking");
         let addr = receive.local_addr().expect("bound address");
         let receive = mio::net::UdpSocket::from_std(receive);
-        let send = UdpSocket::bind("127.0.0.1:0").expect("a loopback socket");
         let snapshot = InterfaceSnapshot {
             id: InterfaceId::new(id),
             index: id,
@@ -575,7 +671,8 @@ mod tests {
             SocketPair {
                 snapshot,
                 receive,
-                send,
+                #[cfg(not(target_os = "linux"))]
+                send: UdpSocket::bind("127.0.0.1:0").expect("a loopback socket"),
             },
             addr,
         )

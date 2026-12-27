@@ -176,6 +176,11 @@ jobs:
           else
             cargo nextest run --no-tests=pass $RUST_PACKAGES
           fi
+      - name: mDNS between network namespaces
+        if: needs.plan.outputs.full == 'true' || contains(needs.plan.outputs.rust_packages, 'minip2p-mdns')
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test -p minip2p-mdns --test netns -- --ignored
       - name: Workspace doctests
         if: needs.plan.outputs.doctest_workspace == 'true'
         env:
