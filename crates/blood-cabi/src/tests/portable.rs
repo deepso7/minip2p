@@ -343,6 +343,12 @@ fn an_endpoint_that_listens_nowhere_can_dial() {
     }
     assert_eq!(received, b"hello");
     let bound = client.call(LISTEN_ON, b"/ip4/10.0.0.1/tcp/4001", MAX_ADDRESS);
-    bound.expect("listens");
-    client.call(LISTEN_ADDRS, &[], 512).expect("addresses");
+    let first = bound.expect("listens");
+    assert_eq!(client.address(), first);
+    let bound = client.call(LISTEN_ON, b"/ip4/10.0.0.1/tcp/4002", MAX_ADDRESS);
+    let second = bound.expect("listens");
+    assert_eq!(client.address(), first, "still the first one");
+    let list = client.call(LISTEN_ADDRS, &[], 512).expect("addresses");
+    let list = Reader::new(&list).list(|item| item.str().map(|text| text.as_bytes().to_vec()));
+    assert_eq!(list, Ok(vec![first, second]));
 }

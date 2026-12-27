@@ -156,7 +156,8 @@ pub(crate) struct Host<P: HostPlatform = StdPlatform> {
     pub(crate) last_error: String,
     /// The driver error behind it, if there was one.
     pub(crate) last_driver_error: DriverCode,
-    address: String,
+    /// What `mp_addr` returns: the first dialable address, or empty.
+    pub(crate) address: String,
     /// The protocol `mp_open_stream` opens; empty when there is none.
     protocol: String,
     /// The verified peer of every connection announced, until the caller has

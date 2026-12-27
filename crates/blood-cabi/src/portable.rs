@@ -288,7 +288,11 @@ impl Portable {
                 let own = *host.endpoint.peer_id();
                 let bound = host.endpoint.listen_on(&address)?;
                 let bound = PeerAddr::new(bound, own).map_err(Failure::refused)?;
-                out.fields.raw(bound.to_string().as_bytes());
+                let bound = bound.to_string();
+                out.fields.raw(bound.as_bytes());
+                if host.address.is_empty() {
+                    host.address = bound;
+                }
             }
             _ => return Err(Failure::invalid(format!("unknown operation {op:#06x}"))),
         }
