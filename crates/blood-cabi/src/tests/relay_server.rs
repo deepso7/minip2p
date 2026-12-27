@@ -163,7 +163,6 @@ fn every_limit_reaches_the_relay_and_the_rest_keep_their_defaults() {
     assert_eq!(failure.detail, "setting 0x0405: given twice");
     for (key, value) in fields {
         for cut in 0..value.len() {
-            // A rate limit's lone 0 is no cut-off value but one without a limit.
             let failure = read(&[(key, value[..cut].to_vec())]).expect_err("cut off");
             assert_eq!(failure.status, Status::InvalidArgument);
         }
