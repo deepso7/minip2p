@@ -160,8 +160,9 @@ pub fn PortableEndpoint.open(
 }
 
 /// Frees the endpoint. Packets not taken yet are lost, so peers aren't told. To tell them, use
-/// [[PortableEndpoint.close_with_report]]. To also learn that they know, [[PortableEndpoint.disconnect]]
-/// each connection first, and go on until its [[Event.ConnClosed]].
+/// [[PortableEndpoint.close_with_report]]. To also make up for lost packets, [[PortableEndpoint.disconnect]]
+/// each connection first, and go on for up to 10 seconds of its clock: until then TCP sends them again.
+/// Its [[Event.ConnClosed]] comes at once and doesn't show that the peer knows.
 pub fn PortableEndpoint.close(move e: PortableEndpoint) needs { PortableNative } {
     let PortableEndpoint { inner } = move e
     let Endpoint { handle } = move inner
