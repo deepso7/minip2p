@@ -52,6 +52,7 @@ priv fn control_payloads() -> Vec<(u32, std.bytes.Bytes)> {
     report.push_u64_le(7)
     report.push_bytes(b"\x00")
     report.push_u32_le(1)
+    report.push_bytes(b"\x02\x05\x08")
     put_bytes(mut report, b"broken")
     [
         (17, closing), (18, settled), (19, replaced), (20, identified), (21, caused.clone()), (22, pong),
@@ -86,6 +87,9 @@ test "every control event decodes to its fields" {
     assert events.next()? is .Some(.Control { event: .FailureCause { conn, stream, kind, peer } }) && conn == .Some(7) && stream.is_none() && kind == .UnsupportedProtocol && peer.is_some()
     let .Some(.Control { event: .Closed { report } }) = events.next()? else { fail Error.MalformedBatch }
     assert report.outcome == .DeadlineExpired && report.errors.len() == 1
+    let errors = report.errors
+    assert errors.next() is .Some(one) && one.error == .Transport { error: .Io { kind: .ConnectionReset } } && std.bytes.eq(one.message, b"broken")
+    assert errors.next().is_none()
     let left = report.unfinished
     assert left.next() is .Some(one) && one.conn == 7 && one.peer.is_none()
     assert left.next().is_none()

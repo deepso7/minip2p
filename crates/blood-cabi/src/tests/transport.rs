@@ -494,6 +494,7 @@ fn a_listener_out_of_descriptors_says_so_and_recovers() {
             if event.kind == LISTENER_FAILED.0 {
                 let message = fields.str().expect("a message");
                 assert!(message.contains("accepting a connection"), "{message}");
+                assert_eq!((fields.u8(), fields.u8()), (Ok(5), Ok(0)), "I/O, other");
                 taken = None;
             }
             assert!(fields.is_empty());

@@ -62,6 +62,7 @@ test "listener events decode, and every truncation of one is malformed" {
     let failed = std.bytes.Bytes.new()
     put_bytes(mut failed, b"/a")
     put_bytes(mut failed, b"too many open files")
+    failed.push_bytes(b"\x05\x02")
     let recovered = std.bytes.Bytes.new()
     put_bytes(mut recovered, b"/a")
     let out = std.bytes.Bytes.new()
@@ -74,8 +75,9 @@ test "listener events decode, and every truncation of one is malformed" {
     let .Some(.Transport { event: .ListenAddressesChanged { addrs } }) = events.next()? else { fail Error.MalformedBatch }
     let texts = addrs
     assert texts.len() == 2 && texts.next() is .Some(first) && std.bytes.eq(first, b"/a")
-    let .Some(.Transport { event: .ListenerFailed { addr, message } }) = events.next()? else { fail Error.MalformedBatch }
+    let .Some(.Transport { event: .ListenerFailed { addr, message, error } }) = events.next()? else { fail Error.MalformedBatch }
     assert std.bytes.eq(addr, b"/a") && std.bytes.eq(message, b"too many open files")
+    assert error == .Io { kind: .PermissionDenied }
     let .Some(.Transport { event: .ListenerRecovered { addr: back } }) = events.next()? else { fail Error.MalformedBatch }
     assert std.bytes.eq(back, b"/a")
     assert events.next()? is .Some(.Transport { event: .Unknown { kind } }) && kind == 47

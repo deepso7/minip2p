@@ -11,6 +11,7 @@ use minip2p_core::platform::IoErrorKind;
 
 use crate::control::Control;
 use crate::discovery::Discovery;
+use crate::driver_error::DriverCode;
 use crate::host::{Host, HostPlatform, Status};
 use crate::nat::Nat;
 use crate::portable::{Portable, PortablePlatform};
@@ -50,41 +51,44 @@ pub(crate) struct Failure {
     pub(crate) status: Status,
     pub(crate) detail: String,
     pub(crate) cause: OpenCause,
+    /// The driver error behind it, if there is one.
+    pub(crate) driver: DriverCode,
 }
 
 impl Failure {
-    pub(crate) fn invalid(detail: impl ToString) -> Self {
+    fn new(status: Status, detail: impl ToString) -> Self {
         Self {
-            status: Status::InvalidArgument,
+            status,
             detail: detail.to_string(),
-            cause: OpenCause::Other,
+            cause: OpenCause::default(),
+            driver: DriverCode::default(),
         }
+    }
+
+    pub(crate) fn invalid(detail: impl ToString) -> Self {
+        Self::new(Status::InvalidArgument, detail)
     }
 
     pub(crate) fn refused(detail: impl ToString) -> Self {
-        Self {
-            status: Status::Refused,
-            detail: detail.to_string(),
-            cause: OpenCause::Other,
-        }
+        Self::new(Status::Refused, detail)
     }
 
     pub(crate) fn gone(detail: impl ToString) -> Self {
+        Self::new(Status::Gone, detail)
+    }
+
+    /// A failed drive of the whole endpoint, whatever the error is about.
+    pub(crate) fn drive(error: &DriverError) -> Self {
         Self {
-            status: Status::Gone,
-            detail: detail.to_string(),
-            cause: OpenCause::Other,
+            driver: error.into(),
+            ..Self::new(Status::DriveFailed, error)
         }
     }
 }
 
 impl From<Status> for Failure {
     fn from(status: Status) -> Self {
-        Self {
-            status,
-            detail: format!("{status:?}"),
-            cause: OpenCause::Other,
-        }
+        Self::new(status, format_args!("{status:?}"))
     }
 }
 
@@ -96,14 +100,14 @@ impl From<Malformed> for Failure {
 
 impl From<DriverError> for Failure {
     fn from(error: DriverError) -> Self {
+        let status = if error.is_stream_gone() {
+            Status::Gone
+        } else {
+            Status::Refused
+        };
         Self {
-            status: if error.is_stream_gone() {
-                Status::Gone
-            } else {
-                Status::Refused
-            },
-            detail: error.to_string(),
-            cause: OpenCause::Other,
+            driver: (&error).into(),
+            ..Self::new(status, error)
         }
     }
 }

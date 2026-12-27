@@ -22,6 +22,7 @@ use minip2p::{
 
 use crate::batch::{MIN_BATCH, Queue, Record, Slot, Writer};
 use crate::control::{self, Protocol};
+use crate::driver_error::DriverCode;
 use crate::lane::{self, Failure, OpenCause, Out, Settings};
 use crate::portable::{self, PortablePlatform};
 use crate::wire::{Encoder, Reader};
@@ -150,8 +151,11 @@ pub(crate) struct Host<P: HostPlatform = StdPlatform> {
     pub(crate) extra: P::Extra,
     /// Whether it came from [`open_config`], whose callers know every kind.
     configured: bool,
-    /// Why the last failed [`call`] or drive did.
+    /// Why the last call that failed did, other than for a closed handle or
+    /// too small a buffer.
     pub(crate) last_error: String,
+    /// The driver error behind it, if there was one.
+    pub(crate) last_driver_error: DriverCode,
     address: String,
     /// The protocol `mp_open_stream` opens; empty when there is none.
     protocol: String,
@@ -183,6 +187,7 @@ impl<P: HostPlatform> Host<P> {
             extra,
             configured: false,
             last_error: String::new(),
+            last_driver_error: DriverCode::default(),
             address,
             protocol,
             peers: BTreeMap::new(),
@@ -276,7 +281,10 @@ impl<P: HostPlatform> Host<P> {
     fn call(&mut self, op: u32, input: &[u8], out: &mut [impl Slot]) -> Result<usize, Status> {
         if !matches!(
             op,
-            control::LAST_ERROR | control::NEXT_RECORD | portable::TAKE_PACKET
+            control::LAST_ERROR
+                | control::LAST_DRIVER_ERROR
+                | control::NEXT_RECORD
+                | portable::TAKE_PACKET
         ) {
             self.check_open()?;
         }
@@ -289,12 +297,17 @@ impl<P: HostPlatform> Host<P> {
                     Err(Status::BufferTooSmall.into())
                 }
             })
-            .map_err(|failure| {
-                if failure.status != Status::BufferTooSmall {
-                    self.last_error = failure.detail;
-                }
-                failure.status
-            })
+            .map_err(|failure| self.fail(failure))
+    }
+
+    /// Keeps why a call failed, for `LAST_ERROR` and `LAST_DRIVER_ERROR`.
+    fn fail(&mut self, failure: impl Into<Failure>) -> Status {
+        let failure = failure.into();
+        if failure.status != Status::BufferTooSmall {
+            self.last_error = failure.detail;
+            self.last_driver_error = failure.driver;
+        }
+        failure.status
     }
 
     /// Drops the queued records `matches` picks and returns the data bytes
@@ -348,15 +361,9 @@ impl<P: HostPlatform> Host<P> {
         P::before_poll(self);
         match self.endpoint.poll() {
             Ok(events) => self.absorb(events),
-            Err(error) => return Err(self.drive_failure(&error)),
+            Err(error) => return Err(self.fail(Failure::drive(&error))),
         }
         Ok(())
-    }
-
-    /// Keeps why a drive failed for `LAST_ERROR`.
-    fn drive_failure(&mut self, error: &DriverError) -> Status {
-        self.last_error = error.to_string();
-        Status::DriveFailed
     }
 
     /// Queues what the endpoint reported.
@@ -480,15 +487,6 @@ fn id(result: Result<u64, Status>) -> i64 {
 
 fn key(conn: u64, stream: u64) -> StreamKey {
     StreamKey::new(ConnectionId::new(conn), StreamId::new(stream))
-}
-
-/// Why an operation on one stream or connection failed.
-fn stream_failure(error: DriverError) -> Status {
-    if error.is_stream_gone() {
-        Status::Gone
-    } else {
-        Status::Refused
-    }
 }
 
 /// Any other failure of the endpoint.
@@ -706,7 +704,9 @@ pub(crate) fn address(handle: u64, out: &mut [impl Slot]) -> i32 {
 /// See `mp_peer_id`.
 pub(crate) fn peer_id(handle: u64, conn: u64, out: &mut [impl Slot]) -> i32 {
     code(with_host!(handle, |host| {
-        let peer = host.peers.get(&conn).ok_or(Status::Gone)?.to_string();
+        let Some(peer) = host.peers.get(&conn).map(ToString::to_string) else {
+            return Err(host.fail(Status::Gone));
+        };
         if Writer::new(out).put(peer.as_bytes()) {
             Ok(peer.len())
         } else {
@@ -720,10 +720,13 @@ pub(crate) fn connect(handle: u64, address: &[u8]) -> i64 {
     id(with_host!(handle, |host| {
         host.check_open()?;
         let address: PeerAddr = core::str::from_utf8(address)
-            .ok()
-            .and_then(|text| text.parse().ok())
-            .ok_or(Status::InvalidArgument)?;
-        let connect_id = host.endpoint.connect(address).map_err(refused)?;
+            .map_err(Failure::invalid)
+            .and_then(|text| text.parse().map_err(Failure::invalid))
+            .map_err(|failure| host.fail(failure))?;
+        let connect_id = host
+            .endpoint
+            .connect(address)
+            .map_err(|error| host.fail(Failure::refused(error)))?;
         Ok(connect_id.as_u64())
     }))
 }
@@ -734,7 +737,7 @@ pub(crate) fn open_stream(handle: u64, conn: u64) -> i64 {
         host.check_open()?;
         let protocol = host.protocol.clone();
         host.open_stream(conn, &protocol)
-            .map_err(|failure| failure.status)
+            .map_err(|failure| host.fail(failure))
     }))
 }
 
@@ -748,7 +751,7 @@ pub(crate) fn send(handle: u64, conn: u64, stream: u64, data: &[u8]) -> i32 {
         }
         host.endpoint
             .try_send_slice(key(conn, stream), data)
-            .map_err(stream_failure)
+            .map_err(|error| host.fail(error))
     }))
 }
 
@@ -768,7 +771,7 @@ pub(crate) fn consumed(handle: u64, conn: u64, stream: u64, bytes: usize) -> i32
         let left = owed.checked_sub(bytes);
         host.endpoint
             .stream_consumed(stream, left.map_or(usize::MAX, |_| bytes))
-            .map_err(stream_failure)?;
+            .map_err(|error| host.fail(error))?;
         match left {
             Some(left) if left > 0 => {
                 host.owed.insert(stream, left);
@@ -787,7 +790,7 @@ pub(crate) fn finish(handle: u64, conn: u64, stream: u64) -> i32 {
         host.check_open()?;
         host.endpoint
             .close_stream_write(key(conn, stream))
-            .map_err(stream_failure)?;
+            .map_err(|error| host.fail(error))?;
         Ok(0)
     }))
 }
@@ -801,7 +804,7 @@ pub(crate) fn reset(handle: u64, conn: u64, stream: u64) -> i32 {
         host.check_open()?;
         let stream = key(conn, stream);
         match host.endpoint.abandon_stream(stream) {
-            Err(error) if !error.is_stream_gone() => return Err(Status::Refused),
+            Err(error) if !error.is_stream_gone() => return Err(host.fail(error)),
             Ok(()) | Err(_) => {}
         }
         host.auto_ack_streams.remove(&stream);
@@ -820,7 +823,12 @@ pub(crate) fn disconnect(handle: u64, conn: u64) -> i32 {
             return Ok(0);
         }
         if let Some(info) = host.endpoint.connection_info(ConnectionId::new(conn)) {
-            host.endpoint.disconnect(&info.peer_id).map_err(refused)?;
+            host.endpoint.disconnect(&info.peer_id).map_err(|error| {
+                host.fail(Failure {
+                    status: Status::Refused,
+                    ..error.into()
+                })
+            })?;
             host.leaving.insert(conn);
         }
         host.clear_connection(conn);
@@ -950,11 +958,21 @@ mod tests {
     #[test]
     fn a_failed_drive_says_why() {
         let mut host = bind(None, LISTEN, PROTOCOL).expect("bind");
-        host.last_error = "an older failure".to_owned();
-        let error = DriverError::Invariant { reason: "a defect" };
-        assert_eq!(host.drive_failure(&error), Status::DriveFailed);
+        let error = DriverError::Transport(TransportError::PollError {
+            reason: "a defect".to_owned(),
+        });
         let mut out = [0; 64];
-        let len = host.call(control::LAST_ERROR, &[], &mut out).expect("text");
-        assert_eq!(out.get(..len), Some(error.to_string().as_bytes()));
+        let mut last = |host: &mut Host, op| {
+            let len = host.call(op, &[], &mut out).expect("an answer");
+            out.get(..len).map(<[u8]>::to_vec)
+        };
+        assert_eq!(host.fail(Failure::drive(&error)), Status::DriveFailed);
+        let text = last(&mut host, control::LAST_ERROR);
+        assert_eq!(text, Some(error.to_string().into_bytes()));
+        let code = last(&mut host, control::LAST_DRIVER_ERROR);
+        assert_eq!(code, Some(vec![2, 21, 0]));
+        host.fail(Status::Gone);
+        let none = last(&mut host, control::LAST_DRIVER_ERROR);
+        assert_eq!(none, Some(vec![0; 3]), "not the older one");
     }
 }

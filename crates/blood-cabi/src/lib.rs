@@ -15,6 +15,8 @@ mod control;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod discovery;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod driver_error;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod host;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod lane;

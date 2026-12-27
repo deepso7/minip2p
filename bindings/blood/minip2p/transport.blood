@@ -165,7 +165,7 @@ pub enum TransportEvent {
     ListenAddressesChanged { addrs: Texts },
     /// The listener on `addr` can't accept connections, as when the process has too many open files.
     /// It keeps trying, and reports this only once until [[TransportEvent.ListenerRecovered]].
-    ListenerFailed { addr: [u8], message: [u8] },
+    ListenerFailed { addr: [u8], message: [u8], error: TransportError },
     /// The listener on `addr` accepts connections again.
     ListenerRecovered { addr: [u8] },
     /// A kind this version doesn't know.
@@ -177,7 +177,7 @@ priv fn transport_event(r: Record) -> Option<TransportEvent> {
     let at = 0u64
     match r.kind {
         32 => .Some(.ListenAddressesChanged { addrs: take_texts(data, mut at)? }),
-        33 => .Some(.ListenerFailed { addr: take_bytes(data, mut at)?, message: take_bytes(data, mut at)? }),
+        33 => .Some(.ListenerFailed { addr: take_bytes(data, mut at)?, message: take_bytes(data, mut at)?, error: take_transport_error(data, mut at)? }),
         34 => .Some(.ListenerRecovered { addr: take_bytes(data, mut at)? }),
         _ => .Some(.Unknown { kind: r.kind }),
     }

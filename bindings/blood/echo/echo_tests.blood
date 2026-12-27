@@ -280,5 +280,6 @@ test "a bad address and an unknown connection are typed errors" {
         assert dialed == .Some(.Native { op: "mp_connect", reason: .InvalidArgument })
         let opened: Option<minip2p.Error> = try { let _ = peer.endpoint.open_stream(12_345)?; .None } catch { e => .Some(e) }
         assert opened == .Some(.Native { op: "mp_open_stream", reason: .Gone })
+        assert peer.endpoint.last_error()? == "Gone" && peer.endpoint.last_driver_error()?.is_none()
     }
 }

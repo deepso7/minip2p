@@ -10,10 +10,10 @@ use minip2p::{HybridKeypair, Keypair, RESERVED_PROTOCOL_IDS};
 use crate::control::{
     ADD_PROTOCOL, AGENT_VERSION, CANCEL_CONNECT, CLOSE_REASON, CLOSE_WITHIN, CONNECT_ANY,
     CONNECT_DEADLINE, CONNECTION, CONNECTION_OF, DIAL_OUTCOME, DIAL_WINDOW, ENDPOINT_CLOSED,
-    HYBRID_SEED, IDENTIFIED, KEYPAIR, LAST_ERROR, NEXT_RECORD, OPEN_STREAM, PEER, PEER_READY,
-    PEERS, PING, PONG, PQ_AUTH, PQ_KEX, PROTOCOL as PROTOCOL_KEY, PROTOCOL_WITH, QUEUED_BYTES,
-    SEED, SEND_QUEUED, SET_EXTERNAL_ADDRS, STATS, TIMEOUTS, WRITE_ABORTED, WRITE_ACCEPTED,
-    WRITE_BUDGET, WRITE_STATE, WRITE_STOPPED,
+    HYBRID_SEED, IDENTIFIED, KEYPAIR, LAST_DRIVER_ERROR, LAST_ERROR, NEXT_RECORD, OPEN_STREAM,
+    PEER, PEER_READY, PEERS, PING, PONG, PQ_AUTH, PQ_KEX, PROTOCOL as PROTOCOL_KEY, PROTOCOL_WITH,
+    QUEUED_BYTES, SEED, SEND_QUEUED, SET_EXTERNAL_ADDRS, STATS, TIMEOUTS, WRITE_ABORTED,
+    WRITE_ACCEPTED, WRITE_BUDGET, WRITE_STATE, WRITE_STOPPED,
 };
 use crate::nat::{CONNECT_PEER, RESUME};
 use crate::portable::{ADDRESS, SET_CLOCK, TAKE_PACKET};
@@ -64,6 +64,10 @@ impl Node {
     pub(super) fn last_error(&self) -> String {
         let text = self.call(LAST_ERROR, &[], 1024).expect("last error");
         String::from_utf8(text).expect("utf-8")
+    }
+
+    fn last_driver_error(&self) -> Vec<u8> {
+        self.call(LAST_DRIVER_ERROR, &[], 3).expect("a code")
     }
 
     fn listen_addrs(&self) -> Vec<String> {
@@ -263,6 +267,41 @@ fn a_refused_call_changes_nothing_and_says_why() {
         Err(code(Status::BufferTooSmall))
     );
     assert!(node.last_error().starts_with("unknown operation"), "kept");
+}
+
+#[test]
+fn every_failed_call_replaces_the_driver_error_and_text_of_the_last() {
+    let server = node(&["/a/1"]);
+    let mut pair = Pair::connect(node(&["/a/1", "/b/1"]), server);
+    pair.client_event(PEER_READY.0);
+    let (client, conn) = (&pair.client, pair.client_conn);
+    let handle = client.handle;
+    assert_eq!(client.last_driver_error(), [0; 3], "nothing failed yet");
+    let refused = Err(code(Status::Refused));
+    assert_eq!(client.open_stream_on(conn, "/b/1"), refused);
+    assert_eq!(client.last_driver_error(), [1, 5, 0], "not spoken there");
+    assert_eq!(client.open_stream_on(conn, "/c/1"), refused);
+    assert_eq!(client.last_driver_error(), [1, 2, 0], "not registered here");
+    assert_eq!(host::connect(handle, b"nonsense"), -3);
+    assert_eq!(client.last_driver_error(), [0; 3]);
+    assert!(!client.last_error().contains("/c/1"));
+    let opening = client.open_stream_on(conn, "/a/1").expect("open");
+    let status = Status::Refused.code();
+    assert_eq!(host::send(handle, conn, opening, b"early"), status);
+    assert_eq!(client.last_driver_error(), [1, 7, 0], "not ready");
+    assert!(client.last_error().contains("still negotiating"));
+    let gone = Status::Gone.code();
+    assert_eq!(host::finish(handle, conn, 4_000), gone);
+    assert_eq!(client.last_driver_error(), [1, 6, 0], "no such stream");
+    assert_eq!(host::open_stream(handle, conn + 9), i64::from(gone));
+    assert_eq!(client.last_driver_error(), [0; 3]);
+    assert_eq!(client.last_error(), "Gone");
+    let (key, _) = pair.stream("/a/1");
+    let (client, stream) = (&pair.client, u64_at(&key, 8));
+    assert_eq!(host::consumed(handle, conn, stream, 1), status);
+    assert_eq!(client.last_driver_error(), [2, 16, 0], "more than is owed");
+    client.call(CLOSE_WITHIN, &[0; 8], 0).expect("close");
+    assert_eq!(client.last_driver_error(), [2, 16, 0], "kept");
 }
 
 #[test]

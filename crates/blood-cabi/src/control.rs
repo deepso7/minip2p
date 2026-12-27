@@ -13,6 +13,7 @@ use minip2p::{
 };
 
 use crate::batch::{Kind, NO_STREAM, Queue, Record};
+use crate::driver_error::DriverCode;
 use crate::host::{Host, HostPlatform, check_protocol};
 use crate::lane::{Failure, Lane, Out};
 use crate::wire::{Encoder, Reader};
@@ -45,7 +46,7 @@ pub(crate) const WRITE_BUDGET: u16 = 0x010b;
 /// [`PROTOCOL`] with settings of its own.
 pub(crate) const PROTOCOL_WITH: u16 = 0x010c;
 
-/// Returns the text of the last failed `mp_call` on the handle, unframed.
+/// Returns the text of the last failed call on the handle, unframed.
 pub(crate) const LAST_ERROR: u32 = 0x0101;
 /// Returns the size of the next queued record as a `u64`, 0 without one.
 pub(crate) const NEXT_RECORD: u32 = 0x0102;
@@ -86,6 +87,9 @@ pub(crate) const QUEUED_BYTES: u32 = 0x0112;
 /// `ms: u64`: closes the endpoint, waiting at most that long. The handle then
 /// only has its last events, ending with [`ENDPOINT_CLOSED`].
 pub(crate) const CLOSE_WITHIN: u32 = 0x0113;
+/// Returns the [`DriverCode`](crate::driver_error::DriverCode) of the last
+/// failed call on the handle.
+pub(crate) const LAST_DRIVER_ERROR: u32 = 0x0114;
 
 /// `peer: str, protocols: [str]`, on its connection: Identify is done.
 pub(crate) const PEER_READY: Kind = Kind(16);
@@ -116,7 +120,7 @@ pub(crate) const DIAL_FAILED: Kind = Kind(27);
 /// `cause: u8, peer: option<str>`, on what the error right after it is on.
 pub(crate) const ERROR_CAUSE: Kind = Kind(28);
 /// `outcome: u8, unfinished: [(conn: u64, peer: option<str>)], errors:
-/// [str]`: the last record of a handle after [`CLOSE_WITHIN`].
+/// [(DriverCode, str)]`: the last record of a handle after [`CLOSE_WITHIN`].
 pub(crate) const ENDPOINT_CLOSED: Kind = Kind(29);
 
 /// The outcome of a dial that `mp_disconnect` failed after it had settled.
@@ -304,6 +308,10 @@ impl Lane for Control {
             LAST_ERROR => {
                 input.end()?;
                 out.fields.raw(host.last_error.as_bytes());
+            }
+            LAST_DRIVER_ERROR => {
+                input.end()?;
+                host.last_driver_error.put(&mut out.fields);
             }
             NEXT_RECORD => {
                 input.end()?;
@@ -744,6 +752,7 @@ pub(crate) fn endpoint_closed(report: &CloseReport) -> Record {
                 });
         })
         .list(&report.errors, |out, error| {
+            DriverCode::from(error).put(out);
             out.str(&error.to_string());
         });
     Record::of_event(ENDPOINT_CLOSED, None, fields)

@@ -1,0 +1,243 @@
+/// The library's own errors, for programs that act on them. In words: [[Endpoint.last_error]].
+namespace minip2p
+
+priv const OP_LAST_DRIVER_ERROR: u32 = 0x0114
+
+/// What went wrong inside the endpoint. An [[Error.Native]] has only its [[Reason]]:
+/// [[Endpoint.last_driver_error]] tells the rest.
+@derive(Copy, Eq, Show)
+pub enum DriverError {
+    /// About a peer, protocol or stream.
+    Swarm { error: SwarmError },
+    /// About a socket, address or connection.
+    Transport { error: TransportError },
+    /// The stream has no room now: wait for [[Event.Writable]].
+    Full,
+    /// A defect in the library.
+    Invariant,
+    /// The system gave no random bytes.
+    Entropy,
+    /// One this version doesn't know.
+    Other,
+}
+
+/// Whether the same call can succeed after the stream's next [[Event.Writable]].
+pub fn DriverError.is_retryable(e: DriverError) -> bool {
+    match e {
+        .Full | .Swarm { error: .Full } | .Transport { error: .Full } => true,
+        _ => false,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum SwarmError {
+    /// The peer has no connection.
+    NotConnected,
+    /// This endpoint was not opened with the protocol, nor given it by [[Endpoint.add_protocol]].
+    ProtocolNotRegistered,
+    /// The protocol is one of the library's own.
+    ReservedProtocol,
+    /// A time limit is 0.
+    ZeroTimeout,
+    /// The peer has said what it speaks, and the protocol is not in it. Trying again won't help.
+    RemoteDoesNotSupport,
+    /// The stream has ended or never existed.
+    StreamNotFound,
+    /// The stream is still opening: wait for its event.
+    StreamNotReady,
+    /// The ping could not start, as when one is still on its way.
+    PingError,
+    /// [[Endpoint.finish]] has ended this side's writing.
+    WriteClosed,
+    /// The stream has no room now: wait for [[Event.Writable]].
+    Full,
+    /// One this version doesn't know.
+    Other,
+}
+
+@derive(Copy, Eq, Show)
+pub enum TransportError {
+    /// The address can't be used for this.
+    InvalidAddress,
+    /// The endpoint has no listen address.
+    NotListening,
+    /// A listen address can't be given to peers.
+    LocalPeerAddr,
+    /// The system gave no random bytes.
+    Entropy,
+    /// The system refused something.
+    Io { kind: IoErrorKind },
+    /// A limit is reached, such as the most connections. It can work once something has ended.
+    ResourceExhausted,
+    /// The transport can't do this at all.
+    Unsupported,
+    /// The connection has ended or never existed.
+    ConnectionNotFound,
+    /// The connection ended, or is about to.
+    ConnectionClosed,
+    /// The connection is not in a state for this, as while it is still being made.
+    InvalidState,
+    /// The system refused a listen address.
+    ListenFailed { kind: IoErrorKind },
+    /// A dial could not start.
+    DialFailed,
+    /// The stream has ended or never existed.
+    StreamNotFound,
+    StreamExists,
+    /// The stream has no room now: wait for [[Event.Writable]].
+    Full,
+    /// More [[Endpoint.consumed]] than is owed.
+    AckExceedsDelivered,
+    StreamSendFailed,
+    StreamCloseWriteFailed,
+    StreamResetFailed,
+    CloseFailed,
+    /// The transport itself failed while being driven.
+    PollError,
+    /// One this version doesn't know.
+    Other,
+}
+
+/// What the system said, on every platform alike.
+@derive(Copy, Eq, Show)
+pub enum IoErrorKind {
+    NotFound,
+    PermissionDenied,
+    AddrInUse,
+    AddrNotAvailable,
+    NetworkUnreachable,
+    HostUnreachable,
+    ConnectionRefused,
+    ConnectionReset,
+    ConnectionAborted,
+    NotConnected,
+    BrokenPipe,
+    WouldBlock,
+    InvalidInput,
+    TimedOut,
+    Interrupted,
+    Unsupported,
+    OutOfMemory,
+    /// Anything else, such as too many open files.
+    Other,
+}
+
+/// What was behind the last call on this endpoint that failed. `.None` if that was something else than
+/// a driver error: input that can't be used, or a stream or connection that the binding itself knew to be
+/// gone. Ask right after the failure: the next one replaces it.
+pub fn Endpoint.last_driver_error(e: Endpoint) -> Option<DriverError> needs { Native } fails { Error } {
+    let data = query(e.handle, "last_driver_error", OP_LAST_DRIVER_ERROR, b"")?
+    if std.bytes.eq(data, b"\x00\x00\x00") { return .None }
+    let at = 0u64
+    let .Some(error) = take_driver_error(data, mut at) else { fail .MalformedBatch }
+    if at != data.len() { fail .MalformedBatch }
+    .Some(error)
+}
+
+/// `family: u8`, then a transport error's two bytes, the first of which is any other error's code.
+priv fn take_driver_error(data: [u8], mut at: u64) -> Option<DriverError> {
+    let family = take_u8(data, mut at)?
+    let peek = at
+    let code = take_u8(data, mut peek)?
+    let transport = take_transport_error(data, mut at)?
+    .Some(match family {
+        1 => .Swarm { error: swarm_error(code) },
+        2 => .Transport { error: transport },
+        3 => .Full,
+        4 => .Invariant,
+        5 => .Entropy,
+        _ => .Other,
+    })
+}
+
+priv fn swarm_error(code: u8) -> SwarmError {
+    match code {
+        1 => .NotConnected,
+        2 => .ProtocolNotRegistered,
+        3 => .ReservedProtocol,
+        4 => .ZeroTimeout,
+        5 => .RemoteDoesNotSupport,
+        6 => .StreamNotFound,
+        7 => .StreamNotReady,
+        8 => .PingError,
+        9 => .WriteClosed,
+        10 => .Full,
+        _ => .Other,
+    }
+}
+
+/// `code: u8, io: u8`.
+priv fn take_transport_error(data: [u8], mut at: u64) -> Option<TransportError> {
+    let code = take_u8(data, mut at)?
+    let kind = io_error_kind(take_u8(data, mut at)?)
+    .Some(match code {
+        1 => .InvalidAddress,
+        2 => .NotListening,
+        3 => .LocalPeerAddr,
+        4 => .Entropy,
+        5 => .Io { kind },
+        6 => .ResourceExhausted,
+        7 => .Unsupported,
+        8 => .ConnectionNotFound,
+        9 => .ConnectionClosed,
+        10 => .InvalidState,
+        11 => .ListenFailed { kind },
+        12 => .DialFailed,
+        13 => .StreamNotFound,
+        14 => .StreamExists,
+        15 => .Full,
+        16 => .AckExceedsDelivered,
+        17 => .StreamSendFailed,
+        18 => .StreamCloseWriteFailed,
+        19 => .StreamResetFailed,
+        20 => .CloseFailed,
+        21 => .PollError,
+        _ => .Other,
+    })
+}
+
+priv fn io_error_kind(code: u8) -> IoErrorKind {
+    match code {
+        1 => .NotFound,
+        2 => .PermissionDenied,
+        3 => .AddrInUse,
+        4 => .AddrNotAvailable,
+        5 => .NetworkUnreachable,
+        6 => .HostUnreachable,
+        7 => .ConnectionRefused,
+        8 => .ConnectionReset,
+        9 => .ConnectionAborted,
+        10 => .NotConnected,
+        11 => .BrokenPipe,
+        12 => .WouldBlock,
+        13 => .InvalidInput,
+        14 => .TimedOut,
+        15 => .Interrupted,
+        16 => .Unsupported,
+        17 => .OutOfMemory,
+        _ => .Other,
+    }
+}
+
+test "driver errors decode by family, code and I/O class" {
+    let cases: [([u8], DriverError); 9] = [
+        (b"\x01\x05\x00", .Swarm { error: .RemoteDoesNotSupport }),
+        (b"\x01\x0a\x00", .Swarm { error: .Full }),
+        (b"\x01\xfe\x00", .Swarm { error: .Other }),
+        (b"\x02\x05\x11", .Transport { error: .Io { kind: .OutOfMemory } }),
+        (b"\x02\x0b\x03", .Transport { error: .ListenFailed { kind: .AddrInUse } }),
+        (b"\x02\x15\x00", .Transport { error: .PollError }),
+        (b"\x03\x00\x00", .Full),
+        (b"\x04\x00\x00", .Invariant),
+        (b"\xff\x00\x00", .Other),
+    ]
+    for (bytes, expected) in cases {
+        let at = 0u64
+        assert take_driver_error(bytes, mut at) == .Some(expected) && at == 3
+        assert expected.is_retryable() == (expected == .Full || expected == .Swarm { error: .Full })
+        for cut in 0..3u64 {
+            let start = 0u64
+            assert take_driver_error(bytes[..cut], mut start) == .None
+        }
+    }
+}

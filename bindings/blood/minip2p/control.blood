@@ -309,9 +309,26 @@ pub struct CloseReport {
     pub outcome: CloseOutcome,
     /// The connections that were dropped without finishing.
     pub unfinished: Unfinished,
-    /// What failed on the way, in words.
-    pub errors: Texts,
+    /// What failed on the way. `outcome` decides how the close went: a peer that couldn't be told is in
+    /// here too.
+    pub errors: CloseErrors,
 }
+
+@derive(Copy)
+pub struct CloseError { pub error: DriverError, pub message: [u8] }
+
+/// A list that borrows its [[Batch]]. Walk it like [[Texts]]: copy it first.
+@derive(Copy)
+pub struct CloseErrors { priv data: [u8], priv at: u64, priv left: u64 }
+
+pub fn CloseErrors.next(mut c: CloseErrors) -> Option<CloseError> {
+    if c.left == 0 { return .None }
+    c.left = c.left - 1
+    take_close_error(c.data, mut c.at)
+}
+
+/// How many are left.
+pub fn CloseErrors.len(c: CloseErrors) -> u64 { c.left }
 
 @derive(Copy, Eq, Show)
 pub enum CloseOutcome {
@@ -444,7 +461,20 @@ priv fn take_report(data: [u8], mut at: u64) -> Option<CloseReport> {
     let unfinished = Unfinished { data, at: next, left }
     for _ in 0..left { let _ = take_unfinished_conn(data, mut next)? }
     at = next
-    .Some(CloseReport { outcome, unfinished, errors: take_texts(data, mut at)? })
+    .Some(CloseReport { outcome, unfinished, errors: take_close_errors(data, mut at)? })
+}
+
+priv fn take_close_error(data: [u8], mut at: u64) -> Option<CloseError> {
+    .Some(CloseError { error: take_driver_error(data, mut at)?, message: take_bytes(data, mut at)? })
+}
+
+priv fn take_close_errors(data: [u8], mut at: u64) -> Option<CloseErrors> {
+    let next = at
+    let left = take_u32(data, mut next)?.to_u64()
+    let list = CloseErrors { data, at: next, left }
+    for _ in 0..left { let _ = take_close_error(data, mut next)? }
+    at = next
+    .Some(list)
 }
 
 /// As [[Endpoint.open_stream]], for any protocol the endpoint was opened with.
@@ -676,8 +706,8 @@ pub fn Closing.close(move c: Closing) needs { Native } {
     let _ = Native.close(handle)
 }
 
-/// Why the last call that failed did, in words. Only for [[Reason.DriveFailed]] and the functions that
-/// [[Endpoint.open_config]] endpoints add, whose [[Error.Native]] names the function and not a C symbol.
+/// Why the last call on this endpoint that failed did, in words. [[Endpoint.last_driver_error]] has it as
+/// a value.
 pub fn Endpoint.last_error(e: Endpoint) -> str needs { Native } fails { Error } {
     std.text.from_utf8_lossy(query(e.handle, "last_error", OP_LAST_ERROR, b"")?)
 }

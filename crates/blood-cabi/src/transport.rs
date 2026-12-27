@@ -7,6 +7,7 @@ use minip2p::{
 };
 
 use crate::batch::{Kind, Queue, Record};
+use crate::driver_error::transport_code;
 use crate::host::{Host, HostPlatform};
 use crate::lane::{Failure, Lane, Out};
 use crate::wire::{Encoder, Malformed, Reader};
@@ -275,7 +276,10 @@ pub(crate) fn push_listen_addrs_changed(addresses: &[PeerAddr], queue: &mut Queu
 
 pub(crate) fn push_listener_failed(address: &Multiaddr, error: &TransportError, queue: &mut Queue) {
     let mut fields = Encoder::default();
-    fields.str(&address.to_string()).str(&error.to_string());
+    fields
+        .str(&address.to_string())
+        .str(&error.to_string())
+        .raw(&transport_code(error));
     queue.push_back(Record::of_event(LISTENER_FAILED, None, fields));
 }
 

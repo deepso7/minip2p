@@ -346,3 +346,8 @@ pub fn PortableEndpoint.poll(mut e: PortableEndpoint, mut batch: Batch) -> bool 
 pub fn PortableEndpoint.last_error(e: PortableEndpoint) -> str needs { PortableNative, Native } fails { Error } {
     e.inner.last_error()?
 }
+
+/// As [[Endpoint.last_driver_error]].
+pub fn PortableEndpoint.last_driver_error(e: PortableEndpoint) -> Option<DriverError> needs { PortableNative, Native } fails { Error } {
+    e.inner.last_driver_error()?
+}

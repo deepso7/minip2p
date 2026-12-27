@@ -98,7 +98,7 @@ test "a configured endpoint says why it can't be opened or do something" {
         assert taken is .Some(e) && e.reason == .Refused && !e.message.is_empty() && e.cause == .AddressInUse
         let gone: Option<minip2p.Error> = try { let _ = first.open_stream_on(12_345, "/first/1")?; .None } catch { e => .Some(e) }
         assert gone == .Some(.Native { op: "open_stream_on", reason: .Gone })
-        assert first.last_error()? == "Gone"
+        assert first.last_error()? == "Gone" && first.last_driver_error()?.is_none()
     }
 }
 
@@ -330,6 +330,9 @@ test "post-quantum peers identify, ping and describe each other" {
         assert client.peer_info(stranger)?.identity().is_none() && client.conn_of(stranger)?.is_none()
         let gone: Option<minip2p.Error> = try { let _ = client.conn_info(conn + 9)?; .None } catch { e => .Some(e) }
         assert gone == .Some(.Native { op: "conn_info", reason: .Gone })
+        let unknown: Option<minip2p.Error> = try { let _ = client.open_stream_on(conn, "/nope/1")?; .None } catch { e => .Some(e) }
+        assert unknown == .Some(.Native { op: "open_stream_on", reason: .Refused })
+        assert client.last_driver_error()? == .Some(.Swarm { error: .ProtocolNotRegistered })
         let odd: Option<minip2p.ConfigError> = try { minip2p.Endpoint.open_config(one_protocol().with_keypair(b"no key"))?.close(); .None } catch { e => .Some(e) }
         assert odd is .Some(e) && e.message.starts_with("setting 0x0104: ")
     }

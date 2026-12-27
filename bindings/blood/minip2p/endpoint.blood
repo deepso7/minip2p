@@ -16,7 +16,7 @@ pub enum Reason {
     /// Only that stream or connection is affected.
     Gone,
     /// [[Endpoint.poll]] could not drive the endpoint, so all of its connections are affected.
-    /// [[Endpoint.last_error]] says why.
+    /// [[Endpoint.last_error]] and [[Endpoint.last_driver_error]] say why.
     DriveFailed,
     /// A code this version doesn't know.
     Other { code: i64 },
