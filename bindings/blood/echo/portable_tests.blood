@@ -217,6 +217,85 @@ test "a disconnect tells the peer before the endpoint closes" {
     }
 }
 
+/// The last events of a closed endpoint.
+@derive(Eq, Show)
+priv struct Ending {
+    pub closed: Option<u64>,
+    pub outcome: Option<minip2p.CloseOutcome>,
+    /// Each unfinished connection's peer.
+    pub unfinished: Vec<str>,
+    pub errors: u64,
+}
+
+priv fn ending(mut c: minip2p.PortableClosing) -> Ending needs { minip2p.PortableNative, minip2p.Native } fails { minip2p.Error, Fault } {
+    let end = Ending { closed: .None, outcome: .None, unfinished: [], errors: 0 }
+    let batch = minip2p.Batch.with_capacity(65_536)
+    while c.poll(mut batch)? {
+        let events = batch.all_events()
+        while events.next()? is .Some(event) {
+            // The report comes last.
+            if end.outcome.is_some() { fail Fault.Closed }
+            match event {
+                .Core { event: .ConnClosed { conn } } => { end.closed = .Some(conn) }
+                .Control { event: .Closed { report } } => {
+                    end.outcome = .Some(report.outcome)
+                    end.errors = report.errors.len()
+                    let left = report.unfinished
+                    while left.next() is .Some(one) { end.unfinished.push(std.text.from_utf8_lossy(one.peer ?? b"unknown")) }
+                }
+                _ => {}
+            }
+        }
+    }
+    if c.poll(mut batch)? { fail Fault.Closed }
+    end
+}
+
+test "a close reports its last events and its last packets tell the peer" {
+    provide { minip2p.PortableNative, minip2p.Native } {
+        let net = Net.new(Node.open("10.0.0.1/24", listening("10.0.0.1"))?, Node.open("10.0.0.2/24", listening("10.0.0.2"))?)
+        let echoed: bool = try { net.echo(b"hello")?; true } catch { _ => false }
+        let Net { a, b, packet, .. } = move net
+        defer b.close()
+        let Node { endpoint, conn, .. } = move a
+        let closing = endpoint.close_with_report()
+        defer closing.close()
+        assert echoed
+        let end = ending(mut closing)?
+        assert end.errors == 0
+        assert end.closed == conn
+        assert end.outcome == .Some(.Drained)
+        assert end.unfinished.is_empty()
+        assert !b.conn_closed
+        while closing.take_packet(mut packet)? { assert b.endpoint.put_packet(packet)? }
+        // The clock stands still, so only the packets can have told it.
+        b.step()?
+        while b.endpoint.timeout_ms()? == .Some(0) { b.step()? }
+        assert b.conn_closed
+    }
+}
+
+test "a close names the dial it cut off, and has nothing to say without one" {
+    provide { minip2p.PortableNative, minip2p.Native } {
+        let idle = minip2p.PortableEndpoint.open("10.0.0.1/24", listening("10.0.0.1"))?
+        let peer = own_peer(idle)
+        let quiet = idle.close_with_report()
+        defer quiet.close()
+        assert ending(mut quiet)? == Ending { closed: .None, outcome: .Some(.Drained), unfinished: [], errors: 0 }
+        let dialer = minip2p.PortableEndpoint.open("10.0.0.2/24", minip2p.Config.new())?
+        let dialed: bool = try { let _ = dialer.connect("/ip4/10.0.0.9/tcp/1/p2p/$peer")?; true } catch { _ => false }
+        let cut = dialer.close_with_report()
+        defer cut.close()
+        assert dialed
+        let end = ending(mut cut)?
+        assert end.outcome == .Some(.DeadlineExpired) && end.unfinished == [peer]
+    }
+}
+
+priv fn own_peer(e: minip2p.PortableEndpoint) -> str needs { minip2p.PortableNative, minip2p.Native } {
+    try { e.listen_addrs()?[0].split("/p2p/")[1].clone() } catch { _ => "" }
+}
+
 test "the clock only goes forward and an idle endpoint waits for packets alone" {
     provide { minip2p.PortableNative, minip2p.Native } {
         let e = minip2p.PortableEndpoint.open("10.0.0.1/24", listening("10.0.0.1"))?
