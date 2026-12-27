@@ -261,14 +261,15 @@ pub enum EndpointEvent {
     /// mDNS hit a hard failure (a socket that will not send, say).
     ///
     /// A capability failure event: mDNS keeps running and retries, and the
-    /// rest of the endpoint is unaffected. Reported once per change in
-    /// failure state, so a failure that keeps recurring is reported once;
-    /// [`Self::MdnsRecovered`] follows once a retry succeeds. A goodbye that
+    /// rest of the endpoint is unaffected. A failure on one network interface
+    /// leaves mDNS running on the others. Each is reported when it starts or
+    /// changes, so one that keeps recurring is reported once;
+    /// [`Self::MdnsRecovered`] follows once nothing is failing. A goodbye that
     /// could not be sent during an mDNS shutdown is final: no recovery
     /// follows it.
     #[cfg(feature = "mdns")]
     MdnsFailed { error: minip2p_mdns::MdnsError },
-    /// mDNS recovered from its last [`Self::MdnsFailed`].
+    /// mDNS recovered from every [`Self::MdnsFailed`]: no interface is failing.
     #[cfg(feature = "mdns")]
     MdnsRecovered,
     /// Relay-service output: reservations, circuits, rejected and restored

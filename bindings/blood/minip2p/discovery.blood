@@ -15,7 +15,8 @@ priv const OP_SHUTDOWN_MDNS: u32 = 0x0603
 /// The topic beacons go out on unless [[BeaconConfig.topic]] says otherwise.
 pub const DISCOVERY_TOPIC: str = "_peer-discovery._p2p._pubsub"
 
-/// How long after an [[DiscoveryEvent.MdnsFailed]] mDNS tries again.
+/// How long after an [[DiscoveryEvent.MdnsFailed]] mDNS first tries again. Each further wait is twice as long,
+/// up to the interface refresh interval.
 pub const MDNS_FAILURE_RETRY_MS: u64 = 100
 
 /// How beacons are sent. A field that is `.None` has the library's default, given here:
@@ -297,9 +298,10 @@ pub enum DiscoveryEvent {
     /// Something invalid was received and dropped. `peer` is who it claimed to be from, if known, and
     /// `suppressed` how many more there were.
     ProtocolViolation { peer: Option<[u8]>, source: DiscoverySource, reason: [u8], suppressed: u32 },
-    /// mDNS doesn't work now. It tries again by itself, and only a different failure is reported again.
+    /// mDNS doesn't work now, on one interface or altogether. It tries again by itself, other interfaces
+    /// carry on, and each failure is reported once.
     MdnsFailed { error: MdnsError, message: [u8] },
-    /// mDNS works again.
+    /// No mDNS failure is left.
     MdnsRecovered,
     /// A kind this version doesn't know.
     Unknown { kind: u32 },

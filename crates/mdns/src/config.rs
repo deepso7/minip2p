@@ -4,6 +4,9 @@
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MdnsConfig {
     /// Whether IPv6 interfaces and advertisements are enabled.
+    ///
+    /// On Linux the socket adapter still leaves IPv6 off the loopback
+    /// interface, which has no multicast route by default.
     pub enable_ipv6: bool,
     /// Positive record lifetime advertised on the wire, in milliseconds.
     pub ttl_ms: u64,

@@ -245,9 +245,6 @@ struct Host {
 impl Host {
     /// Two fresh hosts, numbered 1 and 2, joined by one link that carries only
     /// `family`.
-    ///
-    /// Loopback gets the IPv6 multicast route Linux leaves out. Without it a
-    /// send there fails, and one failing interface still holds up the others.
     fn pair(family: Family) -> [Self; 2] {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let pair = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -264,7 +261,6 @@ impl Host {
         for host in &hosts {
             let number = host.number;
             host.ip("link set lo up");
-            host.ip("-6 route add multicast ff00::/8 dev lo table local");
             host.ip("link set mdns0 addrgenmode none");
             host.ip("link set mdns0 up");
             match family {
@@ -430,6 +426,17 @@ fn hosts_on_one_link_discover_each_other_over_ipv4() {
 #[ignore = "needs root to create network namespaces"]
 fn hosts_on_one_link_discover_each_other_over_ipv6() {
     hosts_on_one_link_discover_each_other(Family::V6);
+}
+
+#[test]
+#[ignore = "needs root to create network namespaces"]
+fn a_down_interface_does_not_stop_discovery_on_another() {
+    let [first, second] = Host::pair(Family::V4);
+    first.ip("link add down0 type veth peer name down1");
+    first.ip("addr add 198.51.100.1/24 dev down0");
+    let nodes = [first.start_node(Family::V4), second.start_node(Family::V4)];
+    let [first, second] = &nodes;
+    assert_eq!([first.discovers(2), second.discovers(1)], [true; 2]);
 }
 
 #[test]

@@ -102,8 +102,7 @@ impl Registration {
     ///
     /// Ids are stable and never reused, so a socket kept across a refresh
     /// keeps its token and never needs registering again: a refresh only adds
-    /// fresh sockets and drops gone ones, which is what lets a failed one
-    /// leave the poll exactly as it found it.
+    /// fresh sockets and drops gone ones.
     fn register(&self, pair: &mut SocketPair) -> Result<(), MdnsError> {
         let interface = pair.snapshot.id;
         let token = usize::try_from(interface.get())
@@ -120,22 +119,6 @@ impl Registration {
         self.registry
             .register(&mut pair.receive, token, Interest::READABLE)
             .map_err(io_error(interface, MdnsIoOperation::Register))
-    }
-
-    /// Registers every pair, all or nothing: a failure deregisters the ones
-    /// that got in, so the caller can drop or retry them from scratch.
-    fn register_all(&self, pairs: &mut [SocketPair]) -> Result<(), MdnsError> {
-        let failed = pairs
-            .iter_mut()
-            .enumerate()
-            .find_map(|(index, pair)| self.register(pair).err().map(|error| (index, error)));
-        let Some((index, error)) = failed else {
-            return Ok(());
-        };
-        for registered in pairs.iter_mut().take(index) {
-            self.deregister(registered);
-        }
-        Err(error)
     }
 
     /// Releases `pair`'s registration ahead of dropping it.
@@ -174,8 +157,11 @@ pub struct MdnsSockets {
     registration: Option<Registration>,
     enable_ipv6: bool,
     registry: InterfaceRegistry,
+    /// The snapshots of `pairs`, in order.
     snapshots: Vec<InterfaceSnapshot>,
     pairs: Vec<SocketPair>,
+    /// Why the enumerated interfaces without a pair have none.
+    setup_errors: Vec<MdnsError>,
     /// Where the next receive starts looking, so one talkative interface
     /// cannot spend a whole budget while a quiet one waits.
     next_receive_offset: usize,
@@ -183,6 +169,11 @@ pub struct MdnsSockets {
 
 impl MdnsSockets {
     /// Enumerates active interfaces and constructs non-blocking socket pairs.
+    ///
+    /// Fails only if the interfaces cannot be listed, or the target is
+    /// unsupported. An interface whose sockets cannot be set up is left out
+    /// and listed in [`setup_errors`](MdnsIo::setup_errors), even if that is
+    /// all of them; every refresh tries it again.
     pub fn new(config: &MdnsConfig) -> Result<Self, MdnsError> {
         #[cfg(not(any(unix, windows)))]
         {
@@ -197,6 +188,7 @@ impl MdnsSockets {
                 registry: InterfaceRegistry::default(),
                 snapshots: Vec::new(),
                 pairs: Vec::new(),
+                setup_errors: Vec::new(),
                 next_receive_offset: 0,
             };
             sockets.refresh_interfaces()?;
@@ -208,56 +200,58 @@ impl MdnsSockets {
         let grouped = enumerate_interfaces(self.enable_ipv6)?;
         let mut registry = self.registry.clone();
         let snapshots = registry.assign(&grouped)?;
-        self.replace(registry, snapshots, SocketPair::new)
+        self.registry = registry;
+        Ok(self.replace(snapshots, SocketPair::new))
     }
 
-    /// Moves to `snapshots`, all or nothing.
+    /// Moves to `snapshots`, returning whether the ones served changed.
     ///
     /// An interface still here with the same addresses keeps its sockets:
     /// rebuilding one would drop the multicast membership and lose whatever
-    /// had arrived on it. Every other socket is built with `build` and
-    /// registered before anything is swapped, so a failure leaves the
-    /// accepted sockets, snapshots, ids, and registrations exactly as they
-    /// were -- mDNS keeps running on them while the driver retries.
+    /// had arrived on it. Every other one is built with `build` and
+    /// registered; if that fails the interface goes unserved, and the next
+    /// refresh tries again because it still has no sockets.
     fn replace(
         &mut self,
-        registry: InterfaceRegistry,
         snapshots: Vec<InterfaceSnapshot>,
         mut build: impl FnMut(InterfaceSnapshot) -> Result<SocketPair, MdnsError>,
-    ) -> Result<bool, MdnsError> {
-        if snapshots == self.snapshots {
-            self.registry = registry;
-            return Ok(false);
-        }
-
-        let mut fresh = Vec::new();
-        for snapshot in &snapshots {
-            if !self.pairs.iter().any(|pair| pair.snapshot == *snapshot) {
-                fresh.push(build(snapshot.clone())?);
-            }
-        }
-        if let Some(registration) = &self.registration {
-            registration.register_all(&mut fresh)?;
-        }
-
+    ) -> bool {
+        self.setup_errors.clear();
         let mut old = core::mem::take(&mut self.pairs);
-        let mut fresh = fresh.into_iter();
-        for snapshot in &snapshots {
-            let pair = match old.iter().position(|pair| pair.snapshot == *snapshot) {
-                Some(index) => Some(old.swap_remove(index)),
-                None => fresh.next(),
-            };
-            self.pairs.extend(pair);
+        for snapshot in snapshots {
+            if let Some(index) = old.iter().position(|pair| pair.snapshot == snapshot) {
+                self.pairs.push(old.swap_remove(index));
+                continue;
+            }
+            let built = build(snapshot).and_then(|mut pair| {
+                if let Some(registration) = &self.registration {
+                    registration.register(&mut pair)?;
+                }
+                Ok(pair)
+            });
+            match built {
+                Ok(pair) => self.pairs.push(pair),
+                Err(error) => self.setup_errors.push(error),
+            }
         }
         if let Some(registration) = &self.registration {
             for gone in &mut old {
                 registration.deregister(gone);
             }
         }
-        self.registry = registry;
-        self.snapshots = snapshots;
-        self.next_receive_offset = 0;
-        Ok(true)
+        self.publish_snapshots()
+    }
+
+    /// Makes `snapshots` match `pairs`, returning whether that changed them.
+    fn publish_snapshots(&mut self) -> bool {
+        let served: Vec<_> = self
+            .pairs
+            .iter()
+            .map(|pair| pair.snapshot.clone())
+            .collect();
+        let changed = served != self.snapshots;
+        self.snapshots = served;
+        changed
     }
 }
 
@@ -270,6 +264,10 @@ impl MdnsIo for MdnsSockets {
         self.refresh_interfaces()
     }
 
+    fn setup_errors(&self) -> &[MdnsError] {
+        &self.setup_errors
+    }
+
     fn receive(&mut self, buffer: &mut [u8]) -> Result<Option<MdnsDatagram>, MdnsError> {
         let count = self.pairs.len();
         if count == 0 {
@@ -280,16 +278,19 @@ impl MdnsIo for MdnsSockets {
             let Some(pair) = self.pairs.get_mut(index) else {
                 continue;
             };
-            match pair.receive.recv_from(buffer) {
+            let received = pair.receive.recv_from(buffer);
+            if matches!(&received, Err(error) if error.kind() == io::ErrorKind::WouldBlock) {
+                continue;
+            }
+            self.next_receive_offset = (index + 1) % count;
+            match received {
                 Ok((len, from)) => {
-                    self.next_receive_offset = (index + 1) % count;
                     return Ok(Some(MdnsDatagram {
                         interface: pair.snapshot.id,
                         from,
                         len,
                     }));
                 }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) => {
                     return Err(MdnsError::std_io(
                         MdnsIoOperation::Receive,
@@ -326,17 +327,18 @@ impl MdnsIo for MdnsSockets {
 }
 
 impl PollSource for MdnsSockets {
+    /// Registers every socket. An interface whose socket cannot be registered
+    /// is left out and listed in [`setup_errors`](MdnsIo::setup_errors), as
+    /// one that could not be built is.
     fn attach(&mut self, registry: Registry, tokens: TokenSpace, _: Arc<Waker>) -> io::Result<()> {
         let registration = Registration { registry, tokens };
-        registration
-            .register_all(&mut self.pairs)
-            .map_err(|error| {
-                let kind = match &error {
-                    MdnsError::Io { kind, .. } => (*kind).into(),
-                    _ => io::ErrorKind::Other,
-                };
-                io::Error::new(kind, error)
-            })?;
+        for mut pair in core::mem::take(&mut self.pairs) {
+            match registration.register(&mut pair) {
+                Ok(()) => self.pairs.push(pair),
+                Err(error) => self.setup_errors.push(error),
+            }
+        }
+        self.publish_snapshots();
         self.registration = Some(registration);
         Ok(())
     }
@@ -369,6 +371,11 @@ impl SocketPair {
     }
 }
 
+/// Lists the interfaces to run on, with their addresses.
+///
+/// IPv6 on Linux's loopback is left out: it has no multicast route there by
+/// default, so every send would fail for good. Endpoints on one host still
+/// hear each other through multicast loopback on the other interfaces.
 fn enumerate_interfaces(
     enable_ipv6: bool,
 ) -> Result<BTreeMap<InterfaceKey, Vec<IpNet>>, MdnsError> {
@@ -384,6 +391,7 @@ fn enumerate_interfaces(
                 IpFamily::V4,
                 IpNet::new(IpAddr::V4(addr.ip), addr.prefixlen),
             ),
+            IfAddr::V6(_) if cfg!(target_os = "linux") && iface.name == "lo" => continue,
             IfAddr::V6(addr) if enable_ipv6 => (
                 IpFamily::V6,
                 IpNet::new(IpAddr::V6(addr.ip), addr.prefixlen),
@@ -642,6 +650,7 @@ impl MdnsSockets {
             registry: InterfaceRegistry::default(),
             snapshots: pairs.iter().map(|pair| pair.snapshot.clone()).collect(),
             pairs,
+            setup_errors: Vec::new(),
             next_receive_offset: 0,
         }
     }
@@ -732,77 +741,70 @@ mod tests {
     }
 
     #[test]
-    fn a_refresh_that_cannot_build_a_socket_keeps_the_ones_it_had() {
-        let (kept, addr) = loopback_pair(1);
-        let snapshot = kept.snapshot.clone();
-        let mut sockets = MdnsSockets::from_pairs(vec![kept]);
-        let mut poll = minip2p_transport::SharedPoll::new().expect("poll");
-        poll.attach_host_source(&mut sockets).expect("attach");
-
-        let mut arrived = snapshot.clone();
-        arrived.id = InterfaceId::new(2);
-        let error = sockets
-            .replace(InterfaceRegistry::default(), vec![arrived], |snapshot| {
-                Err(MdnsError::io(
-                    MdnsIoOperation::Bind,
-                    IoErrorKind::AddrInUse,
-                    Some(snapshot.id),
-                    "scripted",
-                ))
-            })
-            .expect_err("the build failed");
-        assert!(matches!(error, MdnsError::Io { .. }), "{error:?}");
-        assert_eq!(sockets.interfaces(), [snapshot], "the snapshots stand");
-
-        UdpSocket::bind("127.0.0.1:0")
-            .expect("sender")
-            .send_to(b"query", addr)
-            .expect("send");
-        let mut transport = MdnsSockets::from_pairs(Vec::new());
-        poll.harvest(&mut transport, std::time::Duration::from_secs(5))
-            .expect("harvest");
-        assert!(poll.take_wake(), "the kept socket still wakes the host");
-        assert_eq!(next_interface(&mut sockets), InterfaceId::new(1));
-    }
-
-    #[test]
-    fn a_refresh_whose_later_registration_fails_keeps_what_it_had() {
+    fn a_refresh_leaves_out_what_it_cannot_set_up_and_tries_it_again() {
         let (kept, kept_addr) = loopback_pair(0);
         let kept_snapshot = kept.snapshot.clone();
         let mut sockets = MdnsSockets::from_pairs(vec![kept]);
         let mut poll = mio::Poll::new().expect("poll");
+        let waker = Arc::new(Waker::new(poll.registry(), mio::Token(usize::MAX)).expect("waker"));
         let tokens = TokenSpace::full()
             .subspace(usize::BITS - 1, 0)
             .expect("a one-bit space");
-        let registration = Registration {
-            registry: poll.registry().try_clone().expect("registry"),
-            tokens,
-        };
-        registration
-            .register_all(&mut sockets.pairs)
-            .expect("the kept socket registers");
-        sockets.registration = Some(registration);
+        sockets
+            .attach(
+                poll.registry().try_clone().expect("registry"),
+                tokens,
+                waker,
+            )
+            .expect("attach");
 
-        let (first, _) = loopback_pair(1);
-        let (second, _) = loopback_pair(2);
-        let arrived = vec![first.snapshot.clone(), second.snapshot.clone()];
-        let mut built = vec![first, second].into_iter();
-        let error = sockets
-            .replace(InterfaceRegistry::default(), arrived, |_| {
-                Ok(built.next().expect("one socket per snapshot"))
-            })
-            .expect_err("interface 2 has no token");
+        let (arrived, _) = loopback_pair(1);
+        let (tokenless, _) = loopback_pair(2);
+        let (unbuildable, _) = loopback_pair(3);
+        let served = vec![kept_snapshot.clone(), arrived.snapshot.clone()];
+        let all = vec![
+            unbuildable.snapshot.clone(),
+            kept_snapshot,
+            tokenless.snapshot.clone(),
+            arrived.snapshot.clone(),
+        ];
+        let refused = |snapshot: &InterfaceSnapshot| {
+            io_error(snapshot.id, MdnsIoOperation::Bind)(io::ErrorKind::AddrInUse.into())
+        };
+        let mut built = vec![arrived, tokenless];
+        let changed = sockets.replace(all.clone(), |snapshot| {
+            let index = built.iter().position(|pair| pair.snapshot == snapshot);
+            index
+                .map(|index| built.remove(index))
+                .ok_or_else(|| refused(&snapshot))
+        });
+        assert!(changed);
+        assert_eq!(sockets.interfaces(), served);
         assert!(
             matches!(
-                error,
-                MdnsError::Io {
-                    operation: MdnsIoOperation::Register,
-                    ..
-                }
+                sockets.setup_errors(),
+                [
+                    MdnsError::Io {
+                        operation: MdnsIoOperation::Bind,
+                        ..
+                    },
+                    MdnsError::Io {
+                        operation: MdnsIoOperation::Register,
+                        ..
+                    }
+                ]
             ),
-            "{error:?}"
+            "{:?}",
+            sockets.setup_errors()
         );
-        assert_eq!(sockets.interfaces(), core::slice::from_ref(&kept_snapshot));
+
+        let mut tried = Vec::new();
+        let changed = sockets.replace(all, |snapshot| {
+            tried.push(snapshot.id.get());
+            Err(refused(&snapshot))
+        });
+        assert!(!changed, "the same interfaces are served");
+        assert_eq!(tried, [3, 2], "and only the others are tried again");
 
         UdpSocket::bind("127.0.0.1:0")
             .expect("sender")
@@ -812,18 +814,7 @@ mod tests {
         poll.poll(&mut events, Some(std::time::Duration::from_secs(5)))
             .expect("poll");
         assert!(!events.is_empty(), "the kept socket woke the poll");
-
-        let (retry, _) = loopback_pair(1);
-        let arrived = vec![kept_snapshot, retry.snapshot.clone()];
-        let mut built = Some(retry);
-        assert!(
-            sockets
-                .replace(InterfaceRegistry::default(), arrived.clone(), |_| {
-                    Ok(built.take().expect("only interface 1 is new"))
-                })
-                .expect("the retry fits")
-        );
-        assert_eq!(sockets.interfaces(), arrived);
+        assert_eq!(next_interface(&mut sockets), InterfaceId::new(0));
     }
 
     #[test]

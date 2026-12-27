@@ -10,6 +10,14 @@ Peers on the same link were often never discovered, because newer Linux kernels 
 
 With `MdnsConfig::enable_ipv6`, which is off by default, Linux nodes now send IPv6 mDNS packets from their link-local address, and every node accepts such packets. v0.18 nodes ignore them, so on a link with only IPv6 a v0.18 node won't discover a newer Linux node. Upgrade both sides. Discovery over IPv4 works between the two versions.
 
+### One failing interface no longer stops mDNS on the others
+
+An interface that is down but still has an address used to stop mDNS everywhere until it came up. Now the other interfaces keep working, and discovery restarts on the failing one when it works again. Retries start after `MDNS_FAILURE_RETRY` (100 ms) and slow down to `interface_refresh_ms`. Each interface also has its own query schedule now, so an answer on one no longer slows the search on another.
+
+`MdnsFailed` is now reported for each failing interface, so you can get several before one `MdnsRecovered`, which means that nothing is failing any more. An interface whose mDNS sockets can't be opened no longer makes `bind` fail with `BindError::MdnsSocket`; it is an `MdnsFailed` that is retried. The TypeScript and Blood events change in the same way.
+
+If you implement `MdnsIo`, name the interface in `MdnsError::Io` for a failed `send` or `receive`, or the failure still stops them all. After a `receive` error the driver calls `receive` again in the same tick. The new `setup_errors` method has a default. If you drive `MdnsAgent` yourself, `next_deadline` is now `None` while it has no interfaces, so keep a timer of your own for looking for them.
+
 ### Blood endpoints with TCP, Gossipsub, discovery, relays, hole punching or no sockets
 
 `Endpoint.open_config(Config)` in the Blood binding opens an endpoint with any number of listen addresses and protocols, over QUIC, WebTransport and TCP, and with limits for each. `Config` also turns on Gossipsub, signed discovery beacons, mDNS, relays with hole punching, AutoNAT, and a relay server that can join a mesh. Read the new events with `Batch.all_events()`; `Batch.events()` skips them. When settings can't work, `ConfigError` says why.

@@ -35,7 +35,7 @@ Start from the observable symptom. Building an endpoint fails with a `BindError`
 | `EndpointEvent::StreamRemoteWriteClosed` | Finish decoding and optionally close the local write side. |
 | `EndpointEvent::StreamWriteStopped` | Stop writing: the peer refused further bytes (QUIC STOP_SENDING). Keep reading until `StreamClosed`. |
 | `EndpointEvent::Error` | Record the structured context and decide whether to retry. |
-| `EndpointEvent::MdnsFailed` | Log the `MdnsError` (operation, `IoErrorKind`, interface). mDNS keeps retrying and emits `MdnsRecovered` once it works again. |
+| `EndpointEvent::MdnsFailed` | Log the `MdnsError` (operation, `IoErrorKind`, interface). mDNS keeps retrying, other interfaces keep working, and `MdnsRecovered` follows once nothing is failing. |
 | `RelayServerEvent::AddrsRejected` | Fix the listener or confirmed address it names. The previously accepted addresses stay in effect until `AddrsRestored`. |
 | `NatEvent::PathEstablished` | Begin traffic with the ordinary stream methods. |
 | `NatEvent::PathUpgraded` | Update path state. Existing peer operations keep working. |

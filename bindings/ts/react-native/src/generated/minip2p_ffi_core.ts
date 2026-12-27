@@ -4888,9 +4888,10 @@ inner: {peerId: string; reason: string }): DiscoveryDialFailed_ {
 Readonly<{kind: MdnsFailureKind; detail: string}>
     };
     /**
-     * mDNS hit a hard failure. mDNS keeps running and retries; reported
-     * once per change in failure state, and followed by `MdnsRecovered`
-     * once a retry succeeds. A goodbye that failed during shutdown is
+     * mDNS hit a hard failure. mDNS keeps running and retries, and a
+     * failure on one network interface leaves the others working. Reported
+     * when each failure starts or changes, and followed by `MdnsRecovered`
+     * once nothing is failing. A goodbye that failed during shutdown is
      * final.
      */
     class MdnsFailed_ extends UniffiEnum implements MdnsFailed__interface {
@@ -4923,7 +4924,7 @@ inner: {kind: MdnsFailureKind; detail: string }): MdnsFailed_ {
         tag: P2pEvent_Tags.MdnsRecovered
     };
     /**
-     * mDNS recovered from its last `MdnsFailed`.
+     * mDNS recovered from every `MdnsFailed`: no interface is failing.
      */
     class MdnsRecovered_ extends UniffiEnum implements MdnsRecovered__interface {
         /**

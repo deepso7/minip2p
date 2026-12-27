@@ -266,7 +266,7 @@ fn local_network() -> minip2p.Config {
 - `with_discovery()` tells the peers of a Gossipsub network about each other with signed beacons, and turns Gossipsub on. It needs a first connection, by `connect` or mDNS.
 - Both dial the peers they find. The result is a `Connected`, without `ConnectSettled`, or a `.Discovery` event `DialFailed`. To choose yourself, set `auto_dial` to `.Some(false)` in a `PeerDiscoveryConfig`, pass it to `with_peer_discovery_config`, and dial from `PeerDiscovered` or `known_peers()`. Add `/p2p/` and the peer id to an address before you pass it to `connect`.
 - **Being found is no reason to trust a peer.** Check `peer_id(conn)` as always. Over mDNS, anyone can claim any address for any peer.
-- When mDNS fails, `MdnsFailed` says why, and it tries again by itself. Everything else carries on.
+- When mDNS fails, `MdnsFailed` says why, and it tries again by itself. Everything else carries on, mDNS on other interfaces too.
 
 ### Behind a NAT
 

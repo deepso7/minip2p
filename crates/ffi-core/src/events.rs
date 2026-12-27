@@ -735,9 +735,10 @@ pub enum P2pEvent {
         /// Human-readable failure detail.
         reason: String,
     },
-    /// mDNS hit a hard failure. mDNS keeps running and retries; reported
-    /// once per change in failure state, and followed by `MdnsRecovered`
-    /// once a retry succeeds. A goodbye that failed during shutdown is
+    /// mDNS hit a hard failure. mDNS keeps running and retries, and a
+    /// failure on one network interface leaves the others working. Reported
+    /// when each failure starts or changes, and followed by `MdnsRecovered`
+    /// once nothing is failing. A goodbye that failed during shutdown is
     /// final.
     MdnsFailed {
         /// What kind of failure.
@@ -745,7 +746,7 @@ pub enum P2pEvent {
         /// Human-readable failure detail.
         detail: String,
     },
-    /// mDNS recovered from its last `MdnsFailed`.
+    /// mDNS recovered from every `MdnsFailed`: no interface is failing.
     MdnsRecovered,
     /// A discovery source supplied an invalid claim.
     DiscoveryProtocolViolation {

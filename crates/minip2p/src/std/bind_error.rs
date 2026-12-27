@@ -249,7 +249,10 @@ pub enum BindError {
     #[cfg(feature = "mdns")]
     #[error("mDNS configuration: {0}")]
     Mdns(MdnsConfigError),
-    /// The mDNS sockets could not be set up.
+    /// mDNS could not list the network interfaces, or is unsupported here.
+    ///
+    /// An interface whose sockets cannot be set up is an
+    /// `EndpointEvent::MdnsFailed` instead.
     #[cfg(feature = "mdns")]
     #[error("mDNS sockets: {0}")]
     MdnsSocket(MdnsError),

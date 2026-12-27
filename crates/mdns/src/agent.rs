@@ -93,16 +93,37 @@ impl QuerySchedule {
     };
 }
 
+/// An interface and when it is next queried. An answer on one says nothing
+/// about who is listening on another, so each probes on its own.
+struct Link {
+    snapshot: InterfaceSnapshot,
+    next_query_at_ms: u64,
+    schedule: QuerySchedule,
+}
+
+impl Link {
+    fn new(snapshot: InterfaceSnapshot, now_ms: u64) -> Self {
+        Self {
+            snapshot,
+            next_query_at_ms: now_ms,
+            schedule: QuerySchedule::START,
+        }
+    }
+
+    fn restart(&mut self, at_ms: u64) {
+        self.schedule = QuerySchedule::START;
+        self.next_query_at_ms = at_ms;
+    }
+}
+
 /// Sans-I/O libp2p mDNS agent.
 pub struct MdnsAgent {
     peer_id: PeerId,
     config: MdnsConfig,
     peer_name: String,
     rng: DeterministicRng,
-    interfaces: Vec<InterfaceSnapshot>,
+    links: Vec<Link>,
     local_addrs: Vec<Multiaddr>,
-    next_query_at_ms: u64,
-    schedule: QuerySchedule,
     scheduled: Vec<ScheduledResponse>,
     actions: VecDeque<MdnsAction>,
     events: VecDeque<MdnsEvent>,
@@ -126,10 +147,8 @@ impl MdnsAgent {
             config,
             peer_name,
             rng,
-            interfaces: Vec::new(),
+            links: Vec::new(),
             local_addrs: Vec::new(),
-            next_query_at_ms: 0,
-            schedule: QuerySchedule::START,
             scheduled: Vec::new(),
             actions: VecDeque::new(),
             events: VecDeque::new(),
@@ -147,11 +166,13 @@ impl MdnsAgent {
             .filter(|iface| self.config.enable_ipv6 || iface.family == IpFamily::V4)
             .cloned()
             .collect();
-        if self.interfaces != filtered {
+        if !self.links.iter().map(|link| &link.snapshot).eq(&filtered) {
             self.scheduled.clear();
             self.actions.clear();
-            self.interfaces = filtered;
-            self.restart_fast_phase(now_ms);
+            self.links = filtered
+                .into_iter()
+                .map(|snapshot| Link::new(snapshot, now_ms))
+                .collect();
         }
     }
 
@@ -166,7 +187,9 @@ impl MdnsAgent {
         self.scheduled.clear();
         self.actions.clear();
         self.local_addrs = addrs.to_vec();
-        self.restart_fast_phase(now_ms);
+        for link in &mut self.links {
+            link.restart(now_ms);
+        }
         true
     }
 
@@ -178,7 +201,7 @@ impl MdnsAgent {
         payload: &[u8],
         now_ms: u64,
     ) {
-        if self.closed || !self.interfaces.iter().any(|known| known.id == iface) {
+        if self.closed || !self.links.iter().any(|link| link.snapshot.id == iface) {
             return;
         }
         let message = match DnsMessage::decode(payload) {
@@ -200,7 +223,7 @@ impl MdnsAgent {
             return;
         }
         if message.is_response() {
-            self.handle_response(message, now_ms);
+            self.handle_response(iface, message, now_ms);
         } else {
             self.handle_query(iface, from, message, now_ms);
         }
@@ -234,20 +257,19 @@ impl MdnsAgent {
         self.scheduled
             .retain(|response| !response.payloads.is_empty());
 
-        if now_ms >= self.next_query_at_ms {
-            let payload = encode_query();
-            for iface in &self.interfaces {
-                if self.actions.len() >= MAX_PENDING_ACTIONS {
-                    break;
-                }
+        let interval = self.config.query_interval_ms;
+        for link in &mut self.links {
+            if now_ms < link.next_query_at_ms {
+                continue;
+            }
+            if self.actions.len() < MAX_PENDING_ACTIONS {
                 self.actions.push_back(MdnsAction::Send {
-                    interface: iface.id,
+                    interface: link.snapshot.id,
                     target: MdnsTarget::Multicast,
-                    payload: payload.clone(),
+                    payload: encode_query(),
                 });
             }
-            let interval = self.config.query_interval_ms;
-            let delay = match &mut self.schedule {
+            let delay = match &mut link.schedule {
                 QuerySchedule::Fast { next_delay_ms } => {
                     let delay = (*next_delay_ms).min(interval);
                     *next_delay_ms = delay.saturating_mul(2).min(interval);
@@ -255,7 +277,7 @@ impl MdnsAgent {
                 }
                 QuerySchedule::Steady => interval,
             };
-            self.next_query_at_ms = now_ms.saturating_add(delay);
+            link.next_query_at_ms = now_ms.saturating_add(delay);
         }
     }
 
@@ -267,10 +289,11 @@ impl MdnsAgent {
         self.closed = true;
         self.scheduled.clear();
         self.actions.clear();
-        for iface in &self.interfaces {
-            for payload in self.response_packets(iface.id, 0, 0, None, false) {
+        for link in &self.links {
+            let interface = link.snapshot.id;
+            for payload in self.response_packets(interface, 0, 0, None, false) {
                 self.actions.push_back(MdnsAction::Send {
-                    interface: iface.id,
+                    interface,
                     target: MdnsTarget::Multicast,
                     payload,
                 });
@@ -292,25 +315,41 @@ impl MdnsAgent {
     /// monotonic timeline. Overdue work reports its past due time, so it reads
     /// as due rather than being pushed out.
     ///
-    /// `None` once the agent has shut down.
+    /// `None` with nothing to wait for: no interfaces, or shut down.
     pub fn next_deadline(&self, _now: Now) -> Option<Deadline> {
         if self.closed {
             return None;
         }
-        let response = self
-            .scheduled
-            .iter()
-            .map(|scheduled| scheduled.due_at_ms)
-            .min();
-        let deadline = response
-            .map(|due| due.min(self.next_query_at_ms))
-            .unwrap_or(self.next_query_at_ms);
-        Some(Deadline::from_millis(deadline))
+        let responses = self.scheduled.iter().map(|scheduled| scheduled.due_at_ms);
+        let queries = self.links.iter().map(|link| link.next_query_at_ms);
+        responses.chain(queries).min().map(Deadline::from_millis)
     }
 
-    fn restart_fast_phase(&mut self, now_ms: u64) {
-        self.schedule = QuerySchedule::START;
-        self.next_query_at_ms = now_ms;
+    /// Whether [`poll_action`](Self::poll_action) has more to give.
+    pub(crate) fn has_actions(&self) -> bool {
+        !self.actions.is_empty()
+    }
+
+    /// Restarts startup probing on `iface`, or on every interface if `None`,
+    /// with the first query at `at_ms` or whenever one was already due, if
+    /// that is sooner.
+    pub(crate) fn restart_probing(&mut self, iface: Option<InterfaceId>, at_ms: u64) {
+        for link in &mut self.links {
+            if iface.is_none_or(|iface| iface == link.snapshot.id) {
+                link.restart(link.next_query_at_ms.min(at_ms));
+            }
+        }
+    }
+
+    /// Stops startup probing on `iface`, where a peer has answered.
+    pub(crate) fn settle(&mut self, iface: InterfaceId, now_ms: u64) {
+        let interval = self.config.query_interval_ms;
+        for link in &mut self.links {
+            if link.snapshot.id == iface {
+                link.schedule = QuerySchedule::Steady;
+                link.next_query_at_ms = now_ms.saturating_add(interval);
+            }
+        }
     }
 
     fn handle_query(
@@ -373,7 +412,7 @@ impl MdnsAgent {
         });
     }
 
-    fn handle_response(&mut self, message: DnsMessage, now_ms: u64) {
+    fn handle_response(&mut self, iface: InterfaceId, message: DnsMessage, now_ms: u64) {
         let records = message.answers.iter().chain(&message.additionals);
         let ptrs: Vec<(&str, u32)> = records
             .clone()
@@ -458,8 +497,7 @@ impl MdnsAgent {
             return;
         }
         if observed.iter().any(|(_, ttl_ms)| *ttl_ms > 0) {
-            self.schedule = QuerySchedule::Steady;
-            self.next_query_at_ms = now_ms.saturating_add(self.config.query_interval_ms);
+            self.settle(iface, now_ms);
         }
         self.events.push_back(MdnsEvent::PeerObserved {
             peer,
@@ -489,10 +527,10 @@ impl MdnsAgent {
     }
 
     fn advertised_txt_values(&self, iface: InterfaceId) -> Vec<Vec<u8>> {
-        let Some(snapshot) = self.interfaces.iter().find(|known| known.id == iface) else {
+        let Some(link) = self.links.iter().find(|link| link.snapshot.id == iface) else {
             return Vec::new();
         };
-        let expanded = expand_addresses(&self.local_addrs, snapshot, self.config.enable_ipv6);
+        let expanded = expand_addresses(&self.local_addrs, &link.snapshot, self.config.enable_ipv6);
         let mut values = Vec::new();
         for mut addr in expanded {
             if values.len() == self.config.max_announced_addrs {
@@ -730,7 +768,7 @@ mod tests {
             Some(MdnsEvent::PeerObserved { peer, addrs })
                 if peer == remote && addrs[0].1 == 120_000
         ));
-        assert_eq!(agent.schedule, QuerySchedule::Steady);
+        assert_eq!(agent.links[0].schedule, QuerySchedule::Steady);
     }
 
     #[test]
@@ -741,13 +779,19 @@ mod tests {
         let from = SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 2), MDNS_PORT).into();
         agent.handle_packet(InterfaceId::new(1), from, &response_from(&local, 120), 1);
         assert!(agent.poll_event().is_none());
-        assert!(matches!(agent.schedule, QuerySchedule::Fast { .. }));
+        assert!(matches!(
+            agent.links[0].schedule,
+            QuerySchedule::Fast { .. }
+        ));
         agent.handle_packet(InterfaceId::new(1), from, &response_from(&peer(2), 0), 2);
         assert!(matches!(
             agent.poll_event(),
             Some(MdnsEvent::PeerObserved { .. })
         ));
-        assert!(matches!(agent.schedule, QuerySchedule::Fast { .. }));
+        assert!(matches!(
+            agent.links[0].schedule,
+            QuerySchedule::Fast { .. }
+        ));
     }
 
     #[test]

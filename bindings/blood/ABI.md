@@ -429,8 +429,8 @@ These events have `conn` 0 and `stream` 2^64-1. `source` is a `u8`: 0 for a sign
 | 98 | a peer left the book: unheard for too long, or pushed out | `peer: str` |
 | 99 | a dial that discovery started failed; it has no kind 8 | `peer: str, reason: str` |
 | 100 | something invalid was received | `source`, optional `str`: the claimed peer; `reason: str, suppressed: u32`: how many more there were |
-| 101 | mDNS failed. It tries again by itself, and only a different failure is reported again | `message: str, error: u32`, and more as below |
-| 102 | mDNS works again | empty |
+| 101 | mDNS failed, on one interface or altogether. It tries again by itself, other interfaces carry on, and each failure is reported once | `message: str, error: u32`, and more as below |
+| 102 | no mDNS failure is left | empty |
 
 | Error | Meaning |
 | --- | --- |
