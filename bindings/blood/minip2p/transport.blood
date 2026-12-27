@@ -1,27 +1,273 @@
-/// Listen addresses and transport limits.
+/// Listen addresses, transport limits and certificates.
 namespace minip2p
 
 priv const SET_LISTEN: u16 = 0x0201
+priv const SET_LISTEN_DEFAULT: u16 = 0x0202
+priv const SET_QUIC_LIMITS: u16 = 0x0203
+priv const SET_TCP_CONFIG: u16 = 0x0204
+priv const SET_WEBTRANSPORT_CERTIFICATE: u16 = 0x0205
 
 priv const OP_LISTEN_ADDRS: u32 = 0x0201
+priv const OP_BOUND_ADDRS: u32 = 0x0202
+priv const OP_SET_WEBTRANSPORT_CERTIFICATE: u32 = 0x0203
+
+priv const UNLIMITED: u64 = 0xFFFF_FFFF_FFFF_FFFF
 
 /// Adds a listen address with an IP, such as `/ip4/0.0.0.0/udp/4001/quic-v1` or
 /// `/ip4/0.0.0.0/tcp/4001`. An endpoint can only dial over a transport that it also listens on.
+///
+/// `/ip4/0.0.0.0/udp/4001/quic-v1/webtransport` lets browsers in. It shares the socket of a QUIC
+/// address with the same IP and port.
 pub fn Config.with_listen(move c: Config, address: str) -> Config {
     put_setting(mut c, SET_LISTEN, address)
     move c
 }
 
-/// What happened to a listener.
+/// Listens for QUIC on every IPv4 and IPv6 interface, each on a free port. It takes the place of
+/// QUIC addresses in [[Config.with_listen]]: use only one of the two for QUIC.
+pub fn Config.with_listen_default(move c: Config) -> Config {
+    put_setting(mut c, SET_LISTEN_DEFAULT, b"")
+    move c
+}
+
+/// A bound that can be lifted.
+@derive(Copy, Eq, Show)
+pub enum Limit {
+    AtMost(u64),
+    Unlimited,
+}
+
+/// How QUIC finds out how fast it can send.
+@derive(Copy, Eq, Show)
+pub enum CongestionController {
+    /// The default. It fills queues on the path before it slows down.
+    Cubic,
+    /// Like `Cubic`, but slower to speed up.
+    NewReno,
+    /// Keeps queues short, and is better on lossy or long paths. Experimental.
+    Bbr,
+}
+
+/// Limits of QUIC and WebTransport. A field left at `.None` keeps its default:
+///
+/// ```blood
+/// let limits = minip2p.QuicLimits { max_connections: .Some(64), idle_timeout_ms: .Some(10_000) }
+/// ```
+@derive(Copy, Eq, Show)
+pub struct QuicLimits {
+    /// Connections at once, dialed and accepted. One that has ended still counts while
+    /// [[Endpoint.consumed]] is owed on it. Default 1,024.
+    pub max_connections: Option<u64> = .None,
+    /// Streams at once on a connection, for each side. Opens beyond it wait. Default 128.
+    pub max_streams_per_connection: Option<u64> = .None,
+    /// Bytes a stream queues when the connection takes no more, at least 1. Default 256 KiB.
+    pub max_pending_bytes_per_stream: Option<u64> = .None,
+    /// The same for all streams of a connection together. Default 1 MiB.
+    pub max_pending_connection_bytes: Option<u64> = .None,
+    /// The part of `max_pending_connection_bytes` kept for the library's own streams. It has to be
+    /// less than the whole. Default 256 KiB.
+    pub control_stream_reserve_bytes: Option<u64> = .None,
+    /// Packets kept while the socket has no room, at least 1. Default 1,024.
+    pub max_pending_datagrams: Option<u64> = .None,
+    /// Silence after which a connection is lost, at least 1. The lower of both peers' values counts.
+    /// Default 30,000.
+    pub idle_timeout_ms: Option<u64> = .None,
+    /// Whether a dialer first has to prove its address, which costs it a round trip. Default `true`.
+    pub require_address_validation: Option<bool> = .None,
+    /// Bytes a stream receives before [[Endpoint.consumed]] has to make room, at least 1.
+    /// Default 1,250,000.
+    pub stream_receive_window: Option<u64> = .None,
+    /// The same for all streams of a connection together. With a limit, one stalled stream can hold up
+    /// the others. Default [[Limit.Unlimited]].
+    pub connection_receive_window: Option<Limit> = .None,
+    /// Bytes a connection has on their way at once, at least 1. Default 10,000,000.
+    pub send_window: Option<u64> = .None,
+    /// How long a browser may take to prove its peer id, at least 1. Default 10,000.
+    pub webtransport_handshake_timeout_ms: Option<u64> = .None,
+    /// Default [[CongestionController.Cubic]].
+    pub congestion_controller: Option<CongestionController> = .None,
+    /// Later packets that must arrive before one counts as lost, at least 3. On a path that reorders
+    /// packets, raise it together with `time_threshold`. Default 3.
+    pub packet_threshold: Option<u32> = .None,
+    /// Round-trip times a packet may be late before it counts as lost, from 1 to 10. Default 1.125.
+    pub time_threshold: Option<f32> = .None,
+}
+
+/// Limits of TCP. A field left at `.None` keeps its default, as in [[QuicLimits]].
+@derive(Copy, Eq, Show)
+pub struct TcpConfig {
+    /// As [[QuicLimits.max_connections]]. Default 1,024.
+    pub max_connections: Option<u64> = .None,
+    /// Milliseconds a peer may take to prove its id. Default 30,000.
+    pub handshake_timeout_ms: Option<Limit> = .None,
+    /// Encrypted bytes a connection queues for its socket, besides one frame. More makes for fewer,
+    /// larger writes, but streams share the connection less evenly. Default 0.
+    pub max_buffered_send: Option<u64> = .None,
+    /// Milliseconds a socket may refuse waiting bytes before the connection is lost. Default 30,000.
+    pub send_stall_timeout_ms: Option<Limit> = .None,
+    /// How a connection is shared by its streams.
+    pub yamux: YamuxConfig = YamuxConfig {},
+}
+
+/// Limits of Yamux, which carries many streams over one connection where QUIC isn't used. A field
+/// left at `.None` keeps its default, as in [[QuicLimits]].
+@derive(Copy, Eq, Show)
+pub struct YamuxConfig {
+    /// Bytes a stream receives before [[Endpoint.consumed]] has to make room, at least 256 KiB.
+    /// Default 1,664 KiB for TCP, or 256 KiB on a portable endpoint.
+    pub receive_window: Option<u32> = .None,
+    /// Most bytes a stream sends before the next one has its turn, at least 1. Default 16 KiB.
+    pub max_frame_len: Option<u32> = .None,
+    /// Streams at once on a connection, of both sides together. Opens beyond it wait. Default 256.
+    pub max_streams: Option<u64> = .None,
+    /// Bytes a stream queues for sending, at least 1. Default 256 KiB.
+    pub max_buffered_send: Option<u64> = .None,
+    /// The same for all streams of a connection together. Default 4 MiB.
+    pub max_total_buffered_send: Option<u64> = .None,
+    /// The part of `max_total_buffered_send` kept for the library's own streams. It has to be less than
+    /// the whole. Default 256 KiB.
+    pub control_stream_reserve: Option<u64> = .None,
+    /// Answers owed to a peer that doesn't read them before its connection is lost. Default 1,024.
+    pub max_pending_control: Option<u64> = .None,
+}
+
+/// Changes the limits of QUIC and WebTransport. Call it at most once.
+pub fn Config.with_quic_limits(move c: Config, limits: QuicLimits) -> Config {
+    put_setting(mut c, SET_QUIC_LIMITS, quic_fields(limits))
+    move c
+}
+
+/// Changes the limits of TCP. Call it at most once.
+pub fn Config.with_tcp_config(move c: Config, config: TcpConfig) -> Config {
+    put_setting(mut c, SET_TCP_CONFIG, tcp_fields(config))
+    move c
+}
+
+/// Shows browsers a certificate for a domain, instead of the ones the endpoint makes itself and
+/// replaces every 13 days. It needs a `/webtransport` address in [[Config.with_listen]].
+///
+/// - `chain_pem` is the certificate and then its intermediates, such as certbot's `fullchain.pem`.
+/// - `key_pem` is its private key, such as `privkey.pem`. Keep it private.
+///
+/// Browsers then dial the domain, as in
+/// `/dns/example.com/udp/4001/quic-v1/webtransport/p2p/<peer id>`. Renew the certificate with
+/// [[Endpoint.set_webtransport_certificate]]. Call this at most once.
+pub fn Config.with_webtransport_certificate(move c: Config, chain_pem: [u8], key_pem: [u8]) -> Config {
+    put_setting(mut c, SET_WEBTRANSPORT_CERTIFICATE, certificate_fields(chain_pem, key_pem))
+    move c
+}
+
+/// What happened to the listeners. All text is UTF-8.
 @derive(Copy)
 pub enum TransportEvent {
+    /// [[Endpoint.listen_addrs]] now returns `addrs`, all of them. This happens when the endpoint
+    /// replaces its own WebTransport certificate: tell browsers the new addresses.
+    ListenAddressesChanged { addrs: Texts },
+    /// The listener on `addr` can't accept connections, as when the process has too many open files.
+    /// It keeps trying, and reports this only once until [[TransportEvent.ListenerRecovered]].
+    ListenerFailed { addr: [u8], message: [u8] },
+    /// The listener on `addr` accepts connections again.
+    ListenerRecovered { addr: [u8] },
     /// A kind this version doesn't know.
     Unknown { kind: u32 },
 }
 
-priv fn transport_event(r: Record) -> Option<TransportEvent> { .Some(.Unknown { kind: r.kind }) }
+priv fn transport_event(r: Record) -> Option<TransportEvent> {
+    let data = r.payload
+    let at = 0u64
+    match r.kind {
+        32 => .Some(.ListenAddressesChanged { addrs: take_texts(data, mut at)? }),
+        33 => .Some(.ListenerFailed { addr: take_bytes(data, mut at)?, message: take_bytes(data, mut at)? }),
+        34 => .Some(.ListenerRecovered { addr: take_bytes(data, mut at)? }),
+        _ => .Some(.Unknown { kind: r.kind }),
+    }
+}
 
 /// Every address a peer can dial, each as in [[Endpoint.addr]], which returns the first.
 pub fn Endpoint.listen_addrs(e: Endpoint) -> Vec<str> needs { Native } fails { Error } {
     owned_texts(query(e.handle, "listen_addrs", OP_LISTEN_ADDRS, b"")?)?
+}
+
+/// Every address the endpoint's sockets have, without the peer id.
+pub fn Endpoint.bound_addrs(e: Endpoint) -> Vec<str> needs { Native } fails { Error } {
+    owned_texts(query(e.handle, "bound_addrs", OP_BOUND_ADDRS, b"")?)?
+}
+
+/// Replaces the certificate of [[Config.with_webtransport_certificate]], as after its renewal. New
+/// connections get the new one, and the others carry on. Addresses stay the same.
+///
+/// If it fails, the old certificate stays, and [[Endpoint.last_error]] says why.
+/// [[Reason.InvalidArgument]] means that the new one can't be used, and [[Reason.Refused]] that the
+/// endpoint was opened without one.
+pub fn Endpoint.set_webtransport_certificate(mut e: Endpoint, chain_pem: [u8], key_pem: [u8]) needs { Native } fails { Error } {
+    command(e.handle, "set_webtransport_certificate", OP_SET_WEBTRANSPORT_CERTIFICATE, certificate_fields(chain_pem, key_pem))?
+}
+
+priv fn certificate_fields(chain_pem: [u8], key_pem: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    put_bytes(mut out, chain_pem)
+    put_bytes(mut out, key_pem)
+    out
+}
+
+priv fn quic_fields(l: QuicLimits) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    put_optional_u64(mut out, l.max_connections)
+    put_optional_u64(mut out, l.max_streams_per_connection)
+    put_optional_u64(mut out, l.max_pending_bytes_per_stream)
+    put_optional_u64(mut out, l.max_pending_connection_bytes)
+    put_optional_u64(mut out, l.control_stream_reserve_bytes)
+    put_optional_u64(mut out, l.max_pending_datagrams)
+    put_optional_u64(mut out, l.idle_timeout_ms)
+    put_optional_u8(mut out, l.require_address_validation.map { move on => if on { 1u8 } else { 0u8 } })
+    put_optional_u64(mut out, l.stream_receive_window)
+    put_optional_limit(mut out, l.connection_receive_window)
+    put_optional_u64(mut out, l.send_window)
+    put_optional_u64(mut out, l.webtransport_handshake_timeout_ms)
+    put_optional_u8(mut out, l.congestion_controller.map { move c => match c { .Cubic => 0u8, .NewReno => 1u8, .Bbr => 2u8 } })
+    put_optional_u32(mut out, l.packet_threshold)
+    put_optional_u32(mut out, l.time_threshold.map { move x => std.f32.to_bits(x) })
+    out
+}
+
+priv fn tcp_fields(c: TcpConfig) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    put_optional_u64(mut out, c.max_connections)
+    put_optional_limit(mut out, c.handshake_timeout_ms)
+    put_optional_u64(mut out, c.max_buffered_send)
+    put_optional_limit(mut out, c.send_stall_timeout_ms)
+    put_yamux_config(mut out, c.yamux)
+    out
+}
+
+priv fn put_yamux_config(mut out: std.bytes.Bytes, c: YamuxConfig) {
+    put_optional_u32(mut out, c.receive_window)
+    put_optional_u32(mut out, c.max_frame_len)
+    put_optional_u64(mut out, c.max_streams)
+    put_optional_u64(mut out, c.max_buffered_send)
+    put_optional_u64(mut out, c.max_total_buffered_send)
+    put_optional_u64(mut out, c.control_stream_reserve)
+    put_optional_u64(mut out, c.max_pending_control)
+}
+
+priv fn put_optional_u8(mut out: std.bytes.Bytes, value: Option<u8>) {
+    let .Some(x) = value else { return out.push_byte(0) }
+    out.push_byte(1)
+    out.push_byte(x)
+}
+
+priv fn put_optional_u32(mut out: std.bytes.Bytes, value: Option<u32>) {
+    let .Some(x) = value else { return out.push_byte(0) }
+    out.push_byte(1)
+    out.push_u32_le(x)
+}
+
+priv fn put_optional_u64(mut out: std.bytes.Bytes, value: Option<u64>) {
+    let .Some(x) = value else { return out.push_byte(0) }
+    out.push_byte(1)
+    out.push_u64_le(x)
+}
+
+priv fn put_optional_limit(mut out: std.bytes.Bytes, value: Option<Limit>) {
+    put_optional_u64(mut out, value.map { move limit => match limit { .AtMost(x) => x, .Unlimited => UNLIMITED } })
 }
