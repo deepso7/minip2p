@@ -2,9 +2,10 @@
 //! each other, and the settings and events of both.
 
 use minip2p::{
-    CircuitByteCounts, CircuitCloseReason, CircuitDirection, CircuitLeg, ConnectOutcome,
-    Ed25519Keypair, Endpoint, EndpointEvent, MeshRejectionReason, NatConfig, NatEvent, PeerAddr,
-    PeerId, RateLimit, RelayServerAddrSource, RelayServerAddressError, RelayServerAddressErrorKind,
+    BindError, CircuitByteCounts, CircuitCloseReason, CircuitDirection, CircuitLeg, ConnectOutcome,
+    Ed25519Keypair, Endpoint, EndpointEvent, EndpointOptionsError, HybridKeypair,
+    MeshRejectionReason, NatConfig, NatEvent, PeerAddr, PeerId, PqAuthPolicy, PqKexPolicy,
+    RateLimit, RelayServerAddrSource, RelayServerAddressError, RelayServerAddressErrorKind,
     RelayServerConfig, RelayServerEvent, RelayServerRuntimeError, RelayServerRuntimeErrorKind,
     ReservationCloseReason, ReservationDenialReason, ReservationPolicy, Status as RelayStatus,
 };
@@ -48,11 +49,14 @@ fn texts(items: &[&str]) -> Vec<u8> {
 }
 
 fn mesh(seed: u8, members: &[&str]) -> Vec<u8> {
+    mesh_of(&[seed; 32], members)
+}
+
+fn mesh_of(seed: &[u8], members: &[&str]) -> Vec<u8> {
     let mut out = Encoder::default();
-    out.bytes(&[seed; 32])
-        .option(Some([LOOPBACK]), |out, listen| {
-            out.raw(&texts(&listen));
-        });
+    out.bytes(seed).option(Some([LOOPBACK]), |out, listen| {
+        out.raw(&texts(&listen));
+    });
     out.raw(&texts(members));
     out.into_vec()
 }
@@ -182,7 +186,7 @@ fn relay_settings_that_cannot_work_say_why() {
         "reservation_duration_secs",
     );
     refused(relay().with(ENABLE, [1]), "0x0401");
-    refused(relay().with(0x0414, ""), "0x0414");
+    refused(relay().with(0x0415, ""), "0x0415");
     refused(relay().with(ANNOUNCE, "nonsense"), "0x0412");
     refused(relay().with(ANNOUNCE, "/ip4/0.0.0.0/tcp/1"), "wildcard");
     let concrete = "/ip4/192.0.2.1/tcp/1";
@@ -190,7 +194,14 @@ fn relay_settings_that_cannot_work_say_why() {
     refused(quic().with(MESH, mesh(9, &[])), "relay server is not");
     let mut short = Encoder::default();
     short.bytes(&[9; 31]).bool(false).raw(&texts(&[]));
-    refused(relay().with(MESH, short.as_slice()), "0x0413");
+    refused(relay().with(MESH, short.as_slice()), "32 or 64 bytes");
+    let limit = |config: Config| config.with(MAX_DIRECTORY_ENTRIES_PER_MEMBER, zero);
+    refused(limit(relay()), "needs the mesh setting");
+    refused(limit(limit(relay().with(MESH, mesh(9, &[])))), "twice");
+    refused(
+        limit(quic().with(MESH, mesh(9, &[]))),
+        "relay server is not",
+    );
     refused(relay().with(MESH, mesh(9, &["nonsense"])), "0x0413");
     let twice = relay().with(MESH, mesh(9, &[])).with(MESH, mesh(9, &[]));
     refused(twice, "twice");
@@ -456,12 +467,92 @@ fn relays_that_share_an_identity_form_a_mesh_and_others_are_rejected() {
 }
 
 #[test]
+fn a_member_with_more_peers_than_the_directory_limit_is_reset() {
+    let node = |own: u8, limit: u64, members: &[&str]| {
+        relay()
+            .with(SEED, [1; 32])
+            .with(MAX_DIRECTORY_ENTRIES_PER_MEMBER, limit.to_le_bytes())
+            .with(MESH, mesh(own, members))
+            .open()
+            .expect("open")
+    };
+    let first = node(11, 0, &[]);
+    let second = node(12, 1, &[&mesh_address(&first)]);
+    let mut synced = [false; 2];
+    drive(&[&first, &second], |index, event| {
+        synced[index] |= is(event, MESH_MEMBER_SYNCED);
+        synced == [true; 2]
+    });
+    let (accepted, _) = reserve(&second);
+    assert!(is(&accepted, RESERVATION_ACCEPTED));
+    drive(&[&first, &second], |index, event| {
+        if !is(event, RUNTIME_ERROR) {
+            return false;
+        }
+        assert_eq!(index, 0, "only the first has no room");
+        let mut fields = Reader::new(&event.payload);
+        assert_eq!((fields.u8(), fields.bool()), (Ok(5), Ok(true)));
+        assert_eq!(fields.str(), Ok(identity(12).to_string().as_str()));
+        let detail = fields.str().expect("why");
+        assert!(detail.contains("directory"), "{detail}");
+        true
+    });
+}
+
+#[test]
+fn a_hybrid_backbone_identity_joins_a_mesh_and_satisfies_a_post_quantum_policy() {
+    let hybrid = [7; 64];
+    let hybrid_id = HybridKeypair::from_seed_bytes(hybrid).peer_id().to_string();
+    let node = |mesh: Vec<u8>| {
+        let config = relay().with(SEED, [1; 32]).with(MESH, mesh);
+        config.open().expect("open")
+    };
+    let first = node(mesh_of(&hybrid, &[]));
+    let address = mesh_address(&first);
+    assert!(address.ends_with(&format!("/p2p/{hybrid_id}")));
+    let second = node(mesh(12, &[&address]));
+    let ids = [identity(12).to_string(), hybrid_id];
+    let mut up = [false; 2];
+    drive(&[&first, &second], |index, event| {
+        up[index] |= is(event, MESH_MEMBER_UP) && first_peer(event) == ids[index];
+        up == [true; 2]
+    });
+
+    let strict = |mesh: Vec<u8>| {
+        let mut config = Encoder::default();
+        for (key, value) in [(LISTEN, LOOPBACK.as_bytes()), (ENABLE, &[]), (MESH, &mesh)] {
+            config.raw(&key.to_le_bytes()).bytes(value);
+        }
+        let mut settings = Settings::read(config.as_slice()).expect("settings");
+        let builder = Endpoint::builder()
+            .identity(HybridKeypair::from_seed_bytes([8; 64]))
+            .pq_kex_policy(PqKexPolicy::Require)
+            .pq_auth_policy(PqAuthPolicy::Require);
+        let builder = settings.apply(builder).expect("apply");
+        let builder = settings.apply_std(builder).expect("apply");
+        builder.bind().map(|_endpoint| ())
+    };
+    strict(mesh_of(&hybrid, &[])).expect("a hybrid backbone");
+    let refused = strict(mesh(12, &[])).expect_err("a classical backbone");
+    let expected = EndpointOptionsError::RelayMeshClassicalIdentity;
+    assert!(matches!(refused, BindError::Options(error) if error == expected));
+}
+
+#[test]
 fn a_portable_endpoint_relays_too() {
     let node = |address: &str| {
         Config::default()
             .with(ADDRESS, format!("{address}/24"))
             .with(LISTEN, format!("/ip4/{address}/tcp/4001"))
     };
+    for (key, value) in [
+        (ANNOUNCE, b"/ip4/10.0.0.1/tcp/1".to_vec()),
+        (MESH, mesh(9, &[])),
+    ] {
+        let refused = node("10.0.0.1").with(ENABLE, "").with(key, value).open();
+        let (_, message) = refused.map(|_node| ()).expect_err("refused");
+        assert!(message.contains("portable"), "{message}");
+    }
     let relay = node("10.0.0.1").with(MAX_CIRCUITS, [0; 8]).open();
     let client = node("10.0.0.2").with(PROTOCOL_KEY, HOP).open();
     let (relay, client) = (relay.expect("open"), client.expect("open"));

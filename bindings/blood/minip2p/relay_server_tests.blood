@@ -1,0 +1,137 @@
+/// The decoder of relay events against hand-built batches. No native call is made here.
+namespace minip2p
+
+/// Two peer ids, `a` and `b`, as fields.
+priv fn two_peers() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    put_bytes(mut out, b"a")
+    put_bytes(mut out, b"b")
+    out
+}
+
+/// Decodes one event, after checking that every truncation of its fields is malformed.
+priv fn decoded(kind: u32, fields: [u8], check: RelayServerEvent -> bool) -> bool fails { Error } {
+    for cut in 0..fields.len() {
+        let out = std.bytes.Bytes.new()
+        put(mut out, kind, 0, NO_STREAM, fields[..cut])
+        let batch = batch_of(move out)
+        let events = batch.all_events()
+        let got: Result<bool, Error> = try { .Ok(events.next()?.is_some()) } catch { e => .Err(e) }
+        if got != .Err(.MalformedBatch) { return false }
+    }
+    let out = std.bytes.Bytes.new()
+    put(mut out, kind, 0, NO_STREAM, fields)
+    let batch = batch_of(move out)
+    let events = batch.all_events()
+    let .Some(.RelayServer { event }) = events.next()? else { return false }
+    check(event)
+}
+
+test "every relay event decodes, and none of its truncations" {
+    let a = std.bytes.Bytes.new()
+    put_bytes(mut a, b"a")
+    let f = std.bytes.Bytes.new()
+    f.push_bytes(a)
+    f.push_bytes(b"\x01\x01")
+    f.push_u64_le(9)
+    assert decoded(64, f) { e => e is .ReservationAccepted { peer, renewed, expires_unix_secs } && std.bytes.eq(peer, b"a") && renewed && expires_unix_secs == .Some(9) }?
+    for tag in 0u8..5 {
+        let f = std.bytes.Bytes.new()
+        f.push_bytes(a)
+        f.push_u64_le(201)
+        f.push_byte(tag)
+        let reasons: Vec<ReservationDenialReason> = [.Paused, .OverCircuit, .RateLimited, .ReservationLimit, .ResponseNotEncodable]
+        let expected = reasons[tag.to_u64()]
+        assert decoded(65, f) { e => e is .ReservationDenied { status, reason, .. } && status == .ResourceLimitExceeded && reason == expected }?
+    }
+    for tag in 0u8..3 {
+        let f = std.bytes.Bytes.new()
+        f.push_bytes(a)
+        f.push_byte(tag)
+        let reasons: Vec<ReservationCloseReason> = [.Expired, .ConnectionClosed, .InternalFailure]
+        let expected = reasons[tag.to_u64()]
+        assert decoded(66, f) { e => e is .ReservationClosed { reason, .. } && reason == expected }?
+    }
+    let codes: Vec<u64> = [0, 100, 200, 201, 202, 203, 204, 400, 401, 7]
+    let statuses: Vec<RelayStatus> = [.Unused, .Ok, .ReservationRefused, .ResourceLimitExceeded, .PermissionDenied, .ConnectionFailed, .NoReservation, .MalformedMessage, .UnexpectedMessage, .Unknown { code: 7 }]
+    for i in 0..codes.len() {
+        let f = two_peers()
+        f.push_u64_le(codes[i])
+        let expected = statuses[i]
+        assert decoded(67, f) { e => e is .CircuitDenied { source, destination, status } && std.bytes.eq(source, b"a") && std.bytes.eq(destination, b"b") && status == expected }?
+    }
+    let f = two_peers()
+    f.push_byte(1)
+    put_bytes(mut f, b"c")
+    assert decoded(68, f) { e => e is .CircuitOpened { destination, via: .Some(via), .. } && std.bytes.eq(destination, b"b") && std.bytes.eq(via, b"c") }?
+    let details: Vec<u8> = [0, 1, 0, 1, 0, 0, 0]
+    let closes: Vec<CircuitCloseReason> = [.Eof, .ByteLimit { direction: .DestinationToSource }, .DurationLimit, .StreamReset { leg: .Destination }, .ForwardFailed { direction: .SourceToDestination }, .ConnectionClosed { leg: .Source }, .InternalFailure]
+    for i in 0..closes.len() {
+        let f = two_peers()
+        f.push_byte(0)
+        f.push_u64_le(5)
+        f.push_u64_le(6)
+        f.push_byte(i.to_u8())
+        f.push_byte(details[i])
+        let expected = closes[i]
+        assert decoded(69, f) { e => e is .CircuitClosed { via: .None, source_to_destination, destination_to_source, reason, .. } && source_to_destination == 5 && destination_to_source == 6 && reason == expected }?
+    }
+    for tag in 0u8..6 {
+        let f = std.bytes.Bytes.new()
+        f.push_byte(1)
+        f.push_u64_le(7)
+        put_bytes(mut f, b"/x")
+        f.push_byte(tag)
+        if tag == 2 { f.push_bytes(two_peers()) }
+        assert decoded(70, f) { e => e is .AddrsRejected { source: .Confirmed, index, address, reason } && index == 7 && std.bytes.eq(address, b"/x") && address_tag(reason) == tag }?
+    }
+    assert decoded(71, b"\x00") { e => e is .AddrsRestored { source: .Listener } }?
+    let f = std.bytes.Bytes.new()
+    f.push_bytes(a)
+    f.push_u64_le(3)
+    assert decoded(72, f) { e => e is .MeshMemberSynced { member, entries } && std.bytes.eq(member, b"a") && entries == 3 }?
+    assert decoded(73, a) { e => e is .MeshMemberUp { member } && std.bytes.eq(member, b"a") }?
+    assert decoded(74, a) { e => e is .MeshMemberDown { member } && std.bytes.eq(member, b"a") }?
+    for tag in 0u8..5 {
+        let f = std.bytes.Bytes.new()
+        f.push_bytes(a)
+        f.push_byte(tag)
+        let reasons: Vec<MeshRejectionReason> = [.InvalidProof, .MalformedProof, .MalformedAccept, .DuplicateProof, .TimedOut]
+        let expected = reasons[tag.to_u64()]
+        assert decoded(75, f) { e => e is .MeshPeerRejected { reason, .. } && reason == expected }?
+    }
+    for tag in 0u8..6 {
+        let f = std.bytes.Bytes.new()
+        f.push_byte(tag)
+        f.push_byte(1)
+        f.push_bytes(a)
+        put_bytes(mut f, b"no")
+        let kinds: Vec<RelayServerErrorKind> = [.OpenStream, .SendStream, .CloseStream, .ResetStream, .InternalInvariant, .Mesh]
+        let expected = kinds[tag.to_u64()]
+        assert decoded(76, f) { e => e is .Failed { kind, peer: .Some(peer), detail } && kind == expected && std.bytes.eq(peer, b"a") && std.bytes.eq(detail, b"no") }?
+    }
+    assert decoded(77, b"") { e => e is .Unknown { kind } && kind == 77 }?
+}
+
+priv fn address_tag(reason: RelayServerAddressErrorKind) -> u8 {
+    match reason {
+        .Wildcard => 0,
+        .Circuit => 1,
+        .ConflictingPeerId { expected, found } => if std.bytes.eq(expected, b"a") && std.bytes.eq(found, b"b") { 2 } else { 9 },
+        .UnsupportedShape => 3,
+        .MissingCerthash => 4,
+        .UnexpectedCerthash => 5,
+    }
+}
+
+test "an unknown reason is malformed" {
+    let f = std.bytes.Bytes.new()
+    put_bytes(mut f, b"a")
+    f.push_byte(3)
+    let out = std.bytes.Bytes.new()
+    put(mut out, 66, 0, NO_STREAM, f)
+    let batch = batch_of(move out)
+    let events = batch.all_events()
+    let got: Result<bool, Error> = try { .Ok(events.next()?.is_some()) } catch { e => .Err(e) }
+    assert got == .Err(.MalformedBatch)
+}

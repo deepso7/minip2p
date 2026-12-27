@@ -4,10 +4,10 @@ use std::collections::BTreeSet;
 
 use minip2p::{
     CircuitCloseReason, CircuitDirection, CircuitLeg, Ed25519Keypair, EndpointBuilder,
-    MeshRejectionReason, Multiaddr, PeerAddr, PeerId, RateLimit, RelayMeshConfig,
-    RelayServerAddrSource, RelayServerAddressErrorKind, RelayServerConfig, RelayServerControlError,
-    RelayServerEvent, RelayServerRuntimeErrorKind, ReservationCloseReason, ReservationDenialReason,
-    StdPlatform,
+    HybridKeypair, Keypair, MeshConfig, MeshRejectionReason, Multiaddr, PeerAddr, PeerId,
+    RateLimit, RelayMeshConfig, RelayServerAddrSource, RelayServerAddressErrorKind,
+    RelayServerConfig, RelayServerControlError, RelayServerEvent, RelayServerRuntimeErrorKind,
+    ReservationCloseReason, ReservationDenialReason, StdPlatform,
 };
 
 use crate::batch::{Kind, Queue, Record};
@@ -40,10 +40,14 @@ pub(crate) const MAX_RATE_LIMIT_ENTRIES: u16 = 0x0411;
 /// sockets, and does not turn the service on.
 pub(crate) const ANNOUNCE: u16 = 0x0412;
 /// Makes the relay one node of a mesh: `seed: bytes, listen: option<[str]>,
-/// members: [str]`. `seed` is this node's Ed25519 backbone secret key. Without
+/// members: [str]`. `seed` is this node's backbone secret key: 32 bytes for
+/// Ed25519, or 64 for a post-quantum hybrid identity. Without
 /// `listen` the backbone is on its default port on every interface. Needs OS
 /// sockets, and does not turn the service on.
 pub(crate) const MESH: u16 = 0x0413;
+/// `u64`: most peers this node remembers for one other member of its mesh.
+/// Only together with [`MESH`].
+pub(crate) const MAX_DIRECTORY_ENTRIES_PER_MEMBER: u16 = 0x0414;
 
 /// `accepting: bool`: pauses or resumes new reservations and circuits.
 pub(crate) const SET_ACCEPTING: u32 = 0x0401;
@@ -91,6 +95,7 @@ pub(crate) struct RelayServer {
     given: BTreeSet<u16>,
     announce: Vec<Multiaddr>,
     mesh: Option<RelayMeshConfig>,
+    max_directory_entries: Option<usize>,
 }
 
 impl Lane for RelayServer {
@@ -105,6 +110,12 @@ impl Lane for RelayServer {
             }
             MESH if self.mesh.is_some() => return Err(Failure::invalid("given twice")),
             MESH => self.mesh = Some(read_mesh(value)?),
+            MAX_DIRECTORY_ENTRIES_PER_MEMBER if self.max_directory_entries.is_some() => {
+                return Err(Failure::invalid("given twice"));
+            }
+            MAX_DIRECTORY_ENTRIES_PER_MEMBER => {
+                self.max_directory_entries = Some(size(value)?);
+            }
             _ => {
                 set_limit(self.config.get_or_insert_default(), key, value)?;
                 if !self.given.insert(key) {
@@ -116,6 +127,14 @@ impl Lane for RelayServer {
     }
 
     fn apply<K>(&mut self, builder: EndpointBuilder<K>) -> Result<EndpointBuilder<K>, Failure> {
+        if let Some(limit) = self.max_directory_entries {
+            let mesh = self.mesh.as_ref().ok_or_else(|| {
+                Failure::invalid("a limit on mesh directories needs the mesh setting too")
+            })?;
+            if let Some(config) = &mut self.config {
+                config.mesh = Some(directory_limit(mesh, limit)?);
+            }
+        }
         Ok(match self.config.take() {
             Some(config) => builder.relay_server_config(config),
             None => builder,
@@ -132,6 +151,15 @@ impl Lane for RelayServer {
             builder = builder.relay_mesh(mesh);
         }
         Ok(builder)
+    }
+
+    fn check_portable(&self) -> Result<(), Failure> {
+        if self.announce.is_empty() && self.mesh.is_none() {
+            return Ok(());
+        }
+        Err(Failure::invalid(
+            "a portable relay can't announce addresses or join a mesh",
+        ))
     }
 
     fn call<P: HostPlatform>(
@@ -242,9 +270,24 @@ fn rate_limit(value: &mut Reader<'_>) -> Result<Option<RateLimit>, Malformed> {
     })
 }
 
+/// A mesh configuration that only carries `limit`:
+/// [`EndpointBuilder::relay_mesh`] replaces the rest of it.
+fn directory_limit(mesh: &RelayMeshConfig, limit: usize) -> Result<MeshConfig, Failure> {
+    let mut config =
+        MeshConfig::new(&mesh.identity, &mesh.identity.peer_id()).map_err(Failure::refused)?;
+    config.max_directory_entries_per_member = limit;
+    Ok(config)
+}
+
 fn read_mesh(value: &mut Reader<'_>) -> Result<RelayMeshConfig, Failure> {
-    let seed = value.bytes()?.try_into().map_err(Failure::invalid)?;
-    let identity = Ed25519Keypair::from_secret_key_bytes(seed);
+    let seed = value.bytes()?;
+    let identity: Keypair = if let Ok(seed) = <[u8; 32]>::try_from(seed) {
+        Ed25519Keypair::from_secret_key_bytes(seed).into()
+    } else if let Ok(seed) = <[u8; 64]>::try_from(seed) {
+        HybridKeypair::from_seed_bytes(seed).into()
+    } else {
+        return Err(Failure::invalid("a mesh seed has 32 or 64 bytes"));
+    };
     let listen = if value.bool()? {
         Some(value.list(|item| {
             let text = item.str()?;

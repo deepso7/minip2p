@@ -44,6 +44,7 @@ priv fn line_of(event: minip2p.RelayServerEvent) -> str {
         .MeshMemberSynced { member, entries } => "synced ${text_of(member)} $entries",
         .MeshMemberDown { member } => "down ${text_of(member)}",
         .MeshPeerRejected { peer, reason } => "rejected ${text_of(peer)} $reason",
+        .Failed { kind, peer: .Some(peer), .. } => "failed ${text_of(peer)} $kind",
         _ => "other",
     }
 }
@@ -142,6 +143,35 @@ test "relays with one seed find each other, and one with another is rejected" {
             a.step(mut first)?
             c.step(mut other)?
         }
+    }
+}
+
+test "a mesh node with a post-quantum identity drops a list over its limit" {
+    provide { std.sys.Host, minip2p.Native } {
+        let long = seed(6)
+        for _ in 0..minip2p.SEED_BYTES { long.push(7) }
+        let first = minip2p.Endpoint.open_config(relay_config().with_seed(seed(1)).with_relay_mesh(minip2p.RelayMeshConfig { seed: long, listen: .Some([QUIC]), max_directory_entries_per_member: 0 }))?
+        defer first.close()
+        let second = minip2p.Endpoint.open_config(relay_config().with_seed(seed(1)).with_relay_mesh(minip2p.RelayMeshConfig { seed: seed(3), listen: .Some([QUIC]), members: first.relay_mesh_addresses()? }))?
+        defer second.close()
+        let address = second.relay_mesh_addresses()?[0].clone()
+        let second_id = address[address.find("/p2p/")? + 5..].clone()
+        let a = Reports.new()
+        let b = Reports.new()
+        let end = std.sys.Clock.now() + LIMIT_NS
+        while a.lines.len() < 2 || b.lines.len() < 2 {
+            if std.sys.Clock.now() >= end { fail Fault.Stalled }
+            a.step(mut first)?
+            b.step(mut second)?
+        }
+        assert a.lines == ["up $second_id", "synced $second_id 0"]
+        let _ = ask(mut second, mut b, RESERVE)?
+        while a.lines.len() < 3 {
+            if std.sys.Clock.now() >= end { fail Fault.Stalled }
+            a.step(mut first)?
+            b.step(mut second)?
+        }
+        assert a.lines[2] == "failed $second_id RelayServerErrorKind.Mesh"
     }
 }
 
