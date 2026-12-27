@@ -49,8 +49,8 @@ mod writes;
 
 pub use builder::EndpointBuilder;
 /// The mesh half of a [`RelayServerConfig`]. An endpoint needs it only to
-/// change a mesh's directory limit: [`EndpointBuilder::relay_mesh`] signs its
-/// own and keeps just that field.
+/// change a mesh's directory limit: `EndpointBuilder::relay_mesh` (with the
+/// `quic` feature) signs its own and keeps just that field.
 #[cfg(feature = "relay-server")]
 pub use minip2p_relay_server::mesh::MeshConfig;
 pub use portable::*;
