@@ -133,7 +133,7 @@ Causes 1 to 3 are only about `0x0201` and `0x0202`, not about a mesh or mDNS soc
 
 Three more types:
 
-- `path`: a `u8`: 0 direct, 1 direct by hole punching, 2 relayed, and then `relay: str`, the relay's peer id, 255 any other. Only the side that dialed has 1; the other has 0.
+- `path`: a `u8`: 0 direct, 1 direct by hole punching, 2 relayed, and then `relay: str`, the relay's peer id, 255 any other. Both sides of a punched connection have 1, whichever dialed.
 - `identity`: `protocol_version`: optional `str`, `agent_version`: optional `str`, `public_key`: optional bytes, `observed_addr`: optional `str`, `listen_addrs`: list of `str`, `protocols`: list of `str`. All of it is what the peer claims, without addresses that don't parse.
 - `driver_error`: `family: u8, code: u8, io: u8`, as below.
 

@@ -66,7 +66,8 @@ test "a failed open has a cause, unless it is unknown or didn't fit" {
     assert config_error(-3, b"") == ConfigError { reason: .InvalidArgument, message: "", cause: .Other }
 }
 
-/// No settings. An endpoint needs at least one [[Config.with_listen]].
+/// No settings. An endpoint needs a [[Config.with_listen]] or [[Config.with_listen_default]]. Only a
+/// [[PortableEndpoint]] can do without, and then it can only dial.
 pub fn Config.new() -> Config { Config { fields: std.bytes.Bytes.new() } }
 
 /// Adds one setting. A feature's settings are in its own file, each a `Config.with_*` that calls this.

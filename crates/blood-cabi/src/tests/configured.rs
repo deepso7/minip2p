@@ -239,21 +239,29 @@ fn a_refused_call_changes_nothing_and_says_why() {
     let (node, conn) = (&pair.client, pair.client_conn);
     let mut input = Encoder::default();
     input.u64(conn).str("/a/1");
+    let mut last = node.open_stream_on(conn, "/a/1").expect("open");
+    let mut opened_none = |call: &str| {
+        let next = node.open_stream_on(conn, "/a/1").expect("open");
+        assert_eq!(next, last + 4, "{call} opened a stream");
+        last = next;
+    };
+    opened_none("no call");
     let short = node.call(OPEN_STREAM, input.as_slice(), 7);
     assert_eq!(short, Err(code(Status::BufferTooSmall)));
-    let first = node.open_stream_on(conn, "/a/1").expect("open");
-    let second = node.open_stream_on(conn, "/a/1").expect("open");
-    assert_eq!(second, first + 4, "the short call opened none");
+    opened_none("a short output");
 
     input.u8(0);
     let trailing = node.call(OPEN_STREAM, input.as_slice(), 8);
     assert_eq!(trailing, Err(code(Status::InvalidArgument)));
     assert_eq!(node.last_error(), "malformed input");
+    opened_none("trailing input");
     let unknown = node.open_stream_on(conn, "/b/1");
     assert_eq!(unknown, Err(code(Status::Refused)));
     assert!(node.last_error().contains("/b/1"), "{}", node.last_error());
+    opened_none("an unknown protocol");
     let gone = node.open_stream_on(conn + 1, "/a/1");
     assert_eq!(gone, Err(code(Status::Gone)));
+    opened_none("an unknown connection");
     for op in [0, 0x01ff, 0x02ff, 0x03ff, 0x0701, 0xffff_ffff] {
         assert_eq!(
             node.call(op, &[], 64),
@@ -261,12 +269,14 @@ fn a_refused_call_changes_nothing_and_says_why() {
             "{op:#x}"
         );
         assert!(node.last_error().starts_with("unknown operation"));
+        opened_none("an unknown operation");
     }
     assert_eq!(
         node.call(LAST_ERROR, &[], 3),
         Err(code(Status::BufferTooSmall))
     );
     assert!(node.last_error().starts_with("unknown operation"), "kept");
+    opened_none("a short error output");
 }
 
 #[test]

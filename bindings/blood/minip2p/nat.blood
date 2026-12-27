@@ -197,7 +197,7 @@ pub enum Reachability { Unknown, Public, Private }
 @derive(Eq, Show)
 pub enum Path {
     Direct,
-    /// Direct, by hole punching. Only the side that dialed calls it that.
+    /// Direct, by hole punching. Both sides call it that, whichever dialed.
     Punched,
     Relayed { relay: str },
     /// A kind this version doesn't know.
