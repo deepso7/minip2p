@@ -1,11 +1,478 @@
-/// Finding peers through beacons and mDNS.
+/// Finding peers through signed beacons and mDNS.
+///
+/// Both fill one book of peers, [[Endpoint.known_peers]], and by default the endpoint dials whomever
+/// they find. That is no reason to trust anyone: see [[Endpoint.peer_id]].
 namespace minip2p
 
-/// What happened in the peer book.
+priv const SET_BEACON: u16 = 0x0601
+priv const SET_PEERS: u16 = 0x0602
+priv const SET_MDNS: u16 = 0x0603
+
+priv const OP_KNOWN_PEERS: u32 = 0x0601
+priv const OP_NOW: u32 = 0x0602
+priv const OP_SHUTDOWN_MDNS: u32 = 0x0603
+
+/// The topic beacons go out on unless [[BeaconConfig.topic]] says otherwise.
+pub const DISCOVERY_TOPIC: str = "_peer-discovery._p2p._pubsub"
+
+/// How long after an [[DiscoveryEvent.MdnsFailed]] mDNS tries again.
+pub const MDNS_FAILURE_RETRY_MS: u64 = 100
+
+/// How beacons are sent. A field that is `.None` has the library's default, given here:
+///
+/// ```blood
+/// let beacon = minip2p.BeaconConfig.new()
+/// beacon.beacon_interval_ms = .Some(1_000)
+/// let config = minip2p.Config.new().with_discovery_config(beacon)
+/// ```
+///
+/// [[Endpoint.open_config]] refuses values that can't work: only [[PeerDiscoveryConfig.redial_backoff_ms]]
+/// can be 0.
+@derive(Eq, Show)
+pub struct BeaconConfig {
+    /// The Gossipsub topic for beacons, 1 to 1024 bytes. Only endpoints with the same one find each
+    /// other. [[DISCOVERY_TOPIC]].
+    pub topic: Option<str> = .None,
+    /// 10,000. Less than the others' [[PeerDiscoveryConfig.beacon_peer_ttl_ms]], or they forget this
+    /// endpoint between two beacons.
+    pub beacon_interval_ms: Option<u64> = .None,
+    /// Most addresses in one beacon, up to 64. 16.
+    pub max_announced_addrs: Option<u64> = .None,
+}
+
+/// Every default.
+pub fn BeaconConfig.new() -> BeaconConfig { BeaconConfig {} }
+
+/// What is kept about found peers and when they are dialed, for beacons and mDNS alike. `.None` is the
+/// default, as in [[BeaconConfig]].
+@derive(Eq, Show)
+pub struct PeerDiscoveryConfig {
+    /// 128. A new peer then pushes out another, unconnected and long unheard ones first.
+    pub max_known_peers: Option<u64> = .None,
+    /// Most addresses per peer from beacons, from mDNS, and in [[KnownPeer.addrs]]. 16.
+    pub max_addrs_per_peer: Option<u64> = .None,
+    /// Whether found peers are dialed. `true`.
+    pub auto_dial: Option<bool> = .None,
+    /// Whether only the peer with the lower id dials, so that two don't dial each other. `true`.
+    pub dial_tie_break: Option<bool> = .None,
+    /// How long after a failed dial the same addresses are tried again. 30,000.
+    pub redial_backoff_ms: Option<u64> = .None,
+    /// How long a beacon counts. 35,000.
+    pub beacon_peer_ttl_ms: Option<u64> = .None,
+    /// The longest an address from mDNS counts, whatever its sender says. 360,000.
+    pub max_observed_ttl_ms: Option<u64> = .None,
+    /// The time the two limits after this one are for. 60,000.
+    pub mdns_dial_window_ms: Option<u64> = .None,
+    /// Most dials to one peer because of mDNS, below 2^32. 3.
+    pub max_mdns_dials_per_window: Option<u64> = .None,
+    /// Most dials to all peers because of mDNS, below 2^32. 32.
+    pub max_mdns_dials_per_window_global: Option<u64> = .None,
+    /// Most [[DiscoveryEvent.ProtocolViolation]] events waiting for a poll, below 2^32. 4.
+    pub max_pending_violations: Option<u64> = .None,
+}
+
+/// Every default.
+pub fn PeerDiscoveryConfig.new() -> PeerDiscoveryConfig { PeerDiscoveryConfig {} }
+
+/// How mDNS behaves. `.None` is the default, as in [[BeaconConfig]].
+@derive(Eq, Show)
+pub struct MdnsConfig {
+    /// `false`.
+    pub enable_ipv6: Option<bool> = .None,
+    /// How long others may keep this endpoint's addresses. 120,000.
+    pub ttl_ms: Option<u64> = .None,
+    /// How often to ask who is there, after asking more often at first. 300,000.
+    pub query_interval_ms: Option<u64> = .None,
+    /// The largest packet to send, 512 to 4096. 1400.
+    pub max_packet_bytes: Option<u64> = .None,
+    /// Most addresses to announce at a time. 16.
+    pub max_announced_addrs: Option<u64> = .None,
+    /// How often to look for new or changed network interfaces. 10,000.
+    pub interface_refresh_ms: Option<u64> = .None,
+}
+
+/// Every default.
+pub fn MdnsConfig.new() -> MdnsConfig { MdnsConfig {} }
+
+/// Turns signed beacons on: peers of the same Gossipsub network learn of each other. It needs a first
+/// connection to someone in it, by [[Endpoint.connect]] or mDNS. This turns Gossipsub on too.
+pub fn Config.with_discovery(move c: Config) -> Config { move c.with_discovery_config(BeaconConfig.new()) }
+
+/// As [[Config.with_discovery]], with settings of its own. Give them once.
+pub fn Config.with_discovery_config(move c: Config, beacon: BeaconConfig) -> Config {
+    let fields = std.bytes.Bytes.new()
+    fields.push_byte(if beacon.topic.is_some() { 1 } else { 0 })
+    if beacon.topic is .Some(topic) { put_bytes(mut fields, topic) }
+    put_discovery_numbers(mut fields, [beacon.beacon_interval_ms, beacon.max_announced_addrs])
+    put_setting(mut c, SET_BEACON, fields)
+    move c
+}
+
+/// Changes what happens with found peers. It finds none by itself. Give it once.
+pub fn Config.with_peer_discovery_config(move c: Config, peers: PeerDiscoveryConfig) -> Config {
+    let fields = std.bytes.Bytes.new()
+    put_discovery_numbers(mut fields, [peers.max_known_peers, peers.max_addrs_per_peer])
+    put_discovery_flag(mut fields, peers.auto_dial)
+    put_discovery_flag(mut fields, peers.dial_tie_break)
+    put_discovery_numbers(mut fields, [
+        peers.redial_backoff_ms,
+        peers.beacon_peer_ttl_ms,
+        peers.max_observed_ttl_ms,
+        peers.mdns_dial_window_ms,
+        peers.max_mdns_dials_per_window,
+        peers.max_mdns_dials_per_window_global,
+        peers.max_pending_violations,
+    ])
+    put_setting(mut c, SET_PEERS, fields)
+    move c
+}
+
+/// Turns mDNS on: endpoints on the same local network find each other without any address. Everyone on
+/// that network can see this endpoint's peer id and addresses.
+pub fn Config.with_mdns(move c: Config) -> Config { move c.with_mdns_config(MdnsConfig.new()) }
+
+/// As [[Config.with_mdns]], with settings of its own. Give them once.
+pub fn Config.with_mdns_config(move c: Config, mdns: MdnsConfig) -> Config {
+    let fields = std.bytes.Bytes.new()
+    put_discovery_flag(mut fields, mdns.enable_ipv6)
+    put_discovery_numbers(mut fields, [
+        mdns.ttl_ms,
+        mdns.query_interval_ms,
+        mdns.max_packet_bytes,
+        mdns.max_announced_addrs,
+        mdns.interface_refresh_ms,
+    ])
+    put_setting(mut c, SET_MDNS, fields)
+    move c
+}
+
+priv fn put_discovery_numbers(mut out: std.bytes.Bytes, numbers: [Option<u64>]) {
+    for number in numbers {
+        out.push_byte(if number.is_some() { 1 } else { 0 })
+        if number is .Some(value) { out.push_u64_le(value) }
+    }
+}
+
+priv fn put_discovery_flag(mut out: std.bytes.Bytes, flag: Option<bool>) {
+    out.push_byte(if flag.is_some() { 1 } else { 0 })
+    if flag is .Some(value) { out.push_byte(if value { 1 } else { 0 }) }
+}
+
+/// One entry of [[Endpoint.known_peers]]. The times are on the clock of [[Endpoint.discovery_now_ms]].
+@derive(Eq, Show)
+pub struct KnownPeer {
+    /// As in [[Endpoint.peer_id]]. Only a beacon or a connection proves it: over mDNS anyone can claim it.
+    pub peer: str,
+    /// Where to dial it, best first: those from beacons, then those from mDNS. To pass one to
+    /// [[Endpoint.connect]], add `/p2p/` and the peer id.
+    pub addrs: Vec<str>,
+    /// Signed by the peer.
+    pub beacon_addrs: Vec<str>,
+    /// Not proven to be the peer's.
+    pub mdns_addrs: Vec<str>,
+    pub beacon_last_seen_ms: Option<u64>,
+    pub mdns_last_seen_ms: Option<u64>,
+    pub connected: bool,
+}
+
+/// Every peer that beacons or mDNS have found and that hasn't expired. Empty without either.
+pub fn Endpoint.known_peers(e: Endpoint) -> Vec<KnownPeer> needs { Native } fails { Error } {
+    let result = query(e.handle, "known_peers", OP_KNOWN_PEERS, b"")?
+    let .Some(peers) = take_known_peers(result) else { fail .MalformedBatch }
+    peers
+}
+
+/// The time now on the clock of [[KnownPeer]], to tell how long ago a peer was seen. `.None` when neither
+/// beacons nor mDNS are on.
+pub fn Endpoint.discovery_now_ms(e: Endpoint) -> Option<u64> needs { Native } fails { Error } {
+    let result = query(e.handle, "discovery_now_ms", OP_NOW, b"")?
+    let at = 0u64
+    let .Some(now) = take_optional_time(result, mut at) else { fail .MalformedBatch }
+    if at != result.len() { fail .MalformedBatch }
+    now
+}
+
+/// Tells the local network that this endpoint is leaving and ends mDNS for good; dials that discovery
+/// started are given up. Connections and everything else carry on. Does nothing the second time, or
+/// without mDNS. [[Endpoint.close]] does it too.
+///
+/// mDNS has ended even when this fails, which only means that not everyone was told: also reported by a
+/// last [[DiscoveryEvent.MdnsFailed]].
+pub fn Endpoint.shutdown_mdns(mut e: Endpoint) needs { Native } fails { Error } {
+    command(e.handle, "shutdown_mdns", OP_SHUTDOWN_MDNS, b"")?
+}
+
+/// `.None` is malformed, and `.Some(.None)` an absent time.
+priv fn take_optional_time(data: [u8], mut at: u64) -> Option<Option<u64>> {
+    if !take_bool(data, mut at)? { return .Some(.None) }
+    .Some(.Some(take_u64(data, mut at)?))
+}
+
+priv fn take_known_peers(data: [u8]) -> Option<Vec<KnownPeer>> {
+    let at = 0u64
+    let count = take_u32(data, mut at)?
+    let out: Vec<KnownPeer> = []
+    for _ in 0..count {
+        out.push(KnownPeer {
+            peer: std.text.from_utf8_lossy(take_bytes(data, mut at)?),
+            addrs: owned_addrs(take_texts(data, mut at)?),
+            beacon_addrs: owned_addrs(take_texts(data, mut at)?),
+            mdns_addrs: owned_addrs(take_texts(data, mut at)?),
+            beacon_last_seen_ms: take_optional_time(data, mut at)?,
+            mdns_last_seen_ms: take_optional_time(data, mut at)?,
+            connected: take_bool(data, mut at)?,
+        })
+    }
+    if at != data.len() { return .None }
+    .Some(out)
+}
+
+priv fn owned_addrs(addrs: Texts) -> Vec<str> {
+    let left = addrs
+    let out: Vec<str> = []
+    while left.next() is .Some(addr) { out.push(std.text.from_utf8_lossy(addr)) }
+    out
+}
+
+/// How a peer was found.
+@derive(Copy, Eq, Show)
+pub enum DiscoverySource {
+    /// By a message signed with the peer's key.
+    SignedBeacon,
+    /// By a packet on the local network, which anyone there can forge.
+    Mdns,
+}
+
+/// What mDNS was doing when it failed.
+@derive(Copy, Eq, Show)
+pub enum MdnsIoOperation {
+    EnumerateInterfaces,
+    OpenSocket,
+    ConfigureSocket,
+    Bind,
+    JoinGroup,
+    Register,
+    Send,
+    Receive,
+    Poll,
+    /// One this version doesn't know.
+    Other { code: u32 },
+}
+
+/// Why mDNS failed. It is separate from [[Error]]: nothing else on the endpoint is affected.
+@derive(Copy)
+pub enum MdnsError {
+    /// This system can't do multicast.
+    Unsupported,
+    NoInterfaceAddress,
+    UnknownInterface,
+    Congested,
+    /// A packet of `len` bytes doesn't fit a buffer of `capacity`.
+    Oversized { len: u64, capacity: u64 },
+    InterfaceIdsExhausted,
+    /// The system refused `operation`. `kind` is UTF-8 for its class, such as `address in use`.
+    Io { operation: MdnsIoOperation, kind: [u8] },
+    /// One this version doesn't know.
+    Other { code: u32 },
+}
+
+/// What happened in the peer book or to mDNS. Peer ids, addresses, reasons and messages are UTF-8.
 @derive(Copy)
 pub enum DiscoveryEvent {
+    /// A peer is new in the book. `addrs` is its [[KnownPeer.addrs]], and `source` what caused the event.
+    PeerDiscovered { peer: [u8], addrs: Texts, source: DiscoverySource },
+    /// Its addresses, or who vouches for them, have changed.
+    PeerUpdated { peer: [u8], addrs: Texts, source: DiscoverySource },
+    /// A peer left the book, unheard for too long or pushed out by others. A connection to it stays.
+    PeerExpired { peer: [u8] },
+    /// A dial that discovery started has failed. It has no [[Event.ConnectSettled]].
+    DialFailed { peer: [u8], reason: [u8] },
+    /// Something invalid was received and dropped. `peer` is who it claimed to be from, if known, and
+    /// `suppressed` how many more there were.
+    ProtocolViolation { peer: Option<[u8]>, source: DiscoverySource, reason: [u8], suppressed: u32 },
+    /// mDNS doesn't work now. It tries again by itself, and only a different failure is reported again.
+    MdnsFailed { error: MdnsError, message: [u8] },
+    /// mDNS works again.
+    MdnsRecovered,
     /// A kind this version doesn't know.
     Unknown { kind: u32 },
 }
 
-priv fn discovery_event(r: Record) -> Option<DiscoveryEvent> { .Some(.Unknown { kind: r.kind }) }
+priv fn discovery_event(r: Record) -> Option<DiscoveryEvent> {
+    let data = r.payload
+    let at = 0u64
+    match r.kind {
+        96 => {
+            let source = take_source(data, mut at)?
+            .Some(.PeerDiscovered { source, peer: take_bytes(data, mut at)?, addrs: take_texts(data, mut at)? })
+        }
+        97 => {
+            let source = take_source(data, mut at)?
+            .Some(.PeerUpdated { source, peer: take_bytes(data, mut at)?, addrs: take_texts(data, mut at)? })
+        }
+        98 => .Some(.PeerExpired { peer: take_bytes(data, mut at)? }),
+        99 => .Some(.DialFailed { peer: take_bytes(data, mut at)?, reason: take_bytes(data, mut at)? }),
+        100 => {
+            let source = take_source(data, mut at)?
+            let peer: Option<[u8]> = if take_bool(data, mut at)? { .Some(take_bytes(data, mut at)?) } else { .None }
+            .Some(.ProtocolViolation { source, peer, reason: take_bytes(data, mut at)?, suppressed: take_u32(data, mut at)? })
+        }
+        101 => {
+            let message = take_bytes(data, mut at)?
+            .Some(.MdnsFailed { message, error: take_mdns_error(data, mut at)? })
+        }
+        102 => .Some(.MdnsRecovered),
+        _ => .Some(.Unknown { kind: r.kind }),
+    }
+}
+
+priv fn take_source(data: [u8], mut at: u64) -> Option<DiscoverySource> {
+    .Some(if take_bool(data, mut at)? { .Mdns } else { .SignedBeacon })
+}
+
+priv fn take_mdns_error(data: [u8], mut at: u64) -> Option<MdnsError> {
+    let code = take_u32(data, mut at)?
+    match code {
+        1 => .Some(.Unsupported),
+        2 => .Some(.NoInterfaceAddress),
+        3 => .Some(.UnknownInterface),
+        4 => .Some(.Congested),
+        5 => .Some(.Oversized { len: take_u64(data, mut at)?, capacity: take_u64(data, mut at)? }),
+        6 => .Some(.InterfaceIdsExhausted),
+        7 => .Some(.Io { operation: mdns_operation(take_u32(data, mut at)?), kind: take_bytes(data, mut at)? }),
+        _ => .Some(.Other { code }),
+    }
+}
+
+priv fn mdns_operation(code: u32) -> MdnsIoOperation {
+    match code {
+        1 => .EnumerateInterfaces,
+        2 => .OpenSocket,
+        3 => .ConfigureSocket,
+        4 => .Bind,
+        5 => .JoinGroup,
+        6 => .Register,
+        7 => .Send,
+        8 => .Receive,
+        9 => .Poll,
+        _ => .Other { code },
+    }
+}
+
+/// Fields of a `source`, a `peer` and one address, as in kinds 96 and 97.
+priv fn observed_fields() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(1)
+    put_bytes(mut out, b"peer")
+    out.push_u32_le(1)
+    put_bytes(mut out, b"/ip4/10.0.0.1/tcp/1")
+    out
+}
+
+priv fn failed_dial_fields() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    put_bytes(mut out, b"peer")
+    put_bytes(mut out, b"why")
+    out
+}
+
+priv fn violation_fields() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0)
+    out.push_byte(1)
+    put_bytes(mut out, b"peer")
+    put_bytes(mut out, b"why")
+    out.push_u32_le(7)
+    out
+}
+
+priv fn mdns_failure_fields(code: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    put_bytes(mut out, b"why")
+    out.push_u32_le(code)
+    if code == 5 {
+        out.push_u64_le(9_000)
+        out.push_u64_le(4_096)
+    }
+    if code == 7 {
+        out.push_u32_le(4)
+        put_bytes(mut out, b"address in use")
+    }
+    out
+}
+
+priv fn discovery_record(kind: u32, payload: [u8]) -> Record { Record { kind, conn: 0, stream: NO_STREAM, payload } }
+
+test "every discovery event decodes" {
+    let observed = observed_fields()
+    assert discovery_event(discovery_record(96, observed)) is .Some(.PeerDiscovered { peer, addrs, source }) && std.bytes.eq(peer, b"peer") && addrs.len() == 1 && source == .Mdns
+    assert discovery_event(discovery_record(97, observed)) is .Some(.PeerUpdated { peer, addrs, source }) && std.bytes.eq(peer, b"peer") && addrs.len() == 1 && source == .Mdns
+    let failed = failed_dial_fields()
+    assert discovery_event(discovery_record(98, failed.view_range(0, 8))) is .Some(.PeerExpired { peer }) && std.bytes.eq(peer, b"peer")
+    assert discovery_event(discovery_record(99, failed)) is .Some(.DialFailed { peer, reason }) && std.bytes.eq(peer, b"peer") && std.bytes.eq(reason, b"why")
+    let violation = violation_fields()
+    let .Some(.ProtocolViolation { peer, source, reason, suppressed }) = discovery_event(discovery_record(100, violation)) else { fail Error.MalformedBatch }
+    assert peer is .Some(claimed) && std.bytes.eq(claimed, b"peer")
+    assert source == .SignedBeacon && std.bytes.eq(reason, b"why") && suppressed == 7
+    assert discovery_event(discovery_record(102, b"")) is .Some(.MdnsRecovered)
+    assert discovery_event(discovery_record(103, b"")) is .Some(.Unknown { kind }) && kind == 103
+}
+
+test "each mDNS failure decodes to its own error" {
+    for code in 1u32..9 {
+        let fields = mdns_failure_fields(code)
+        let .Some(.MdnsFailed { error, message }) = discovery_event(discovery_record(101, fields)) else { fail Error.MalformedBatch }
+        assert std.bytes.eq(message, b"why")
+        let read = match error {
+            .Unsupported => 1u32,
+            .NoInterfaceAddress => 2,
+            .UnknownInterface => 3,
+            .Congested => 4,
+            .Oversized { len, capacity } => if len == 9_000 && capacity == 4_096 { 5 } else { 0 },
+            .InterfaceIdsExhausted => 6,
+            .Io { operation, kind } => if operation == .Bind && std.bytes.eq(kind, b"address in use") { 7 } else { 0 },
+            .Other { code } => code,
+        }
+        assert read == code
+    }
+    let operations: Vec<MdnsIoOperation> = [.EnumerateInterfaces, .OpenSocket, .ConfigureSocket, .Bind, .JoinGroup, .Register, .Send, .Receive, .Poll]
+    for index in 0..operations.len() { assert mdns_operation(index.to_u32() + 1) == operations[index] }
+    assert mdns_operation(0) == .Other { code: 0 }
+}
+
+test "a discovery event cut short anywhere is malformed" {
+    for kind in 96u32..102 {
+        let whole = match kind {
+            96 | 97 => observed_fields(),
+            98 | 99 => failed_dial_fields(),
+            100 => violation_fields(),
+            _ => mdns_failure_fields(7),
+        }
+        let end = if kind == 98 { 8 } else { whole.len() }
+        for cut in 0..end { assert discovery_event(discovery_record(kind, whole.view_range(0, cut))) is .None }
+    }
+    let oversized = mdns_failure_fields(5)
+    for cut in 0..oversized.len() { assert discovery_event(discovery_record(101, oversized.view_range(0, cut))) is .None }
+    let source = observed_fields()
+    source.set(0, 2)
+    assert discovery_event(discovery_record(96, source)) is .None
+}
+
+test "a peer book decodes whole or not at all" {
+    let book = std.bytes.Bytes.new()
+    book.push_u32_le(1)
+    put_bytes(mut book, b"peer")
+    for addr in [b"/a", b"/b", b"/c"] {
+        book.push_u32_le(1)
+        put_bytes(mut book, addr)
+    }
+    book.push_byte(1)
+    book.push_u64_le(5)
+    book.push_byte(0)
+    book.push_byte(1)
+    let expected = KnownPeer { peer: "peer", addrs: ["/a"], beacon_addrs: ["/b"], mdns_addrs: ["/c"], beacon_last_seen_ms: .Some(5), mdns_last_seen_ms: .None, connected: true }
+    assert take_known_peers(book) is .Some(peers) && peers == [expected]
+    for cut in 0..book.len() { assert take_known_peers(book.view_range(0, cut)) is .None }
+    book.push_byte(0)
+    assert take_known_peers(book) is .None
+}

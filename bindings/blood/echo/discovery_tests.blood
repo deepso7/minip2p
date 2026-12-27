@@ -1,0 +1,152 @@
+/// Endpoints that find each other. mDNS needs a real network, so only its settings and end are tested here.
+namespace echo
+
+/// One endpoint of a [[Meeting]] and what discovery told it.
+priv linear struct Seeker {
+    pub endpoint: minip2p.Endpoint,
+    priv batch: minip2p.Batch,
+    pub id: str,
+    /// Whom the beacons have introduced, and with how many addresses.
+    pub found: Vec<str>,
+    pub addrs: u64,
+    pub expired: Vec<str>,
+}
+
+priv fn Seeker.open(config: minip2p.Config) -> Seeker needs { minip2p.Native } fails { minip2p.Error, minip2p.ConfigError, std.NotFound } {
+    let endpoint = minip2p.Endpoint.open_config(config)?
+    errdefer endpoint.close()
+    let id = own_id(endpoint)?
+    Seeker { endpoint, batch: minip2p.Batch.with_capacity(65_536), id, found: [], addrs: 0, expired: [] }
+}
+
+priv fn Seeker.close(move s: Seeker) needs { minip2p.Native } {
+    let Seeker { endpoint, .. } = move s
+    endpoint.close()
+}
+
+/// Returns whether there was anything to handle.
+priv fn Seeker.step(mut s: Seeker) -> bool needs { minip2p.Native } fails { minip2p.Error, Fault } {
+    let worked = false
+    while s.endpoint.poll(mut s.batch)? {
+        worked = true
+        let events = s.batch.all_events()
+        while events.next()? is .Some(event) {
+            match event {
+                .Discovery { event: .PeerDiscovered { peer, addrs, source } } => {
+                    if source != .SignedBeacon { fail Fault.Failed { message: "found without a beacon" } }
+                    s.found.push(std.text.from_utf8_lossy(peer))
+                    s.addrs += addrs.len()
+                }
+                .Discovery { event: .PeerExpired { peer } } => { s.expired.push(std.text.from_utf8_lossy(peer)) }
+                _ => {}
+            }
+        }
+    }
+    worked
+}
+
+priv fn Seeker.known(s: Seeker, id: str) -> Option<minip2p.KnownPeer> needs { minip2p.Native } fails { minip2p.Error } {
+    for known in s.endpoint.known_peers()? { if known.peer == id { return .Some(known.clone()) } }
+    .None
+}
+
+priv fn Seeker.is_connected(s: Seeker, id: str) -> bool needs { minip2p.Native } fails { minip2p.Error } {
+    s.known(id)? is .Some(known) && known.connected
+}
+
+priv fn seeker_config() -> minip2p.Config {
+    let beacon = minip2p.BeaconConfig.new()
+    beacon.topic = .Some("/discovery-test/1")
+    beacon.beacon_interval_ms = .Some(50)
+    let peers = minip2p.PeerDiscoveryConfig.new()
+    peers.beacon_peer_ttl_ms = .Some(2_000)
+    minip2p.Config.new().with_listen(QUIC).with_discovery_config(beacon).with_peer_discovery_config(peers)
+}
+
+test "beacons introduce two peers of a third, which dial each other, and a silent peer expires" {
+    provide { std.sys.Host, minip2p.Native } {
+        let hub = Seeker.open(seeker_config())?
+        defer hub.close()
+        let left = Seeker.open(seeker_config())?
+        defer left.close()
+        let end = std.sys.Clock.now() + LIMIT_NS
+        let poller = std.sys.Poll.open()?
+        defer close_poller(mut poller)
+        hub.endpoint.register(mut poller, std.sys.Token { raw: 1 })?
+        left.endpoint.register(mut poller, std.sys.Token { raw: 2 })?
+        let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(8)
+        let gone = ""
+        {
+            let right = Seeker.open(seeker_config())?
+            defer right.close()
+            right.endpoint.register(mut poller, std.sys.Token { raw: 3 })?
+            gone = right.id.clone()
+            let addr = hub.endpoint.addr()?
+            let _ = left.endpoint.connect(addr)?
+            let _ = right.endpoint.connect(addr)?
+            while !left.is_connected(right.id)? || !right.is_connected(left.id)? {
+                if std.sys.Clock.now() >= end { fail Fault.Stalled }
+                let hub_worked = hub.step()?
+                let left_worked = left.step()?
+                if right.step()? || left_worked || hub_worked { continue }
+                let due = minip2p.sooner(hub.endpoint.timeout_ns()?, minip2p.sooner(left.endpoint.timeout_ns()?, right.endpoint.timeout_ns()?))
+                let _ = std.sys.Poll.wait(mut poller, mut ready, minip2p.sooner(due, .Some(LIMIT_NS)))?
+            }
+            assert left.found.contains(right.id) && right.found.contains(left.id) && left.addrs > 0
+            let .Some(known) = left.known(right.id)? else { fail Fault.Closed }
+            let own = right.endpoint.addr()?
+            assert known.addrs.len() == 1 && known.addrs[0] == own[..own.find("/p2p/")?]
+            assert known.beacon_addrs == known.addrs && known.mdns_addrs.is_empty() && known.mdns_last_seen_ms == .None
+            let .Some(now) = left.endpoint.discovery_now_ms()? else { fail Fault.Closed }
+            assert known.beacon_last_seen_ms is .Some(seen) && seen <= now && now - seen < 10_000
+            right.endpoint.deregister(mut poller)?
+        }
+        while !left.expired.contains(gone) {
+            if std.sys.Clock.now() >= end { fail Fault.Stalled }
+            let hub_worked = hub.step()?
+            if left.step()? || hub_worked { continue }
+            let due = minip2p.sooner(hub.endpoint.timeout_ns()?, left.endpoint.timeout_ns()?)
+            let _ = std.sys.Poll.wait(mut poller, mut ready, minip2p.sooner(due, .Some(LIMIT_NS)))?
+        }
+        assert left.known(gone)? is .None
+    }
+}
+
+test "mDNS ends on request, and an endpoint without discovery has an empty book" {
+    provide { std.sys.Host, minip2p.Native } {
+        let quiet = minip2p.PeerDiscoveryConfig.new()
+        quiet.auto_dial = .Some(false)
+        let mdns = minip2p.Endpoint.open_config(minip2p.Config.new().with_listen(QUIC).with_mdns().with_peer_discovery_config(quiet))?
+        defer mdns.close()
+        assert mdns.discovery_now_ms()?.is_some()
+        mdns.shutdown_mdns()?
+        mdns.shutdown_mdns()?
+        let plain = minip2p.Endpoint.open_config(minip2p.Config.new().with_listen(QUIC))?
+        defer plain.close()
+        assert plain.discovery_now_ms()? == .None && plain.known_peers()?.is_empty()
+        plain.shutdown_mdns()?
+    }
+}
+
+priv fn discovery_refusal(config: minip2p.Config) -> str needs { minip2p.Native } {
+    try { minip2p.Endpoint.open_config(config)?.close(); "" } catch { e => e.message.clone() }
+}
+
+test "discovery settings reach their own fields, and bad ones are refused by name" {
+    provide { std.sys.Host, minip2p.Native } {
+        let beacon = minip2p.BeaconConfig.new()
+        beacon.max_announced_addrs = .Some(0)
+        assert discovery_refusal(minip2p.Config.new().with_listen(QUIC).with_discovery_config(beacon)).contains("maximum announced addresses")
+        let window = minip2p.PeerDiscoveryConfig.new()
+        window.mdns_dial_window_ms = .Some(0)
+        assert discovery_refusal(minip2p.Config.new().with_listen(QUIC).with_discovery().with_peer_discovery_config(window)).contains("mDNS dial window")
+        let pending = minip2p.PeerDiscoveryConfig.new()
+        pending.max_pending_violations = .Some(0)
+        assert discovery_refusal(minip2p.Config.new().with_listen(QUIC).with_discovery().with_peer_discovery_config(pending)).contains("pending violations")
+        let refresh = minip2p.MdnsConfig.new()
+        refresh.enable_ipv6 = .Some(true)
+        refresh.interface_refresh_ms = .Some(0)
+        assert discovery_refusal(minip2p.Config.new().with_listen(QUIC).with_mdns_config(refresh)).contains("interface refresh")
+        assert discovery_refusal(minip2p.Config.new().with_listen(QUIC).with_mdns().with_mdns()).contains("given twice")
+    }
+}
