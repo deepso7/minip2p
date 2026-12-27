@@ -10,7 +10,9 @@ import {
   checkBloodParity,
   parityErrors,
   parityRows,
+  protocolListErrors,
   rustSurface,
+  textConstants,
 } from "./check-blood-parity.ts";
 import type { RustSurface } from "./check-blood-parity.ts";
 import {
@@ -262,5 +264,42 @@ describe("parityErrors", () => {
       "name no Rust"
     );
     expect(() => check("| `Limits` | gap | |")).toThrow("needs four cells");
+  });
+});
+
+const constants = (source: string): Map<string, string[]> =>
+  textConstants(source, strip(source));
+
+describe("protocolListErrors", () => {
+  const rust = constants(
+    [
+      '// pub const A_IDS: [&str; 1] = ["/commented/1"];',
+      'pub const ONE: &str = "/one/1";',
+      'pub const TWO: &str = "/two/1";',
+      "pub const A_IDS: [&str; 2] = [ONE, crate::two::TWO];",
+      'pub const B_IDS: &[&str] = &[\n    ONE,\n    "/three/1",\n];',
+    ].join("\n")
+  );
+  const check = (list: string): string[] =>
+    protocolListErrors(constants(`pub const ${list}\n`), rust);
+
+  test("accepts equal lists and nothing else", () => {
+    expect(check('A_IDS: [str; 2] = ["/one/1", "/two/1"]')).toEqual([]);
+    expect(check('B_IDS: [str; 2] = ["/one/1", "/three/1"]')).toEqual([]);
+    for (const ids of [
+      '"/two/1", "/one/1"',
+      '"/one/1"',
+      '"/one/1", "/two/2"',
+    ]) {
+      expect(check(`A_IDS: [str; 2] = [${ids}]`)).toEqual([
+        'blood-parity: Blood `A_IDS` must be Rust\'s: "/one/1", "/two/1"',
+      ]);
+    }
+    expect(check('C_IDS: [str; 1] = ["/one/1"]')[0]).toContain("no such list");
+  });
+
+  test("fails on a Rust constant it can't find", () => {
+    const gone = constants("pub const A_IDS: [&str; 1] = [GONE];");
+    expect(() => protocolListErrors(gone, gone)).toThrow("constant GONE");
   });
 });

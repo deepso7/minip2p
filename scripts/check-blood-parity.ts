@@ -8,6 +8,9 @@
  * variant's fields once the variant is). Every item needs exactly one row, so a
  * new Rust API fails CI until someone decides what Blood does about it.
  *
+ * Blood's public lists of protocol ids must also equal the Rust constants of the
+ * same names, in the same order.
+ *
  * What it can't tell is whether a covered row behaves the same, or whether a
  * signature changed: those are for the binding's compiler, tests and reviewers.
  *
@@ -669,6 +672,79 @@ export const parityErrors = (
   return errors;
 };
 
+const TEXTS =
+  /\bpub const (?<name>\w+)\s*:\s*(?:&(?:'static )?str|&?\[&?str(?:; \d+)?\])\s*=(?:\s*&?(?<list>\[))?/gu;
+
+/**
+ * The public constants of `source` that hold one text or a list of them, each
+ * as the expressions in it. `bare` is the stripped source, which finds them.
+ */
+export const textConstants = (
+  source: string,
+  bare: string
+): Map<string, string[]> =>
+  new Map(
+    [...bare.matchAll(TEXTS)].map((found) => {
+      const start = found.index + found[0].length;
+      const items = found.groups?.list
+        ? splitCommas(source.slice(start, closeOf(bare, start - 1) - 1))
+        : [source.slice(start, bare.indexOf(";", start))];
+      return [
+        found.groups?.name ?? "",
+        items.map((item) => item.trim()).filter((item) => item !== ""),
+      ];
+    })
+  );
+
+/** Every list in `blood` that differs from the Rust constant of its name. */
+export const protocolListErrors = (
+  blood: ReadonlyMap<string, readonly string[]>,
+  rust: ReadonlyMap<string, readonly string[]>
+): string[] => {
+  const literal = (item: string): string =>
+    item.startsWith('"')
+      ? item
+      : (rust.get(item.split("::").at(-1) ?? "")?.join(", ") ??
+        fail(`blood-parity: can't find the Rust constant ${item}`));
+  return [...blood].flatMap(([name, ids]) => {
+    const wanted = rust.get(name)?.map(literal).join(", ") ?? "no such list";
+    return wanted === ids.join(", ")
+      ? []
+      : [`blood-parity: Blood \`${name}\` must be Rust's: ${wanted}`];
+  });
+};
+
+/** The public protocol id constants of every crate. */
+const rustProtocolIds = (
+  root: string,
+  crates: readonly CrateDir[],
+  strip: StripSource
+): Effect.Effect<Map<string, string[]>, FileError | ParityError> =>
+  Effect.gen(function* protocolIds() {
+    const ids = new Map<string, string[]>();
+    for (const { dir } of crates) {
+      const cwd = path.join(root, dir);
+      for (const file of new Bun.Glob("src/**/*.rs").scanSync({ cwd })) {
+        const source = yield* readText(path.join(cwd, file));
+        if (!/\bpub const \w*PROTOCOL_ID/u.test(source)) {
+          continue;
+        }
+        const found = yield* attempt(() =>
+          textConstants(source, strip(source))
+        );
+        for (const [name, items] of found) {
+          if (ids.has(name)) {
+            return yield* new ParityError({
+              message: `blood-parity: two Rust constants are named ${name}`,
+            });
+          }
+          ids.set(name, items);
+        }
+      }
+    }
+    return ids;
+  });
+
 const bloodSources = (root: string): string[] =>
   [...new Bun.Glob("*.blood").scanSync({ cwd: path.join(root, BLOOD_DIR) })]
     .filter(
@@ -685,9 +761,18 @@ export const checkBloodParity = (
   Effect.gen(function* parity() {
     const rust = yield* rustSurface(root, crates, strip);
     const surfaces: BloodSurface[] = [];
+    const lists = new Map<string, string[]>();
     for (const file of bloodSources(root)) {
-      const bare = strip(yield* readText(file));
+      const source = yield* readText(file);
+      const bare = strip(source);
       surfaces.push(yield* attempt(() => bloodSurface(bare)));
+      for (const [name, ids] of yield* attempt(() =>
+        textConstants(source, bare)
+      )) {
+        if (name.endsWith("_PROTOCOL_IDS")) {
+          lists.set(name, ids);
+        }
+      }
     }
     const blood = {
       all: new Set(surfaces.flatMap((surface) => [...surface.all])),
@@ -696,7 +781,9 @@ export const checkBloodParity = (
     const native = yield* crateModules(path.join(root, CABI_ROOT), strip);
     const cabi = [...native.values()].map(({ source }) => source).join("\n");
     const text = yield* readText(path.join(root, PARITY_FILE));
-    return yield* attempt(() =>
-      parityErrors(parityRows(text), rust, blood, cabi)
-    );
+    const ids = yield* rustProtocolIds(root, crates, strip);
+    return yield* attempt(() => [
+      ...parityErrors(parityRows(text), rust, blood, cabi),
+      ...protocolListErrors(lists, ids),
+    ]);
   });

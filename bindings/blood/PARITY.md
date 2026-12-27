@@ -6,6 +6,7 @@ What the Blood package offers of the public Rust API in `crates/minip2p`. `bun s
 - A `covered` or `partial` type also needs its public fields and variants listed, and so does a `covered` or `partial` variant its fields.
 - Each Blood name below is public in `minip2p/`, and each public Blood name is below.
 - `crates/blood-cabi` uses each `covered` or `partial` method and event.
+- Each public Blood list of protocol ids equals the Rust one of the same name.
 
 It doesn't check that signatures or behavior match, nor list the methods of other types, such as `SendError::is_retryable`. When you change a signature or what a method does, look at its row yourself.
 
@@ -132,7 +133,7 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `EndpointBuilder::{protocol, protocol_with_inbound_limit}` | `Config.with_protocol_options`, `Credit`, `Credit.{Automatic, Manual}` | covered |  |
 | `Endpoint::{add_protocol, add_manual_ack_protocol}` | `Endpoint.add_protocol` | covered |  |
 | `Endpoint::{protocol_id, protocol_name}`, `ProtocolId`, `ProtocolRef`, `EndpointEvent::StreamReady.protocol` |  | n/a | Handles that save comparing text; Blood names protocols |
-| `RESERVED_PROTOCOL_IDS` |  | gap | Using one is refused, but there is no list |
+| `RESERVED_PROTOCOL_IDS` | `RESERVED_PROTOCOL_IDS` | covered |  |
 | `Endpoint::open_stream` | `Endpoint.{open_stream, open_stream_on}` | covered |  |
 | `StreamKey` | `StreamKey` | covered |  |
 | `StreamId` | `StreamKey.stream` | equivalent | A `u64` |
