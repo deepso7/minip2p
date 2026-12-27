@@ -214,7 +214,9 @@ impl Lane for Control {
                 let (name, auto_ack) = (value.str()?, value.bool()?);
                 let limit = if value.bool()? {
                     let limit = usize::try_from(value.u32()?).map_err(Failure::invalid)?;
-                    Some(limit.try_into().map_err(Failure::invalid)?)
+                    let limit = NonZeroUsize::new(limit)
+                        .ok_or_else(|| Failure::invalid("inbound_limit must be at least 1"))?;
+                    Some(limit)
                 } else {
                     None
                 };

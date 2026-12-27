@@ -368,7 +368,9 @@ fn control_settings_that_cannot_work_name_themselves() {
     refused(TIMEOUTS, &[1; 23], "0x0108");
     refused(CONNECT_DEADLINE, &[1; 9], "0x0109");
     refused(PROTOCOL_WITH, &protocol("no slash", false, None), "slash");
-    refused(PROTOCOL_WITH, &protocol("/a/1", false, Some(0)), "zero");
+    let no_streams = protocol("/a/1", false, Some(0));
+    refused(PROTOCOL_WITH, &no_streams, "0x010c");
+    refused(PROTOCOL_WITH, &no_streams, "inbound_limit must be");
     refused(PQ_AUTH, &[1], "PqKexPolicy::Require");
 
     let twice = |first: u16, first_value: &[u8], second: u16, second_value: &[u8]| {
