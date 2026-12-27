@@ -70,17 +70,20 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 
 | Rust | Blood | Status | Notes |
 | --- | --- | --- | --- |
-| `Endpoint::connect`, `ConnectTarget` | `Endpoint.connect` | partial | One address; no list of them and no bare peer id |
+| `Endpoint::connect`, `ConnectTarget` | `Endpoint.{connect, connect_peer}` | partial | One address or a bare peer id; no list of addresses |
 | `ConnectTargetError` |  | gap | Comes with address lists |
 | `ConnectId`, `EndpointEvent::ConnectSettled.connect_id` | `ConnectId`, `Event.ConnectSettled.id` | covered |  |
 | `Endpoint::cancel_connect`, `ConnectOutcome::Cancelled` |  | gap |  |
 | `EndpointEvent::ConnectSettled`, `EndpointEvent::ConnectSettled.outcome`, `ConnectOutcome` | `Event.ConnectSettled` | partial | No peer id, path or typed failure |
 | `EndpointEvent::ConnectSettled.peer_id` |  | gap | The caller knows whom it dialed |
-| `ConnectOutcome::Connected` | `Event.ConnectSettled.conn` | partial | No path |
+| `ConnectOutcome::Connected` | `Event.ConnectSettled.conn` | partial | No path; `Endpoint.path` has it |
 | `ConnectOutcome::Connected.conn_id` | `Event.ConnectSettled.conn` | covered |  |
 | `ConnectOutcome::Failed` | `Event.ConnectSettled.message` | partial | Text only |
 | `ConnectFailure`, `CandidateFailure`, `RelayFailure` |  | gap | Only as text in `Event.ConnectSettled.message` |
-| `Path`, `Endpoint::path`, `ConnectOutcome::Connected.path`, `ConnectionInfo.path` |  | gap | Always direct until relays are bound |
+| `Path`, `Path::{Direct, Punched, Relayed}`, `Path::Relayed.relay` | `Path`, `Path.{Direct, Punched, Relayed, Relayed.relay, Unknown}` | covered |  |
+| `Endpoint::path` | `Endpoint.path_to` | covered |  |
+| `ConnectionInfo.path` | `Endpoint.path` | covered |  |
+| `ConnectOutcome::Connected.path` | `Endpoint.path` | equivalent | Asked for afterwards, while the connection lasts |
 | `ConnectionId` | `StreamKey.conn` | equivalent | A `u64` |
 | `EndpointEvent::ConnectionEstablished`, `EndpointEvent::ConnectionEstablished.{peer_id, conn_id}` | `Event.Connected`, `Event.Connected.conn`, `Endpoint.peer_id` | covered |  |
 | `EndpointEvent::ConnectionClosed` | `Event.ConnClosed` | partial | No reason |
@@ -88,13 +91,14 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `EndpointEvent::ConnectionClosed.reason`, `ConnectionCloseReason` |  | gap |  |
 | `EndpointEvent::ConnectionReplaced` | `Event.{ConnClosed, Connected}` | partial | Reported as an end and a start; no paths |
 | `EndpointEvent::ConnectionReplaced.{peer_id, old, new}` | `Event.ConnClosed.conn`, `Event.Connected.conn`, `Endpoint.peer_id` | covered |  |
-| `EndpointEvent::ConnectionReplaced.{old_path, new_path}` |  | gap |  |
-| `Endpoint::connection_info`, `ConnectionInfo` | `Endpoint.peer_id` | partial | Only whose connection it is |
+| `EndpointEvent::ConnectionReplaced.new_path` | `Endpoint.path` | equivalent | Asked for afterwards, while the connection lasts |
+| `EndpointEvent::ConnectionReplaced.old_path` |  | gap | Only `NatEvent.PathUpgraded.from` names one |
+| `Endpoint::connection_info`, `ConnectionInfo` | `Endpoint.{peer_id, path}` | partial | Only whose connection it is, and its path |
 | `ConnectionInfo.{peer_id, conn_id}` | `Endpoint.peer_id` | covered |  |
 | `ConnectionInfo.{remote_addr, ready_protocols}`, `Endpoint::{connection_id, connection_remote_addr, connected_peers, stats}`, `EndpointStats` |  | gap |  |
 | `Endpoint::disconnect` | `Endpoint.disconnect` | covered | By connection rather than peer |
 | `EndpointEvent::DialFailed` |  | gap | Only relay and AutoNAT dials cause it |
-| `Endpoint::resume` |  | gap | Only does something with a relay reservation |
+| `Endpoint::resume` | `Endpoint.resume` | covered |  |
 
 ## Identify and ping
 
@@ -162,12 +166,41 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 
 ## NAT traversal and relay client
 
-Features `autonat` and `relay`, which `crates/blood-cabi` doesn't enable.
-
 | Rust | Blood | Status | Notes |
 | --- | --- | --- | --- |
-| `EndpointBuilder::{autonat_server, nat_config}`, `Endpoint::reachability`, `EndpointEvent::Nat`, `NatConfig`, `NatConfigError`, `NatError`, `NatEvent`, `ReachabilityState` |  | gap |  |
-| `EndpointBuilder::relay`, `EndpointBuilder<Std>::circuit_limits`, `Endpoint::active_reservation`, `CircuitLimits`, `RelayStage`, `ReservationInfo`, `ReservationPolicy`, `UpgradeStop` |  | gap |  |
+| `EndpointBuilder::relay`, `NatConfig.relays` | `Config.with_relay` | covered |  |
+| `EndpointBuilder::autonat_server`, `NatConfig.autonat_servers` | `Config.with_autonat_server` | covered |  |
+| `EndpointBuilder::nat_config`, `NatConfig` | `Config.with_nat`, `NatSetting` | covered | One setting at a time |
+| `NatConfig.{relay_stagger_ms, circuit_handshake_timeout_ms, force_relay, dcutr, relay_timeout_ms, punch_deadline_ms, dcutr_start_timeout_ms, dcutr_exchange_timeout_ms, upgrade_timeout_ms, blast_interval_ms, blast_payload_len, confidence_threshold, confidence_window, probe_interval_settled_ms, probe_interval_unsettled_ms, probe_deadline_ms, reservation_default_ttl_secs, reservation_retry_backoff_ms, reservation_keep_alive_interval_ms, reservation_policy, max_circuits, allow_private_punch_targets}` | `NatSetting.{RelayStagger, CircuitHandshakeTimeout, ForceRelay, HolePunching, RelayTimeout, PunchDeadline, PunchStartTimeout, PunchExchangeTimeout, UpgradeTimeout, BlastInterval, BlastPayload, ConfidenceThreshold, ConfidenceWindow, ProbeIntervalSettled, ProbeIntervalUnsettled, ProbeDeadline, ReservationLifetime, ReservationRetryBackoff, ReservationKeepAlive, Reserve, MaxCircuits, AllowPrivatePunchTargets}` | covered | In the same order |
+| `ReservationPolicy`, `ReservationPolicy::{Never, WhenPrivate, Always}` | `ReservationPolicy`, `ReservationPolicy.{Never, WhenPrivate, Always}` | covered |  |
+| `NatConfigError` | `ConfigError` | equivalent | `Reason.InvalidArgument` with the same words |
+| `EndpointBuilder<Std>::circuit_limits`, `CircuitLimits` | `Config.with_circuit_limit`, `CircuitLimit` | covered | One limit at a time |
+| `CircuitLimits.yamux` | `CircuitLimit.{ReceiveWindow, MaxFrame, MaxStreams, MaxBufferedSend, MaxTotalBufferedSend, ControlStreamReserve, MaxPendingControl}` | covered |  |
+| `CircuitLimits.{pq_kex, pq_auth}` | `CircuitLimit.{KeyExchange, Authentication}`, `CircuitKeyExchange`, `CircuitKeyExchange.{Prefer, Require, Classical}`, `CircuitAuthentication`, `CircuitAuthentication.{Prefer, Require}` | partial | Any but `Prefer` has to match the policy of the whole endpoint, which Blood can't set yet |
+| `Endpoint::reachability` | `Endpoint.reachability` | covered |  |
+| `ReachabilityState`, `ReachabilityState::{Unknown, Public, Private}` | `Reachability`, `Reachability.{Unknown, Public, Private}` | covered |  |
+| `Endpoint::active_reservation` | `Endpoint.active_reservation` | covered |  |
+| `ReservationInfo`, `ReservationInfo.{relay, expires_unix_secs, renew_at_mono_ms}` | `Reservation`, `Reservation.{relay, expires_unix_secs, renew_at_ms}` | covered |  |
+| `EndpointEvent::Nat`, `NatEvent` | `EndpointEvent.Nat`, `NatEvent`, `PathView`, `PathView.to_path` | covered |  |
+| `NatEvent::ReachabilityChanged`, `NatEvent::ReachabilityChanged.{old, new, confirmed_addrs}` | `NatEvent.ReachabilityChanged`, `NatEvent.ReachabilityChanged.{old, new, confirmed}` | covered |  |
+| `NatEvent::PublicAddressesChanged`, `NatEvent::PublicAddressesChanged.addrs` | `NatEvent.PublicAddressesChanged`, `NatEvent.PublicAddressesChanged.addrs` | covered |  |
+| `NatEvent::RelayReserved`, `NatEvent::RelayReserved.{relay, expires_unix_secs, renew_at_mono_ms}` | `NatEvent.RelayReserved`, `NatEvent.RelayReserved.{relay, expires_unix_secs, renew_at_ms}` | covered |  |
+| `NatEvent::RelayReservationLost`, `NatEvent::RelayReservationLost.relay` | `NatEvent.RelayReservationLost`, `NatEvent.RelayReservationLost.relay` | covered |  |
+| `NatEvent::RelayStarted`, `NatEvent::RelayStarted.{connect_id, relay}` | `NatEvent.RelayStarted`, `NatEvent.RelayStarted.{id, relay}` | covered |  |
+| `NatEvent::RelayFailed`, `NatEvent::RelayFailed.{connect_id, relay, error}` | `NatEvent.RelayFailed`, `NatEvent.RelayFailed.{id, relay, error}` | covered |  |
+| `NatEvent::PathEstablished`, `NatEvent::PathEstablished.{connect_id, peer, path}` | `NatEvent.PathEstablished`, `NatEvent.PathEstablished.{id, peer, path}` | covered |  |
+| `NatEvent::InboundPathEstablished`, `NatEvent::InboundPathEstablished.{peer, path, conn_id}` | `NatEvent.InboundPathEstablished`, `NatEvent.InboundPathEstablished.{peer, path, conn}` | covered |  |
+| `NatEvent::PathUpgraded`, `NatEvent::PathUpgraded.{connect_id, peer, from, to, old_conn_id, new_conn_id}` | `NatEvent.PathUpgraded`, `NatEvent.PathUpgraded.{id, peer, from, to, old_conn, new_conn}` | covered |  |
+| `NatEvent::HolePunchFailed`, `NatEvent::HolePunchFailed.{connect_id, attempt, reason}` | `NatEvent.HolePunchFailed`, `NatEvent.HolePunchFailed.{id, round, reason}` | covered |  |
+| `NatEvent::FellBackToRelay`, `NatEvent::FellBackToRelay.{connect_id, peer, reason}` | `NatEvent.FellBackToRelay`, `NatEvent.FellBackToRelay.{id, peer, stop}` | covered | Neither endpoint delivers it for now: `Event.ConnectSettled` says so instead |
+| `NatEvent::ConnectFailed`, `NatEvent::ConnectFailed.{connect_id, peer, error}` | `NatEvent.ConnectFailed`, `NatEvent.ConnectFailed.{id, peer, error}` | covered | Neither endpoint delivers it for now: `Event.ConnectSettled` says so instead |
+| `NatEvent::InboundDirectUpgrade`, `NatEvent::InboundDirectUpgrade.{peer, old_conn_id, new_conn_id}` | `NatEvent.InboundDirectUpgrade`, `NatEvent.InboundDirectUpgrade.{peer, old_conn, new_conn}` | covered | Neither endpoint delivers it when the relayed connection's end is noticed first |
+| `NatEvent::InboundHolePunchSendFailed`, `NatEvent::InboundHolePunchSendFailed.{peer, attempt, target, reason}` | `NatEvent.InboundHolePunchSendFailed`, `NatEvent.InboundHolePunchSendFailed.{peer, round, target, reason}` | covered |  |
+| `NatError`, `NatError::{NoPathAvailable, Timeout, DialFailed, Protocol, RelayRefused, ResourceExhausted}` | `NatError`, `NatError.{NoPathAvailable, Timeout, DialFailed, Protocol, RelayRefused, ResourceExhausted, Unknown}` | covered |  |
+| `NatError::Timeout.{stage, relay, elapsed_ms, budget_ms}`, `NatError::ResourceExhausted.resource` | `NatError.Timeout.{stage, relay, elapsed_ms, budget_ms}`, `NatError.ResourceExhausted.reason` | covered |  |
+| `RelayStage`, `RelayStage::{RelayDial, HopNegotiation, HopStatus, CircuitHandshake}` | `RelayStage`, `RelayStage.{Dial, Negotiation, Answer, Handshake, Unknown}` | covered |  |
+| `UpgradeStop`, `UpgradeStop::{StartTimeout, Unsupported, ExchangeTimeout, UpgradeTimeout, PunchFailed, Aborted}` | `UpgradeStop`, `UpgradeStop.{StartTimeout, Unsupported, ExchangeTimeout, UpgradeTimeout, PunchFailed, Aborted, Other}` | covered | Only in `NatEvent.FellBackToRelay` |
+| `UpgradeStop::{StartTimeout.budget_ms, ExchangeTimeout.round, ExchangeTimeout.budget_ms, UpgradeTimeout.budget_ms, PunchFailed.rounds, Aborted.reason}` | `UpgradeStop.{StartTimeout.budget_ms, ExchangeTimeout.round, ExchangeTimeout.budget_ms, UpgradeTimeout.budget_ms, PunchFailed.rounds, Aborted.reason}` | covered |  |
 
 ## Relay server
 

@@ -141,6 +141,92 @@ A configured endpoint has more kinds, and its kind 2 has the protocol's UTF-8 af
 
 The high byte of a key or operation names its feature, and so does a kind's block of 16: control `0x01xx` and 16, transport `0x02xx` and 32, NAT and relays `0x03xx` and 48, relay server `0x04xx` and 64, pubsub `0x05xx` and 80, discovery `0x06xx` and 96, portable `0x07xx`.
 
+### NAT traversal and relay client
+
+| Key | Value |
+| --- | --- |
+| `0x0301` | UTF-8, a relay's address, ending in its peer id. Repeatable, in order of preference |
+| `0x0302` | UTF-8, an AutoNAT server's address, ending in its peer id. Repeatable |
+| `0x0303`–`0x031f` | one field of `NatConfig`. Each only once |
+| `0x0320`–`0x0328` | one limit of every relayed connection. Each only once |
+
+`NatConfig` in `crates/nat` describes the fields and their defaults:
+
+- `bool`: `0x0303` `force_relay`, `0x0304` `dcutr`, `0x0306` `allow_private_punch_targets`.
+- `u8`: `0x0305` `reservation_policy` (0 never, 1 when private, 2 always), `0x0307` `confidence_threshold`, `0x0308` `confidence_window`.
+- `u64`, times below 2^63: `0x0310` `relay_stagger_ms`, `0x0311` `circuit_handshake_timeout_ms`, `0x0312` `relay_timeout_ms`, `0x0313` `punch_deadline_ms`, `0x0314` `dcutr_start_timeout_ms`, `0x0315` `dcutr_exchange_timeout_ms`, `0x0316` `upgrade_timeout_ms`, `0x0317` `blast_interval_ms`, `0x0318` `blast_payload_len` (at most 65,507), `0x0319` `probe_interval_settled_ms`, `0x031a` `probe_interval_unsettled_ms`, `0x031b` `probe_deadline_ms`, `0x031c` `reservation_default_ttl_secs`, `0x031d` `reservation_retry_backoff_ms`, `0x031e` `reservation_keep_alive_interval_ms`, `0x031f` `max_circuits`.
+
+`CircuitLimits` in `crates/circuit` describes the limits:
+
+- `u32`: `0x0320` `receive_window`, `0x0321` `max_frame_len`.
+- `u64`: `0x0322` `max_streams`, `0x0323` `max_buffered_send`, `0x0324` `max_total_buffered_send`, `0x0325` `control_stream_reserve`, `0x0326` `max_pending_control`.
+- `u8`: `0x0327` `pq_kex` (0 prefer, 1 require, 2 classical), `0x0328` `pq_auth` (0 prefer, 1 require). Any but 0 has to be the policy of the whole endpoint.
+
+**A `NatConfig` field needs a relay or an AutoNAT server.** With servers alone, giving any field also takes `reservation_policy` 0. A portable endpoint can't punch holes, so with a relay it needs `dcutr` 0 or `force_relay` 1.
+
+A `path` is a `u8`: 0 direct, 1 direct by hole punching, 2 relayed, and then `relay: str`, the relay's peer id, 255 any other. Only the side that dialed has 1; the other has 0.
+
+| Op | Input | Result |
+| --- | --- | --- |
+| `0x0301` | none | `u8`: whether others can dial this endpoint: 0 unknown, 1 public, 2 private |
+| `0x0302` | none | optional reservation held now: `relay: str, expires_unix_secs: optional u64, renew_at_ms: u64` |
+| `0x0303` | `conn: u64` | `path`. -6 once the connection has ended or been replaced |
+| `0x0304` | `peer: str` | optional `path`: that of the peer's connection, if it has one |
+| `0x0305` | none | none; renews the reservation now, for a program back from a pause |
+| `0x0306` | `peer: str` | `u64`: connect id, as `mp_connect` for a peer id alone, found through the relays and learned addresses |
+
+`mp_connect` takes no `/p2p-circuit` address: use `0x0306`. `renew_at_ms` is on the endpoint's own clock, which only the caller of a portable endpoint knows.
+
+These events have `stream` 2^64-1, and `conn` 0 except for kind 55. `peer` is a peer id, `id` a connect id. `relay` is a peer id, but in kinds 52 and 53 the relay's address.
+
+| Kind | Event | Payload |
+| --- | --- | --- |
+| 48 | the verdict on reachability changed | `old: u8, new: u8`, as from `0x0301`; list of `str`: the public addresses, if public |
+| 49 | still public, at other addresses | list of `str` |
+| 50 | a relay accepted or renewed the reservation | `relay: str, expires_unix_secs: optional u64, renew_at_ms: u64` |
+| 51 | the reservation was lost. The endpoint tries again by itself | `relay: str` |
+| 52 | a dial is trying a relay | `id: u64, relay: str` |
+| 53 | a dial failed at a relay address, and goes on to the next, if any | `id: u64, relay: str`, `error` |
+| 54 | a dial has its first usable path | `id: u64, peer: str`, `path` |
+| 55 | a peer connected through a relay, as `conn` | `peer: str`, `path` |
+| 56 | a better connection replaced the dial's first one | `id: u64, peer: str`, `path` before, `path` now, `old_conn: u64, new_conn: u64` |
+| 57 | one round of hole punching failed | `id: u64, round: u32, reason: str` |
+| 58 | never sent for now: a dial stays with its relayed connection | `id: u64, peer: str`, `stop` |
+| 59 | never sent for now: no relay led to the peer | `id: u64, peer: str`, `error` |
+| 60 | a direct connection replaced one that a peer made through a relay | `peer: str, old_conn: u64, new_conn: u64` |
+| 61 | this side couldn't send to `target` in one round, which goes on. At most one per round | `peer: str, round: u32, target: str, reason: str` |
+
+What to rely on:
+
+- **Kind 8 stays the one answer to a dial**, `0x0306` included. Kinds 52 to 57 only tell how it goes. Where kind 58 or 59 would come, only kind 8 does: with the relayed connection, or with a message.
+- **A better path is a new connection.** The old one gets a kind 4 and the new one a kind 1; streams don't move. Kind 56 comes after the new one's kind 1, and can come after the dial's kind 8 too, if that settled on the relayed connection.
+- **Don't wait for kind 60.** It is missing when the relayed connection's end is noticed before the direct one, which is common after hole punching. Then only kinds 4 and 1 tell, and `0x0303` gives 0 for the new connection.
+- **A connection in kinds 54 to 56 and 60 may have ended by the time they are read.** Operation `0x0303` then returns -6. `mp_disconnect` drops a queued kind 55 of its connection, but not kinds 54, 56 and 60.
+- Dials that discovery started have none of kinds 52 to 57.
+
+An `error` is a `u8`, then:
+
+| Error | Meaning |
+| --- | --- |
+| 0 | there was nothing to try |
+| 1 | a relay took too long. Then `stage: u8`: 0 connecting to it, 1 agreeing on the protocol, 2 its answer, 3 the handshake with the peer behind it, 255 any other; `relay: optional str`, its peer id; `elapsed_ms: u64, budget_ms: u64` |
+| 2 | a dial failed. Then `reason: str`, as for the rest |
+| 3 | a protocol error |
+| 4 | the relay refused |
+| 5 | a limit of this endpoint is full |
+
+A `stop` is a `u8`, then:
+
+| Stop | Meaning |
+| --- | --- |
+| 0 | the peer never started. Then `budget_ms: u64` |
+| 1 | the peer can't punch holes |
+| 2 | one round's exchange took too long. Then `round: u32, budget_ms: u64` |
+| 3 | all of it took too long. Then `budget_ms: u64` |
+| 4 | every round failed. Then `rounds: u32` |
+| 5 | it could not go on. Then `reason: str` |
+| 255 | any other. Then `reason: str` |
+
 ### Relay server
 
 | Key | Value |
