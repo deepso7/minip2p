@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use minip2p::{Bytes, ConnectOutcome, ConnectionId, EndpointEvent, StreamId, StreamKey};
 
 use crate::wire::Encoder;
-use crate::{control, discovery, nat, pubsub, relay_server};
+use crate::{control, discovery, nat, pubsub, relay_server, transport};
 
 /// `kind: u32, payload_len: u32, conn: u64, stream: u64`, little endian.
 pub(crate) const HEADER: usize = 24;
@@ -45,6 +45,8 @@ pub(crate) struct Record {
     conn: u64,
     stream: u64,
     payload: Bytes,
+    /// Whether the endpoint has acknowledged this data itself.
+    acknowledged: bool,
 }
 
 impl Record {
@@ -54,6 +56,7 @@ impl Record {
             conn,
             stream,
             payload: Bytes::new(),
+            acknowledged: false,
         }
     }
 
@@ -63,6 +66,7 @@ impl Record {
             conn: stream.conn_id().as_u64(),
             stream: stream.stream_id().as_u64(),
             payload,
+            acknowledged: false,
         }
     }
 
@@ -73,6 +77,7 @@ impl Record {
             conn,
             stream,
             payload: message.into(),
+            acknowledged: false,
         }
     }
 
@@ -85,6 +90,21 @@ impl Record {
             conn: conn.map_or(0, |conn| conn.as_u64()),
             stream: NO_STREAM,
             payload: fields.into_vec().into(),
+            acknowledged: false,
+        }
+    }
+
+    /// A feature module's record about one stream, which
+    /// [`crate::host::reset`] drops too.
+    pub(crate) fn of_stream_event(kind: Kind, stream: StreamKey, fields: Encoder) -> Self {
+        Self::of_stream(kind, stream, fields.into_vec().into())
+    }
+
+    /// Data of a stream that owes no credit for it.
+    pub(crate) fn acknowledged_data(stream: StreamKey, data: Bytes) -> Self {
+        Self {
+            acknowledged: true,
+            ..Self::of_stream(Kind::DATA, stream, data)
         }
     }
 
@@ -93,9 +113,10 @@ impl Record {
         HEADER + self.payload.len()
     }
 
-    /// The stream and payload length still to be written, for a data record.
+    /// The stream and payload length still to be written, for a data record
+    /// whose credit the caller has to return.
     pub(crate) fn unwritten_data(&self) -> Option<(StreamKey, usize)> {
-        (self.kind == Kind::DATA).then(|| {
+        (self.kind == Kind::DATA && !self.acknowledged).then(|| {
             let stream = StreamKey::new(ConnectionId::new(self.conn), StreamId::new(self.stream));
             (stream, self.payload.len())
         })
@@ -119,21 +140,32 @@ impl Record {
     /// end, or a dial that found it.
     pub(crate) fn is_within(&self, conn: u64) -> bool {
         self.conn == conn
-            && !matches!(self.kind, Kind::CONNECTED | Kind::CONNECT_SETTLED)
+            && !matches!(
+                self.kind,
+                Kind::CONNECTED | Kind::CONNECT_SETTLED | control::DIAL_OUTCOME
+            )
             && self.closed_connection().is_none()
     }
 
     /// Turns a dial that settled on `conn` into a failed one.
     pub(crate) fn fail_dial_to(&mut self, conn: u64) {
-        if self.kind == Kind::CONNECT_SETTLED && self.conn == conn {
-            self.conn = 0;
-            self.payload = Bytes::from_static(b"the connection was disconnected");
+        if self.conn != conn {
+            return;
         }
+        self.payload = match self.kind {
+            Kind::CONNECT_SETTLED => Bytes::from_static(b"the connection was disconnected"),
+            control::DIAL_OUTCOME => control::disconnected_outcome(&self.payload),
+            _ => return,
+        };
+        self.conn = 0;
     }
 
     /// Queues what the ABI reports for `event`. Only a `configured` endpoint
     /// gets more than the first eight kinds as they first were.
     pub(crate) fn push_event(event: EndpointEvent, configured: bool, queue: &mut Queue) {
+        if configured {
+            control::push_event(&event, queue);
+        }
         let record = match event {
             EndpointEvent::ConnectionEstablished { conn_id, .. } => {
                 Self::of_connection(Kind::CONNECTED, conn_id.as_u64(), 0)
@@ -198,15 +230,23 @@ impl Record {
                 Self::with_message(Kind::CONNECT_SETTLED, conn, connect_id.as_u64(), message)
             }
             _ if !configured => return,
-            EndpointEvent::PeerReady {
-                peer_id,
-                conn_id,
-                protocols,
-            } => return control::push_peer_ready(peer_id, conn_id, &protocols, queue),
             EndpointEvent::Nat(event) => return nat::push_event(event, queue),
             EndpointEvent::RelayServer(event) => return relay_server::push_event(event, queue),
             EndpointEvent::Gossipsub(event) => return pubsub::push_event(event, queue),
             EndpointEvent::Discovery(event) => return discovery::push_event(event, queue),
+            EndpointEvent::MdnsFailed { error } => {
+                return discovery::push_mdns_failed(&error, queue);
+            }
+            EndpointEvent::MdnsRecovered => return discovery::push_mdns_recovered(queue),
+            EndpointEvent::ListenAddressesChanged { addrs } => {
+                return transport::push_listen_addrs_changed(&addrs, queue);
+            }
+            EndpointEvent::ListenerError { addr, error } => {
+                return transport::push_listener_failed(&addr, &error, queue);
+            }
+            EndpointEvent::ListenerRecovered { addr } => {
+                return transport::push_listener_recovered(&addr, queue);
+            }
             _ => return,
         };
         queue.push_back(record);

@@ -40,6 +40,13 @@ impl Failure {
             detail: detail.to_string(),
         }
     }
+
+    pub(crate) fn gone(detail: impl ToString) -> Self {
+        Self {
+            status: Status::Gone,
+            detail: detail.to_string(),
+        }
+    }
 }
 
 impl From<Status> for Failure {
@@ -117,6 +124,12 @@ pub(crate) trait Lane: Default {
         Ok(builder)
     }
 
+    /// Refuses the settings a portable endpoint can't have, before
+    /// [`apply`](Self::apply).
+    fn check_portable(&self) -> Result<(), Failure> {
+        Ok(())
+    }
+
     /// Runs an operation every platform has.
     fn call<P: HostPlatform>(
         _host: &mut Host<P>,
@@ -189,6 +202,15 @@ impl Settings {
         let builder = self.relay_server.apply(builder)?;
         let builder = self.pubsub.apply(builder)?;
         self.discovery.apply(builder)
+    }
+
+    pub(crate) fn check_portable(&self) -> Result<(), Failure> {
+        self.control.check_portable()?;
+        self.transport.check_portable()?;
+        self.nat.check_portable()?;
+        self.relay_server.check_portable()?;
+        self.pubsub.check_portable()?;
+        self.discovery.check_portable()
     }
 
     pub(crate) fn apply_std(

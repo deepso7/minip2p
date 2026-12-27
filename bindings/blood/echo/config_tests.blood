@@ -101,3 +101,317 @@ test "a configured endpoint says why it can't be opened or do something" {
         assert first.last_error()? == "Gone"
     }
 }
+
+/// The live tests' picture of two endpoints that drive each other.
+priv struct Watch {
+    pub batch: minip2p.Batch,
+    pub conn: Option<u64>,
+    pub key: Option<minip2p.StreamKey>,
+    pub settled: u64,
+    pub outcome: str,
+    pub peer: str,
+    pub agent: str,
+    pub addrs: Vec<str>,
+    pub pong: bool,
+    pub accepted: bool,
+    pub aborted: u64,
+    pub stopped: bool,
+    pub cause: Option<minip2p.FailureKind>,
+    pub received: u64,
+    pub credit: bool,
+    pub replaced: str,
+    pub closing: str,
+    pub ended: bool,
+    pub closed: Option<minip2p.CloseOutcome>,
+}
+
+priv fn Watch.new(credit: bool) -> Watch {
+    Watch {
+        batch: minip2p.Batch.with_capacity(65_536),
+        conn: .None,
+        key: .None,
+        settled: 0,
+        outcome: "",
+        peer: "",
+        agent: "",
+        addrs: [],
+        pong: false,
+        accepted: false,
+        aborted: 0,
+        stopped: false,
+        cause: .None,
+        received: 0,
+        credit,
+        replaced: "",
+        closing: "",
+        ended: false,
+        closed: .None,
+    }
+}
+
+priv fn failures(list: minip2p.RouteFailures) -> str {
+    let left = list
+    let out = ""
+    while left.next() is .Some(failure) {
+        let addr = std.text.from_utf8_lossy(failure.addr ?? b"none")
+        out = "$out $addr"
+    }
+    out
+}
+
+priv fn path_name(path: minip2p.PathView) -> str {
+    match path {
+        .Direct => "direct",
+        .Punched => "punched",
+        .Relayed { relay } => "relayed by ${std.text.from_utf8_lossy(relay)}",
+        .Unknown => "unknown",
+    }
+}
+
+/// Notes what the last poll returned, and gives back how much credit it owes for `key`.
+priv fn Watch.read(mut s: Watch) -> u64 fails { minip2p.Error } {
+    let owed = 0u64
+    let events = s.batch.all_events()
+    while events.next()? is .Some(event) {
+        match event {
+            .StreamReady { key, .. } => { s.key = .Some(key) }
+            .Core { event } => match event {
+                .ConnectSettled { conn, .. } => {
+                    s.settled = s.settled + 1
+                    s.conn = conn
+                }
+                .Data { payload, .. } => {
+                    s.received = s.received + payload.len()
+                    if s.credit { owed = owed + payload.len() }
+                }
+                .ConnClosed { .. } => { s.ended = true }
+                _ => {}
+            },
+            .Control { event } => match event {
+                .DialSettled { peer, outcome, .. } => {
+                    s.peer = std.text.from_utf8_lossy(peer)
+                    s.outcome = match outcome {
+                        .Connected { path, .. } => path_name(path),
+                        .NoRoute { candidates, relays } => "no route:${failures(candidates)}${failures(relays)}",
+                        .Failed { candidates, .. } => "failed:${failures(candidates)}",
+                        .TimedOut { candidates, .. } => "timed out:${failures(candidates)}",
+                        .Cancelled => "cancelled",
+                        .Disconnected => "disconnected",
+                        .Other => "other",
+                    }
+                }
+                .ConnReplaced { old_path, new_path, .. } => { s.replaced = "${path_name(old_path)} to ${path_name(new_path)}" }
+                .Identified { identity, .. } => {
+                    s.agent = std.text.from_utf8_lossy(identity.agent_version ?? b"")
+                    let addrs = identity.listen_addrs
+                    while addrs.next() is .Some(addr) { s.addrs.push(std.text.from_utf8_lossy(addr)) }
+                }
+                .Pong { .. } => { s.pong = true }
+                .WriteAccepted { .. } => { s.accepted = true }
+                .WriteAborted { unsent, .. } => { s.aborted = unsent }
+                .WriteStopped { .. } => { s.stopped = true }
+                .FailureCause { kind, .. } => { s.cause = .Some(kind) }
+                .ConnClosing { reason, .. } => {
+                    s.closing = match reason {
+                        .Local => "local",
+                        .Remote { code } => "remote $code",
+                        .TimedOut => "timed out",
+                        .Stalled => "stalled",
+                        .Failed { message } => std.text.from_utf8_lossy(message),
+                    }
+                }
+                .Closed { report } => {
+                    s.closed = .Some(report.outcome)
+                    if report.unfinished.len() + report.errors.len() > 0 { s.closing = "unfinished" }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    owed
+}
+
+priv fn Watch.step(mut s: Watch, mut e: minip2p.Endpoint) needs { minip2p.Native } fails { minip2p.Error } {
+    while e.poll(mut s.batch)? {
+        let owed = s.read()?
+        if owed > 0 && s.key is .Some(key) { e.consumed(key, owed)? }
+    }
+}
+
+/// For every turn of a loop that waits on the peers.
+priv fn on_time(end: u64) needs { std.sys.Clock } { assert std.sys.Clock.now() < end }
+
+priv fn one_protocol() -> minip2p.Config { minip2p.Config.new().with_listen(QUIC).with_protocol("/a/1") }
+
+test "a dial can be cancelled, time out, name only a peer, and try several addresses" {
+    provide { std.sys.Host, minip2p.Native } {
+        let server = minip2p.Endpoint.open_config(one_protocol())?
+        defer server.close()
+        let client = minip2p.Endpoint.open_config(one_protocol())?
+        defer client.close()
+        let live = server.addr()?
+        let id = own_id(server)?
+        let dead = "/ip4/127.0.0.1/udp/9/quic-v1/p2p/$id"
+        let c = Watch.new(true)
+        let s = Watch.new(true)
+        let end = std.sys.Clock.now() + LIMIT_NS
+
+        let dial = client.connect(dead)?
+        client.cancel_connect(dial)?
+        while c.settled < 1 { on_time(end); c.step(mut client)? }
+        assert c.outcome == "cancelled" && c.conn.is_none() && c.peer == id
+        client.cancel_connect(dial)?
+        let _ = client.connect_peer(id)?
+        while c.settled < 2 { on_time(end); c.step(mut client)? }
+        assert c.outcome == "no route:" && c.conn.is_none()
+
+        let none: [str] = []
+        let empty: Option<minip2p.Error> = try { let _ = client.connect_any(none)?; .None } catch { e => .Some(e) }
+        assert empty == .Some(.Native { op: "connect_any", reason: .InvalidArgument })
+        let dial = client.connect_any([dead, live.clone()])?
+        while c.settled < 3 || s.conn.is_none() && c.conn.is_none() { on_time(end); c.step(mut client)?; s.step(mut server)? }
+        assert c.outcome == "direct"
+        client.cancel_connect(dial)?
+        c.step(mut client)?
+        assert c.settled == 3 && !c.ended
+        let conn = c.conn ?? 0
+        assert client.conn_of(id)? == .Some(conn) && client.peers()? == [id.clone()]
+        let again = client.connect(live)?
+        client.disconnect(conn)?
+        while c.settled < 4 || !c.ended { on_time(end); c.step(mut client)?; s.step(mut server)? }
+        assert c.outcome == "disconnected" && c.conn.is_none() && c.closing == "" && again != dial
+        while !s.ended { on_time(end); s.step(mut server)? }
+        assert s.closing == "remote 0"
+
+        let hasty = minip2p.Endpoint.open_config(one_protocol().with_connect_deadline(20).with_simultaneous_dial_window(1_000))?
+        defer hasty.close()
+        let h = Watch.new(true)
+        let _ = hasty.connect(live)?
+        while h.settled < 1 { on_time(end); h.step(mut hasty)? }
+        assert h.outcome.starts_with("timed out:") && h.outcome.contains(id)
+    }
+}
+
+test "post-quantum peers identify, ping and describe each other" {
+    provide { std.sys.Host, minip2p.Native } {
+        let strict = one_protocol().with_key_exchange(.RequirePostQuantum).with_post_quantum_peers_only()
+        let key = [7u8 for _ in 0..minip2p.HYBRID_SEED_BYTES]
+        let timeouts = minip2p.DEFAULT_TIMEOUTS
+        let server = minip2p.Endpoint.open_config(strict.clone().with_hybrid_seed(key).with_agent_version("blood-test/7").with_timeouts(timeouts))?
+        defer server.close()
+        let twin = minip2p.Endpoint.open_config(one_protocol().with_hybrid_seed(key))?
+        defer twin.close()
+        let id = own_id(server)?
+        assert own_id(twin)? == id
+        let client = minip2p.Endpoint.open_config(strict)?
+        defer client.close()
+        let external = "/ip4/192.0.2.1/udp/9/quic-v1"
+        server.set_external_addrs([external.clone()])?
+        let _ = client.connect(server.addr()?)?
+        let c = Watch.new(true)
+        let s = Watch.new(true)
+        let end = std.sys.Clock.now() + LIMIT_NS
+        while c.agent.is_empty() || c.conn.is_none() || client.peer_info(id)?.ready.is_none() { on_time(end); c.step(mut client)?; s.step(mut server)? }
+        let conn = c.conn ?? 0
+        assert c.agent == "blood-test/7" && c.addrs.contains(external)
+        let known = client.peer_info(id)?
+        assert known.ready == .Some(conn)
+        assert known.identity() is .Some(identity) && std.bytes.eq(identity.agent_version ?? b"", b"blood-test/7") && identity.public_key.is_some()
+        let info = client.conn_info(conn)?
+        assert info.peer == id && info.path == .Direct && server.addr()?.starts_with(info.remote_addr)
+        assert info.protocols is .Some(protocols) && protocols.contains("/a/1")
+        let stats = client.stats()?
+        assert stats.connected_peers == 1 && stats.ready_peers == 1 && stats.bound_addrs.len() == 1
+        client.resume()?
+        client.ping(id)?
+        while !c.pong { on_time(end); c.step(mut client)?; s.step(mut server)? }
+        let stranger = own_id(client)?
+        assert client.peer_info(stranger)?.identity().is_none() && client.conn_of(stranger)?.is_none()
+        let gone: Option<minip2p.Error> = try { let _ = client.conn_info(conn + 9)?; .None } catch { e => .Some(e) }
+        assert gone == .Some(.Native { op: "conn_info", reason: .Gone })
+        let odd: Option<minip2p.ConfigError> = try { minip2p.Endpoint.open_config(one_protocol().with_keypair(b"no key"))?.close(); .None } catch { e => .Some(e) }
+        assert odd is .Some(e) && e.message.starts_with("setting 0x0104: ")
+    }
+}
+
+test "queued writes and automatic credit move everything, and a close reports" {
+    provide { std.sys.Host, minip2p.Native } {
+        let budget = 4_194_304u64
+        let config = minip2p.Config.new().with_listen(QUIC).with_protocol_options("/auto/1", .Automatic, .Some(1))
+        let server = minip2p.Endpoint.open_config(config)?
+        defer server.close()
+        server.add_protocol("/later/1", .Manual)?
+        let client = minip2p.Endpoint.open_config(minip2p.Config.new().with_listen(QUIC).with_protocol("/auto/1").with_protocol("/later/1").with_write_budget(budget))?
+        let payload = [5u8 for _ in 0..budget]
+        let c = Watch.new(true)
+        let s = Watch.new(false)
+        let end = std.sys.Clock.now() + LIMIT_NS
+        let failed: Option<minip2p.Error> = try { queue_all(mut client, mut c, mut server, mut s, payload, end)?; .None } catch { e => .Some(e) }
+        let closing = client.close_within(2_000)
+        defer closing.close()
+        assert failed == .None
+        while closing.poll(mut c.batch)? { let _ = c.read()? }
+        assert c.closed == .Some(.Drained) && c.closing == "local" && c.ended
+        assert !closing.poll(mut c.batch)?
+        while !s.ended { on_time(end); s.step(mut server)? }
+        assert s.closing == "remote 0"
+    }
+}
+
+priv fn queue_all(
+    mut client: minip2p.Endpoint,
+    mut c: Watch,
+    mut server: minip2p.Endpoint,
+    mut s: Watch,
+    payload: [u8],
+    end: u64,
+) needs { minip2p.Native, std.sys.Clock } fails { minip2p.Error } {
+    let _ = client.connect(server.addr()?)?
+    while c.conn.is_none() { on_time(end); c.step(mut client)?; s.step(mut server)? }
+    let conn = c.conn ?? 0
+    let key = client.open_stream_on(conn, "/auto/1")?
+    while c.key != .Some(key) { on_time(end); c.step(mut client)?; s.step(mut server)? }
+    let whole = payload.len()
+    assert client.send_queued(key, payload)? == .Taken
+    let held = client.queued_bytes()?
+    assert held > 0 && client.write_state(key)? == minip2p.WriteState { pending: true, finishing: false }
+    assert client.send_queued(key, payload)? == .OverBudget { available: whole - held }
+    client.finish(key)?
+    assert client.send_queued(key, b"x")? == .Finishing && client.write_state(key)?.finishing
+    while !c.accepted || s.received < whole { on_time(end); c.step(mut client)?; s.step(mut server)? }
+    assert s.received == whole && client.queued_bytes()? == 0
+    let theirs = s.key ?? key
+    server.reset(theirs)?
+
+    let other = client.open_stream_on(conn, "/later/1")?
+    s.credit = true
+    while c.key != .Some(other) || s.key == .Some(theirs) { on_time(end); c.step(mut client)?; s.step(mut server)? }
+    assert client.send_queued(other, payload)? == .Taken
+    server.reset(s.key ?? other)?
+    while c.aborted == 0 || !c.stopped { on_time(end); c.step(mut client)?; s.step(mut server)? }
+}
+
+test "a dial's outcome and a replaced connection say which path they took" {
+    provide { std.sys.Host, minip2p.Native } {
+        for punching in [false, true] {
+            let relay = minip2p.Endpoint.open_config(relay_config())?
+            defer relay.close()
+            let addr = relay.addr()?
+            let through = "relayed by ${own_id(relay)?}"
+            let holder = minip2p.Endpoint.open_config(relayed(addr, .Always).with_nat(.ForceRelay { on: !punching }).with_nat(.AllowPrivatePunchTargets { on: punching }))?
+            defer holder.close()
+            let dialer = minip2p.Endpoint.open_config(relayed(addr, .Never).with_nat(.ForceRelay { on: !punching }).with_nat(.AllowPrivatePunchTargets { on: punching }))?
+            defer dialer.close()
+            let r = Watch.new(true)
+            let h = Watch.new(true)
+            let d = Watch.new(true)
+            let end = std.sys.Clock.now() + LIMIT_NS
+            while holder.active_reservation()?.is_none() { on_time(end); r.step(mut relay)?; h.step(mut holder)? }
+            let _ = dialer.connect_peer(own_id(holder)?)?
+            while d.outcome == "" { on_time(end); d.step(mut dialer)?; r.step(mut relay)?; h.step(mut holder)? }
+            assert d.outcome == if punching { "punched" } else { through.clone() }
+            assert d.replaced == if punching { "$through to punched" } else { "" }
+        }
+    }
+}

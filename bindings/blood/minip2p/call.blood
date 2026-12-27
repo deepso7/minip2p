@@ -109,7 +109,27 @@ priv fn owned_texts(result: std.bytes.Bytes) -> Vec<str> fails { Error } {
     let at = 0u64
     let .Some(list) = take_texts(result, mut at) else { fail .MalformedBatch }
     if at != result.len() { fail .MalformedBatch }
+    texts_of(list)
+}
+
+priv fn texts_of(texts: Texts) -> Vec<str> {
+    let left = texts
     let out: Vec<str> = []
-    while list.next() is .Some(text) { out.push(std.text.from_utf8_lossy(text)) }
+    while left.next() is .Some(text) { out.push(std.text.from_utf8_lossy(text)) }
     out
+}
+
+/// The input of an operation that takes one text.
+priv fn text_input(text: str) -> std.bytes.Bytes {
+    let input = std.bytes.Bytes.new()
+    put_bytes(mut input, text)
+    input
+}
+
+/// The input of an operation that takes one list of texts.
+priv fn texts_input(texts: [str]) -> std.bytes.Bytes {
+    let input = std.bytes.Bytes.new()
+    input.push_u32_le(texts.len().to_u32())
+    for text in texts { put_bytes(mut input, text) }
+    input
 }

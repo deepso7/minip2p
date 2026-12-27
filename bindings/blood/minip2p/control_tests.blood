@@ -1,0 +1,107 @@
+/// The decoder of the control events against hand-built batches. No native call is made here.
+namespace minip2p
+
+/// Every control kind with fields, each with a valid payload.
+priv fn control_payloads() -> Vec<(u32, std.bytes.Bytes)> {
+    let closing = std.bytes.Bytes.new()
+    closing.push_bytes(b"\x01")
+    closing.push_u64_le(9)
+    let settled = std.bytes.Bytes.new()
+    settled.push_u64_le(5)
+    put_bytes(mut settled, b"peer")
+    settled.push_bytes(b"\x03")
+    settled.push_u64_le(30_000)
+    settled.push_u32_le(1)
+    settled.push_bytes(b"\x01")
+    put_bytes(mut settled, b"addr")
+    put_bytes(mut settled, b"silent")
+    settled.push_u32_le(1)
+    settled.push_bytes(b"\x00")
+    put_bytes(mut settled, b"no relay")
+    let replaced = std.bytes.Bytes.new()
+    replaced.push_u64_le(3)
+    replaced.push_bytes(b"\x02")
+    put_bytes(mut replaced, b"relay")
+    replaced.push_bytes(b"\x01")
+    let identified = std.bytes.Bytes.new()
+    put_bytes(mut identified, b"peer")
+    identified.push_bytes(b"\x00\x01")
+    put_bytes(mut identified, b"app/1")
+    identified.push_bytes(b"\x00\x00")
+    identified.push_u32_le(1)
+    put_bytes(mut identified, b"/ip4/1.2.3.4")
+    identified.push_u32_le(0)
+    let caused = std.bytes.Bytes.new()
+    put_bytes(mut caused, b"peer")
+    caused.push_bytes(b"\x02")
+    let pong = std.bytes.Bytes.new()
+    put_bytes(mut pong, b"peer")
+    pong.push_u64_le(12)
+    let number = std.bytes.Bytes.new()
+    number.push_u64_le(77)
+    let dial = std.bytes.Bytes.new()
+    dial.push_u64_le(6)
+    put_bytes(mut dial, b"addr")
+    put_bytes(mut dial, b"refused")
+    let cause = std.bytes.Bytes.new()
+    cause.push_bytes(b"\x06\x01")
+    put_bytes(mut cause, b"peer")
+    let report = std.bytes.Bytes.new()
+    report.push_bytes(b"\x01")
+    report.push_u32_le(1)
+    report.push_u64_le(7)
+    report.push_bytes(b"\x00")
+    report.push_u32_le(1)
+    put_bytes(mut report, b"broken")
+    [
+        (17, closing), (18, settled), (19, replaced), (20, identified), (21, caused.clone()), (22, pong),
+        (23, caused), (25, number.clone()), (26, number), (27, dial), (28, cause), (29, report),
+    ]
+}
+
+test "every control event decodes to its fields" {
+    let out = std.bytes.Bytes.new()
+    for (kind, payload) in control_payloads() { put(mut out, kind, 7, if kind == 25 || kind == 26 { 4 } else { NO_STREAM }, payload) }
+    put(mut out, 24, 7, 4, b"")
+    let batch = batch_of(move out)
+    let events = batch.all_events()
+    assert events.next()? is .Some(.Control { event: .ConnClosing { conn, reason: .Remote { code } } }) && conn == 7 && code == 9
+    let .Some(.Control { event: .DialSettled { id, peer, outcome: .TimedOut { elapsed_ms, candidates, relays } } }) = events.next()? else { fail Error.MalformedBatch }
+    assert id.raw == 5 && std.bytes.eq(peer, b"peer") && elapsed_ms == 30_000 && candidates.len() == 1
+    let tried = candidates
+    assert tried.next() is .Some(failure) && std.bytes.eq(failure.addr ?? b"", b"addr") && std.bytes.eq(failure.reason, b"silent")
+    assert tried.next().is_none()
+    let tried = relays
+    assert tried.next() is .Some(failure) && failure.addr.is_none() && std.bytes.eq(failure.reason, b"no relay")
+    assert events.next()? is .Some(.Control { event: .ConnReplaced { old, new, old_path: .Relayed { relay }, new_path: .Punched } }) && old == 3 && new == 7 && std.bytes.eq(relay, b"relay")
+    let .Some(.Control { event: .Identified { identity, .. } }) = events.next()? else { fail Error.MalformedBatch }
+    assert identity.protocol_version.is_none() && std.bytes.eq(identity.agent_version ?? b"", b"app/1")
+    assert identity.public_key.is_none() && identity.observed_addr.is_none() && identity.listen_addrs.len() == 1 && identity.protocols.len() == 0
+    assert events.next()? is .Some(.Control { event: .IdentifyFailed { cause, .. } }) && cause == .Rejected
+    assert events.next()? is .Some(.Control { event: .Pong { rtt_ms, .. } }) && rtt_ms == 12
+    assert events.next()? is .Some(.Control { event: .PingFailed { cause, .. } }) && cause == .Rejected
+    assert events.next()? is .Some(.Control { event: .WriteAborted { key, unsent } }) && key.stream == 4 && unsent == 77
+    assert events.next()? is .Some(.Control { event: .WriteStopped { key, code } }) && key.conn == 7 && code == 77
+    assert events.next()? is .Some(.Control { event: .OwnDialFailed { conn, addr, reason } }) && conn == 6 && std.bytes.eq(addr, b"addr") && std.bytes.eq(reason, b"refused")
+    assert events.next()? is .Some(.Control { event: .FailureCause { conn, stream, kind, peer } }) && conn == .Some(7) && stream.is_none() && kind == .UnsupportedProtocol && peer.is_some()
+    let .Some(.Control { event: .Closed { report } }) = events.next()? else { fail Error.MalformedBatch }
+    assert report.outcome == .DeadlineExpired && report.errors.len() == 1
+    let left = report.unfinished
+    assert left.next() is .Some(one) && one.conn == 7 && one.peer.is_none()
+    assert left.next().is_none()
+    assert events.next()? is .Some(.Control { event: .WriteAccepted { key } }) && key.stream == 4
+    assert events.next()?.is_none()
+}
+
+test "every truncation of every control event is malformed" {
+    for (kind, whole) in control_payloads() {
+        for cut in 0..whole.len() {
+            let out = std.bytes.Bytes.new()
+            put(mut out, kind, 7, 4, whole.view_range(0, cut))
+            let batch = batch_of(move out)
+            let events = batch.all_events()
+            let got: Result<bool, Error> = try { .Ok(events.next()?.is_some()) } catch { e => .Err(e) }
+            assert got == .Err(.MalformedBatch)
+        }
+    }
+}
