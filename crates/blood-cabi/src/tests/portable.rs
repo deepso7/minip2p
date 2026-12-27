@@ -3,11 +3,12 @@
 use super::configured::Config;
 use super::*;
 use crate::control::PROTOCOL as PROTOCOL_KEY;
+use crate::nat::{CIRCUIT_MAX_FRAME_LEN, CIRCUIT_PQ_KEX};
 use crate::portable::{
     ADDRESS, LINK, LISTEN_ON, MAX_ADDRESS, MDNS_BUFFERS, MTU, PUT_PACKET, SET_CLOCK, SOCKETS,
     TAKE_PACKET,
 };
-use crate::transport::{LISTEN, LISTEN_ADDRS};
+use crate::transport::{LISTEN, LISTEN_ADDRS, TCP_CONFIG};
 use crate::wire::{Encoder, Reader};
 
 fn node(address: &str) -> Node {
@@ -201,7 +202,13 @@ fn settings_that_cannot_work_are_named_and_none_panics() {
         (v4().with(SOCKETS, sockets(1024, 2, 0, 9)), "range"),
         (v4().with(SOCKETS, sockets(u32::MAX, 2, 1, 9)), "1 GiB"),
         (v4().with(MDNS_BUFFERS, &buffers), "isn't on"),
+        (
+            v4().with(CIRCUIT_MAX_FRAME_LEN, [0; 4]),
+            "CircuitLimits::yamux",
+        ),
+        (v4().with(CIRCUIT_PQ_KEX, [1]), "CircuitLimits::pq_kex"),
         (v4().with(LISTEN, "/ip4/10.0.0.7/tcp/1"), "10.0.0.7"),
+        (v4().with(LISTEN, "/ip4/10.0.0.1/udp/1/quic-v1"), "quic-v1"),
     ] {
         let (status, detail) = config.open().err().expect("refused");
         assert_eq!(status, Status::InvalidArgument.code().into(), "{detail}");
@@ -235,4 +242,70 @@ fn an_idle_endpoint_waits_for_packets_alone() {
     assert_eq!(host::deadline_ms(node.handle), -1);
     node.call(PUT_PACKET, &[0; 20], 0).expect("room");
     assert_eq!(host::deadline_ms(node.handle), 0, "a packet is waiting");
+}
+
+/// What opening a stream for [`PROTOCOL`] takes from its window.
+const NEGOTIATION: &[u8] = b"\x13/multistream/1.0.0\n\x08/echo/1\n";
+
+/// The bytes of its window that a server with these TCP limits, which returns
+/// no credit, gets from an eager client. It stops well after `window` bytes.
+fn filled_window(tcp_config: &[u8], window: usize) -> usize {
+    let client = node("10.0.0.1");
+    let server = Config::default()
+        .with(ADDRESS, "10.0.0.2/24")
+        .with(LISTEN, "/ip4/10.0.0.2/tcp/4001")
+        .with(PROTOCOL_KEY, PROTOCOL)
+        .with(TCP_CONFIG, tcp_config)
+        .open()
+        .expect("open");
+    client.dial(&server.address());
+    let (mut stream, mut received, mut quiet) = (None, NEGOTIATION.len(), 0);
+    for now in 0..20_000u64 {
+        for node in [&client, &server] {
+            node.call(SET_CLOCK, &now.to_le_bytes(), 0).expect("clock");
+        }
+        for event in client.drain(4096) {
+            match event.kind {
+                8 => {
+                    client.open_stream(event.conn);
+                }
+                2 => stream = Some((event.conn, event.stream)),
+                _ => {}
+            }
+        }
+        if let Some((conn, stream)) = stream {
+            assert!(host::send(client.handle, conn, stream, &[7; 65_536]) >= 0);
+        }
+        let data = server.drain(4096).into_iter();
+        received += data
+            .filter(|event| event.kind == 3)
+            .map(|event| event.payload.len())
+            .sum::<usize>();
+        deliver(&client, &server);
+        deliver(&server, &client);
+        if received >= window {
+            quiet += 1;
+        }
+        if quiet > 500 {
+            break;
+        }
+    }
+    received
+}
+
+#[test]
+fn tcp_limits_start_from_the_portable_defaults() {
+    const KIB: usize = 1024;
+    let max_connections = [&[1][..], &8u64.to_le_bytes(), &[0; 10]].concat();
+    assert_eq!(filled_window(&max_connections, 256 * KIB), 256 * KIB);
+    let window = [&[0; 4][..], &[1], &(512u32 * 1024).to_le_bytes(), &[0; 6]].concat();
+    assert_eq!(filled_window(&window, 512 * KIB), 512 * KIB);
+}
+
+#[test]
+fn an_endpoint_that_listens_nowhere_is_refused() {
+    let silent = Config::default().with(ADDRESS, "10.0.0.1/24").open();
+    let (status, message) = silent.map(|_node| ()).expect_err("refused");
+    assert_eq!(status, Status::Refused.code().into());
+    assert!(message.contains("no bound local address"), "{message}");
 }

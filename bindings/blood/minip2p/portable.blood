@@ -144,7 +144,10 @@ pub fn Now.from_millis(monotonic_ms: u64) -> Now { Now { monotonic_ms, unix_seco
 pub linear struct PortableEndpoint { priv inner: Endpoint }
 
 /// Opens an endpoint at `address`, an IP address and prefix length such as `10.0.0.1/24`. `config`
-/// needs at least one [[Config.with_listen]], such as `/ip4/10.0.0.1/tcp/4001`.
+/// needs at least one [[Config.with_listen]], such as `/ip4/10.0.0.1/tcp/4001`, also to only dial.
+///
+/// [[Config.with_tcp_config]] and [[Config.with_circuit_limit]] work here too. There is no QUIC, so [[Config.with_listen_default]],
+/// [[Config.with_quic_limits]] and [[Config.with_webtransport_certificate]] are refused.
 pub fn PortableEndpoint.open(
     address: str,
     config: Config,

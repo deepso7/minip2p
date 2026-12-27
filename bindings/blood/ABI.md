@@ -87,7 +87,7 @@ Skip any unknown kind by its `payload_len`. Connection ids are never 0; stream i
 - **`mp_pending` = 0 means nothing is left to send, not that it arrived.** A lost connection drops its bytes at once, and its kind 4 can come in a later batch. A close can also cut off bytes that the peer's endpoint has acknowledged but holds back because its program has not returned enough credit (more than one receive window, 1.25 MB): that peer gets a kind 4 for the connection without a kind 7 for the stream. No event reports the change to 0, so ask after `mp_poll_batch` and before waiting. A peer that stops reading can hold it at 1, so set a deadline.
 - **`mp_deadline_ms` is relative to the call**, so call it right before waiting.
 - **Remove the fd from any outer epoll set or kqueue before `mp_close`.** At most 64 handles are open at once.
-- Calls are thread safe: one handle's calls run one at a time, different handles run in parallel.
+- Calls are thread safe, except on a [portable endpoint](#portable-endpoints): one handle's calls run one at a time, different handles run in parallel.
 - **`mp_close` does not wait for calls running on other threads.** New calls get -1 at once. Running ones finish normally, and only when the last returns are the endpoint, its socket and its fd freed and its peers told. To be sure of that when `mp_close` returns, join the other threads first.
 - **`mp_close` and `mp_disconnect` abort.** Bytes the peer's program has not read yet can be lost: have it answer first, as above. QUIC's close is sent at once, also in the middle of a transfer, and the peer reports kind 4 with `stream = 2^64-1` about 0.1 s after it next runs (it waits out QUIC's closing period). The close is one UDP packet, sent once. If it is lost, or the socket has no room for it at that moment, the peer notices only at its 30 s idle timeout.
 
@@ -102,7 +102,14 @@ Skip any unknown kind by its `payload_len`. Connection ids are never 0; stream i
 | `0x0101` | 32 bytes, an Ed25519 secret key; a fresh one without it |
 | `0x0102` | UTF-8, a protocol, as for `mp_open_with`. Repeatable; `mp_open_stream` opens the first |
 | `0x0201` | UTF-8, a listen address: `/quic-v1`, `/quic-v1/webtransport` or `/tcp`, with an IP. Repeatable |
-| `0x0701` | UTF-8, an IP address and prefix length such as `10.0.0.1/24`. Repeatable. Makes the endpoint portable |
+| `0x0202` | empty: listens for QUIC on every IPv4 and IPv6 interface, on free ports |
+| `0x0203` | QUIC limits, each an optional field: `max_connections: u64`, `max_streams_per_connection: u64`, `max_pending_bytes_per_stream: u64`, `max_pending_connection_bytes: u64`, `control_stream_reserve_bytes: u64`, `max_pending_datagrams: u64`, `idle_timeout_ms: u64`, `require_address_validation: bool`, `stream_receive_window: u64`, `connection_receive_window: u64` (2^64-1 is unlimited), `send_window: u64`, `webtransport_handshake_timeout_ms: u64`, `congestion_controller: u8` (0 CUBIC, 1 NewReno, 2 BBR), `packet_threshold: u32`, `time_threshold: u32` (the bits of an `f32`) |
+| `0x0204` | TCP limits, each an optional field: `max_connections: u64`, `handshake_timeout_ms: u64`, `max_buffered_send: u64`, `send_stall_timeout_ms: u64` (2^64-1 is no timeout, for both), then Yamux's `receive_window: u32`, `max_frame_len: u32`, `max_streams: u64`, `max_buffered_send: u64`, `max_total_buffered_send: u64`, `control_stream_reserve: u64`, `max_pending_control: u64` |
+| `0x0205` | `chain: bytes, key: bytes`, both PEM: the certificate for `/webtransport` addresses |
+| `0x0701` | UTF-8, a unicast IP address and prefix length such as `10.0.0.1/24`; at most two. Makes the endpoint [portable](#portable-endpoints). Comes before the other `0x07xx` keys, which are -3 without it |
+| `0x0702` | `mtu: u32, packets: u32`: the longest IP packet, 1500 without this key, and how many may wait in each direction, 256 without it. The MTU is 576 (1280 with an IPv6 address) to 65535 |
+| `0x0703` | `rx_buffer: u32, tx_buffer: u32, backlog: u32, max_sockets: u32, connect_timeout_ms`: optional `u64`, `first_port: u16, last_port: u16`: the TCP sockets. `SmoltcpConfig` in `transports/tcp` describes them |
+| `0x0704` | `rx_payload_bytes: u32, tx_payload_bytes: u32, packet_slots: u32`: mDNS's buffers. -3 unless `0x0603` turns mDNS on |
 
 ### Operations
 
@@ -114,9 +121,12 @@ After an error other than -4, operation `0x0101` returns the reason. After -4 no
 | `0x0102` | none | `u64`: the `cap` that `mp_poll_batch` needs for the next queued record, 0 without one |
 | `0x0103` | `conn: u64, protocol: str` | `u64`: stream id, as `mp_open_stream` for any registered protocol |
 | `0x0201` | none | list of `str`: every dialable address |
-| `0x0701` | `monotonic_ms: u64` | none; portable only: sets the clock, which can't go back |
-| `0x0702` | one IP packet, at most 1500 bytes | none; portable only: hands over a received packet. -5 means that 256 are waiting |
-| `0x0703` | none | portable only: the next IP packet to deliver, or empty. Needs `cap >= 1500` |
+| `0x0202` | none | list of `str`: every address the sockets are bound to, without the peer id |
+| `0x0203` | `chain: bytes, key: bytes` | none; replaces the certificate of setting `0x0205`. -5 without one, -3 for one that can't be used; both keep the old one |
+| `0x0701` | `monotonic_ms: u64`, then `unix_seconds: u64` if known | none; portable only: sets the clock, which can't go back |
+| `0x0702` | one IP packet, at most the MTU | none; portable only: hands over a received packet. -5 means that the queue is full |
+| `0x0703` | none | portable only: the next IP packet to deliver, or empty. Needs room for that packet, for which the MTU is always enough |
+| `0x0704` | UTF-8, a `/tcp` address | portable only: listens on it too, and returns the dialable address, UTF-8, no length before it. Needs `cap >= 512` |
 
 ### Events
 
@@ -125,8 +135,63 @@ A configured endpoint has more kinds, and its kind 2 has the protocol's UTF-8 af
 | Kind | Event | `conn` | `stream` | Payload |
 | --- | --- | --- | --- | --- |
 | 16 | the peer has identified itself | id | 2^64-1 | `peer: str`, list of `str`: its protocols |
+| 32 | the listen addresses have changed | 0 | 2^64-1 | list of `str`: all of them, as from `0x0201` |
+| 33 | a listener can't accept connections; it keeps trying | 0 | 2^64-1 | `address: str, message: str` |
+| 34 | that listener accepts connections again | 0 | 2^64-1 | `address: str` |
 
 The high byte of a key or operation names its feature, and so does a kind's block of 16: control `0x01xx` and 16, transport `0x02xx` and 32, NAT and relays `0x03xx` and 48, relay server `0x04xx` and 64, pubsub `0x05xx` and 80, discovery `0x06xx` and 96, portable `0x07xx`.
+
+### Relay server
+
+| Key | Value |
+| --- | --- |
+| `0x0401` | empty. Relays for others, with the defaults for every limit not given |
+| `0x0402` to `0x0411` | one limit each, as below. Any of them turns the relay on too. Only once each |
+| `0x0412` | UTF-8, an address to announce in place of the endpoint's own. Repeatable |
+| `0x0413` | `seed: bytes`, optional list of `str`: listen addresses; list of `str`: members. Makes the relay a node of a mesh. Only once |
+| `0x0414` | `u64`: most peers to keep track of for one other node, 4096 without it. Only once, and only with `0x0413` |
+
+The limits are, in order from `0x0402`: `max_reservations`, `max_reservations_per_ip`, `reservation_duration_secs`, `max_circuits`, `max_circuits_per_peer`, `max_circuits_per_ip`, `max_circuit_duration_secs`, `max_circuit_bytes`, `max_pending_hop_requests_per_connection`, `max_pending_stop_requests_per_connection`, `control_stream_timeout_ms`, `reservation_rate_limit_per_peer`, `reservation_rate_limit_per_ip`, `circuit_rate_limit_per_peer`, `circuit_rate_limit_per_ip`, `max_rate_limit_entries`. The four rate limits are an optional `capacity: u32, refill_interval_ms: u64`, where absent means no limit. All others are `u64`. `RelayServerConfig` in `crates/relay-server` describes them.
+
+`0x0412` to `0x0414` don't turn the relay on: without it they are -3. So they are on a portable endpoint, which can relay but not announce addresses or join a mesh.
+
+All nodes of a mesh share the endpoint's own key, `0x0101` or another identity setting. The `seed` in `0x0413` is one node's alone: 32 bytes for Ed25519, or 64 for a post-quantum hybrid identity. Without listen addresses the node is on UDP port 19877 of every interface. A member is a QUIC address with its `/p2p` part, from that node's `0x0403`. One side listing the other is enough.
+
+| Op | Input | Result |
+| --- | --- | --- |
+| `0x0401` | `accepting: bool` | none; pauses or resumes new reservations and circuits. -5 without a relay server |
+| `0x0402` | list of `str`: addresses | none; replaces all of `0x0412`, or goes back to the endpoint's own addresses if empty. -3 for a bad address, which changes nothing. -5 without a relay server. Not on a portable endpoint |
+| `0x0403` | none | list of `str`: this node's addresses in its mesh, empty without one. Not on a portable endpoint |
+
+These events have `conn` 0 and `stream` 2^64-1. Peers are peer ids. `source` asked for the circuit, and `destination` has the reservation. `via` is an optional `str`: the other mesh node that the circuit goes through. A mesh node goes by the id of its `seed`.
+
+| Kind | Event | Payload |
+| --- | --- | --- |
+| 64 | a reservation was made or renewed | `peer: str, renewed: bool`, optional `u64`: when it ends, in Unix seconds |
+| 65 | a reservation was denied | `peer: str, status: u64, reason: u8` |
+| 66 | a reservation ended | `peer: str, reason: u8` |
+| 67 | a circuit was denied | `source: str, destination: str, status: u64` |
+| 68 | a circuit opened | `source: str, destination: str, via` |
+| 69 | a circuit ended | `source: str, destination: str, via, source_to_destination: u64, destination_to_source: u64, reason: u8, detail: u8`. The two `u64` are bytes |
+| 70 | new addresses can't be announced, and the previous ones stay | `origin: u8, index: u64, address: str, reason: u8`, and after reason 2 `expected: str, found: str`: peer ids |
+| 71 | they can again | `origin: u8` |
+| 72 | this node knows all the peers reserved on another | `member: str, entries: u64` |
+| 73 | a node joined the mesh | `member: str` |
+| 74 | a node left it | `member: str` |
+| 75 | a peer was turned away from the mesh | `peer: str, reason: u8` |
+| 76 | something else failed | `operation: u8`, optional `str`: the peer; `detail: str` |
+
+`status` is what the peer was told: 0 unused, 100 ok, 200 reservation refused, 201 resource limit exceeded, 202 permission denied, 203 connection failed, 204 no reservation, 400 malformed message, 401 unexpected message. `origin` is 0 for the endpoint's listeners, 1 for addresses that AutoNAT confirmed. The other codes:
+
+| Field | Codes |
+| --- | --- |
+| `reason` of 65 | 0 paused, 1 asked through a relay, 2 rate limit, 3 reservation limit, 4 the answer would be too large |
+| `reason` of 66 | 0 expired, 1 connection closed, 2 internal failure |
+| `reason` of 69 | 0 both sides finished, 1 byte limit, 2 duration limit, 3 stream reset, 4 forwarding failed, 5 connection closed, 6 internal failure |
+| `detail` of 69 | for reasons 1 and 4 the direction: 0 to the destination, 1 to the source. For 3 and 5 the end: 0 source, 1 destination. Otherwise 0 |
+| `reason` of 70 | 0 wildcard host, 1 circuit address, 2 another peer's id, 3 unsupported address, 4 missing `/certhash`, 5 unexpected `/certhash` |
+| `reason` of 75 | 0 wrong proof: it has another shared key, 1 malformed proof, 2 malformed answer, 3 second proof, 4 timed out |
+| `operation` of 76 | 0 open a stream, 1 send, 2 finish, 3 reset, 4 internal, 5 mesh |
 
 ### Gossipsub
 
@@ -211,4 +276,8 @@ These events have `conn` 0 and `stream` 2^64-1. `source` is a `u8`: 0 for a sign
 
 ### Portable endpoints
 
-A portable endpoint has no sockets: TCP runs over IP packets that the caller moves, on a clock that the caller sets. It belongs to the thread that opened it, and ends with it. `mp_fd` is -5. To drive it, set the clock, hand over what arrived, call `mp_poll_batch` until it returns 0, take every packet, then ask `mp_deadline_ms`, which counts from the clock last set. While 256 packets wait to be taken, the endpoint can't get further.
+A portable endpoint has no sockets: TCP runs over IP packets that the caller moves, on a clock that the caller sets. It belongs to the thread that opened it, and ends with it. `mp_fd` is -5. On any other thread every call is -8.
+
+To drive it, set the clock, hand over what arrived, call `mp_poll_batch` until it returns 0, take every packet, then ask `mp_deadline_ms`, which counts from the clock last set; 0 means start again at once. While the queue of packets to take is full, the endpoint can neither send nor receive. `mp_close` loses the packets not taken, so to tell peers `mp_disconnect` each connection first, then poll and deliver the packets.
+
+It needs at least one `0x0201`, a `/tcp` address of its own, also to only dial: without one, opening is -5. `mp_addr` keeps returning the first address it was opened with; `0x0201` as an operation returns all of them. TCP limits (`0x0204`) apply, with a default Yamux `receive_window` of 256 KiB. There is no QUIC, so `0x0202`, `0x0203` and `0x0205` are -3, as are a relay server's announced addresses and mesh.

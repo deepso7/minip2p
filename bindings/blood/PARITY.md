@@ -26,7 +26,7 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | --- | --- | --- | --- |
 | `Endpoint` | `Endpoint` | partial | See each method's row |
 | `EndpointBuilder<Std>::bind` | `Endpoint.{open, open_with, open_config}` | covered |  |
-| `EndpointBuilder`, `Endpoint<Std>::builder` | `Config`, `Config.new` | partial | Only identity, listen addresses and protocols can be set |
+| `EndpointBuilder`, `Endpoint<Std>::builder` | `Config`, `Config.new` | partial | See each method's row |
 | `EndpointBuilder<Std>: Default` | `Endpoint.open` | equivalent | Same as `builder()` |
 | `EndpointBuilder<Std>::identity` | `Endpoint.open_with`, `Config.with_seed` | partial | Ed25519 seeds only |
 | `Ed25519Keypair`, `Keypair` | `SEED_BYTES`, `Endpoint.open_with` | partial | Passed as a seed; no signing or key type of its own |
@@ -44,16 +44,27 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `EndpointBuilder<Std>::listen_on_multiaddr` | `Endpoint.open_with`, `Config.with_listen` | covered | `open_with` takes one QUIC address |
 | `EndpointBuilder<Std>::listen_on` | `Endpoint.open_with` | equivalent | Takes the address as text |
 | `Endpoint::listen_all` | `Endpoint.listen_addrs` | covered |  |
-| `EndpointBuilder<Std>::listen_default`, `Endpoint::bound_addresses` |  | gap |  |
+| `EndpointBuilder<Std>::listen_default` | `Config.with_listen_default` | covered |  |
+| `Endpoint::bound_addresses` | `Endpoint.bound_addrs` | covered |  |
 | `Endpoint<Std>::listen`, `Endpoint::peer_id` | `Endpoint.addr` | equivalent | The local peer id is the address's `/p2p` part |
 | `Multiaddr`, `PeerAddr`, `PeerId` | `Endpoint.{open_with, addr, connect, peer_id}` | equivalent | Text |
 | `MultiaddrError`, `PeerAddrError` | `Reason.InvalidArgument` | equivalent | Text goes in, so parsing fails in the call that takes it |
 | `Protocol`, `TransportKind` |  | n/a | Parts of a parsed address; Blood has text |
 | `Endpoint::set_external_addresses` |  | gap |  |
-| `EndpointEvent::{ListenAddressesChanged, ListenerError, ListenerRecovered}` |  | gap | The native library drops them |
-| `EndpointBuilder<Std>::quic_limits`, `QuicLimits`, `CongestionController` |  | gap | QUIC tuning |
-| `EndpointBuilder<Std>::tcp_config`, `TcpConfig`, `YamuxConfig` |  | gap | TCP limits; `Config.with_listen` takes TCP addresses |
-| `EndpointBuilder<Std>::webtransport_certificate_pem`, `Endpoint<Std>::set_webtransport_certificate_pem`, `SetWebTransportCertificateError` |  | gap | WebTransport certificates |
+| `EndpointEvent::ListenAddressesChanged`, `EndpointEvent::ListenAddressesChanged.addrs` | `TransportEvent.ListenAddressesChanged`, `TransportEvent.ListenAddressesChanged.addrs` | covered |  |
+| `EndpointEvent::ListenerError`, `EndpointEvent::ListenerError.addr` | `TransportEvent.ListenerFailed`, `TransportEvent.ListenerFailed.addr` | covered |  |
+| `EndpointEvent::ListenerError.error` | `TransportEvent.ListenerFailed.message` | partial | Text only |
+| `EndpointEvent::ListenerRecovered`, `EndpointEvent::ListenerRecovered.addr` | `TransportEvent.ListenerRecovered`, `TransportEvent.ListenerRecovered.addr` | covered |  |
+| `EndpointBuilder<Std>::quic_limits`, `QuicLimits` | `Config.with_quic_limits`, `QuicLimits` | covered | Unset fields keep their defaults |
+| `QuicLimits.{max_connections, max_streams_per_connection, max_pending_bytes_per_stream, max_pending_connection_bytes, control_stream_reserve_bytes, max_pending_datagrams, idle_timeout_ms, require_address_validation, stream_receive_window, connection_receive_window, send_window, webtransport_handshake_timeout_ms, congestion_controller, packet_threshold, time_threshold}` | `QuicLimits.{max_connections, max_streams_per_connection, max_pending_bytes_per_stream, max_pending_connection_bytes, control_stream_reserve_bytes, max_pending_datagrams, idle_timeout_ms, require_address_validation, stream_receive_window, connection_receive_window, send_window, webtransport_handshake_timeout_ms, congestion_controller, packet_threshold, time_threshold}`, `Limit`, `Limit.{AtMost, Unlimited}` | covered |  |
+| `CongestionController`, `CongestionController::{Cubic, NewReno, Bbr}` | `CongestionController`, `CongestionController.{Cubic, NewReno, Bbr}` | covered |  |
+| `EndpointBuilder<Std>::tcp_config`, `TcpConfig` | `Config.with_tcp_config`, `TcpConfig` | covered | Unset fields keep the defaults of `TcpConfig::std_default` |
+| `TcpConfig.{max_connections, handshake_timeout_ms, max_buffered_send, send_stall_timeout_ms, yamux}` | `TcpConfig.{max_connections, handshake_timeout_ms, max_buffered_send, send_stall_timeout_ms, yamux}` | covered |  |
+| `TcpConfig.{namespace, pq_kex, pq_auth}` |  | n/a | The namespace only matters to transports built by hand; the others must equal the endpoint's own policy |
+| `YamuxConfig`, `YamuxConfig.{receive_window, max_frame_len, max_streams, max_buffered_send, max_total_buffered_send, control_stream_reserve, max_pending_control}` | `YamuxConfig`, `YamuxConfig.{receive_window, max_frame_len, max_streams, max_buffered_send, max_total_buffered_send, control_stream_reserve, max_pending_control}` | covered |  |
+| `EndpointBuilder<Std>::webtransport_certificate_pem` | `Config.with_webtransport_certificate` | covered |  |
+| `Endpoint<Std>::set_webtransport_certificate_pem` | `Endpoint.set_webtransport_certificate` | covered |  |
+| `SetWebTransportCertificateError` | `Reason.{InvalidArgument, Refused}`, `Endpoint.last_error` | equivalent | `Refused` is `NotConfigured`; the text tells the other two apart |
 
 ## Connections
 
@@ -160,13 +171,52 @@ Features `autonat` and `relay`, which `crates/blood-cabi` doesn't enable.
 
 ## Relay server
 
-Feature `relay-server`, which `crates/blood-cabi` doesn't enable.
-
 | Rust | Blood | Status | Notes |
 | --- | --- | --- | --- |
-| `EndpointBuilder::{relay_server, relay_server_config}`, `EndpointBuilder<Std>::relay_server_announce_addrs`, `Endpoint::set_relay_server_accepting`, `Endpoint<Std>::set_relay_server_announce_addrs`, `RelayServerConfig`, `RateLimit`, `RelayServerConfigError`, `RelayServerConfigErrorKind`, `RelayServerControlError`, `RelayServerAnnounceError`, `RelayServerAddressError`, `RelayServerAddressErrorKind` |  | gap |  |
-| `EndpointEvent::RelayServer`, `RelayServerEvent`, `RelayServerAddrSource`, `RelayServerRuntimeError`, `RelayServerRuntimeErrorKind`, `CircuitByteCounts`, `CircuitCloseReason`, `CircuitDirection`, `CircuitLeg`, `ReservationCloseReason`, `ReservationDenialReason`, `Status` |  | gap |  |
-| `EndpointBuilder<Std>::relay_mesh`, `Endpoint<Std>::relay_mesh_addresses`, `RelayMeshConfig`, `DEFAULT_RELAY_MESH_PORT`, `MeshRejectionReason` |  | gap |  |
+| `EndpointBuilder::relay_server` | `Config.with_relay_server` | equivalent | `relay_server_config` with the defaults |
+| `EndpointBuilder::relay_server_config` | `Config.with_relay_server` | covered |  |
+| `RelayServerConfig`, `RelayServerConfig.{max_reservations, max_reservations_per_ip, reservation_duration_secs, max_circuits, max_circuits_per_peer, max_circuits_per_ip, max_circuit_duration_secs, max_circuit_bytes, max_pending_hop_requests_per_connection, max_pending_stop_requests_per_connection, control_stream_timeout_ms, reservation_rate_limit_per_peer, reservation_rate_limit_per_ip, circuit_rate_limit_per_peer, circuit_rate_limit_per_ip, max_rate_limit_entries}` | `RelayServerConfig`, `RelayServerConfig.{max_reservations, max_reservations_per_ip, reservation_duration_secs, max_circuits, max_circuits_per_peer, max_circuits_per_ip, max_circuit_duration_secs, max_circuit_bytes, max_pending_hop_requests_per_connection, max_pending_stop_requests_per_connection, control_stream_timeout_ms, reservation_rate_limit_per_peer, reservation_rate_limit_per_ip, circuit_rate_limit_per_peer, circuit_rate_limit_per_ip, max_rate_limit_entries}` | covered |  |
+| `RelayServerConfig.mesh` | `RelayMeshConfig`, `RelayMeshConfig.max_directory_entries_per_member` | equivalent | Rust, too, signs the rest itself |
+| `RateLimit`, `RateLimit.{capacity, refill_interval_ms}` | `RateLimit`, `RateLimit.{capacity, refill_interval_ms}` | covered |  |
+| `EndpointBuilder<Std>::relay_server_announce_addrs` | `Config.with_relay_server_announce` | covered | One address a call |
+| `Endpoint<Std>::set_relay_server_announce_addrs` | `Endpoint.set_relay_server_announce` | covered |  |
+| `Endpoint::set_relay_server_accepting` | `Endpoint.set_relay_server_accepting` | covered |  |
+| `RelayServerConfigError`, `RelayServerConfigErrorKind`, `RelayServerAnnounceError` | `ConfigError` | equivalent | `Reason.InvalidArgument` with the same words |
+| `RelayServerControlError` | `Reason.{Refused, InvalidArgument}`, `Endpoint.last_error` | equivalent | `Refused` without a relay server, `InvalidArgument` for an address |
+| `EndpointEvent::RelayServer`, `RelayServerEvent` | `EndpointEvent.RelayServer`, `RelayServerEvent` | covered |  |
+| `RelayServerEvent::ReservationAccepted`, `RelayServerEvent::ReservationAccepted.{peer_id, renewed, expires_unix_secs}` | `RelayServerEvent.ReservationAccepted`, `RelayServerEvent.ReservationAccepted.{peer, renewed, expires_unix_secs}` | covered |  |
+| `RelayServerEvent::ReservationDenied`, `RelayServerEvent::ReservationDenied.{peer_id, status, reason}` | `RelayServerEvent.ReservationDenied`, `RelayServerEvent.ReservationDenied.{peer, status, reason}` | covered |  |
+| `RelayServerEvent::ReservationClosed`, `RelayServerEvent::ReservationClosed.{peer_id, reason}` | `RelayServerEvent.ReservationClosed`, `RelayServerEvent.ReservationClosed.{peer, reason}` | covered |  |
+| `RelayServerEvent::CircuitDenied`, `RelayServerEvent::CircuitDenied.{source_peer_id, destination_peer_id, status}` | `RelayServerEvent.CircuitDenied`, `RelayServerEvent.CircuitDenied.{source, destination, status}` | covered |  |
+| `RelayServerEvent::CircuitOpened`, `RelayServerEvent::CircuitOpened.{source_peer_id, destination_peer_id, via}` | `RelayServerEvent.CircuitOpened`, `RelayServerEvent.CircuitOpened.{source, destination, via}` | covered |  |
+| `RelayServerEvent::CircuitClosed`, `RelayServerEvent::CircuitClosed.{source_peer_id, destination_peer_id, bytes, reason, via}` | `RelayServerEvent.CircuitClosed`, `RelayServerEvent.CircuitClosed.{source, destination, source_to_destination, destination_to_source, reason, via}` | covered |  |
+| `CircuitByteCounts`, `CircuitByteCounts.{source_to_destination, destination_to_source}` | `RelayServerEvent.CircuitClosed.{source_to_destination, destination_to_source}` | covered |  |
+| `RelayServerEvent::AddrsRejected`, `RelayServerEvent::AddrsRejected.{source, error}` | `RelayServerEvent.AddrsRejected`, `RelayServerEvent.AddrsRejected.{source, index, address, reason}` | covered |  |
+| `RelayServerAddressError`, `RelayServerAddressError.{index, address, reason}` | `RelayServerEvent.AddrsRejected.{index, address, reason}`, `Endpoint.last_error` | covered | From a call, in words |
+| `RelayServerAddressErrorKind`, `RelayServerAddressErrorKind::{Wildcard, Circuit, ConflictingPeerId, UnsupportedShape, MissingCerthash, UnexpectedCerthash}` | `RelayServerAddressErrorKind`, `RelayServerAddressErrorKind.{Wildcard, Circuit, ConflictingPeerId, UnsupportedShape, MissingCerthash, UnexpectedCerthash}` | covered |  |
+| `RelayServerAddressErrorKind::ConflictingPeerId.{expected, found}` | `RelayServerAddressErrorKind.ConflictingPeerId.{expected, found}` | covered |  |
+| `RelayServerEvent::AddrsRestored`, `RelayServerEvent::AddrsRestored.source` | `RelayServerEvent.AddrsRestored`, `RelayServerEvent.AddrsRestored.source` | covered |  |
+| `RelayServerAddrSource`, `RelayServerAddrSource::{Listener, Confirmed}` | `RelayServerAddrSource`, `RelayServerAddrSource.{Listener, Confirmed}` | covered |  |
+| `RelayServerEvent::MeshMemberSynced`, `RelayServerEvent::MeshMemberSynced.{member, entries}` | `RelayServerEvent.MeshMemberSynced`, `RelayServerEvent.MeshMemberSynced.{member, entries}` | covered |  |
+| `RelayServerEvent::MeshMemberUp`, `RelayServerEvent::MeshMemberUp.member` | `RelayServerEvent.MeshMemberUp`, `RelayServerEvent.MeshMemberUp.member` | covered |  |
+| `RelayServerEvent::MeshMemberDown`, `RelayServerEvent::MeshMemberDown.member` | `RelayServerEvent.MeshMemberDown`, `RelayServerEvent.MeshMemberDown.member` | covered |  |
+| `RelayServerEvent::MeshPeerRejected`, `RelayServerEvent::MeshPeerRejected.{peer_id, reason}` | `RelayServerEvent.MeshPeerRejected`, `RelayServerEvent.MeshPeerRejected.{peer, reason}` | covered |  |
+| `RelayServerEvent::Error`, `RelayServerRuntimeError`, `RelayServerRuntimeError.{kind, peer_id, detail}` | `RelayServerEvent.Failed`, `RelayServerEvent.Failed.{kind, peer, detail}` | covered |  |
+| `RelayServerRuntimeErrorKind`, `RelayServerRuntimeErrorKind::{OpenStream, SendStream, CloseStream, ResetStream, InternalInvariant, Mesh}` | `RelayServerErrorKind`, `RelayServerErrorKind.{OpenStream, SendStream, CloseStream, ResetStream, InternalInvariant, Mesh}` | covered |  |
+| `Status`, `Status::{Unused, Ok, ReservationRefused, ResourceLimitExceeded, PermissionDenied, ConnectionFailed, NoReservation, MalformedMessage, UnexpectedMessage, Unknown}` | `RelayStatus`, `RelayStatus.{Unused, Ok, ReservationRefused, ResourceLimitExceeded, PermissionDenied, ConnectionFailed, NoReservation, MalformedMessage, UnexpectedMessage, Unknown, Unknown.code}` | covered |  |
+| `ReservationDenialReason`, `ReservationDenialReason::{Paused, OverCircuit, RateLimited, ReservationLimit, ResponseNotEncodable}` | `ReservationDenialReason`, `ReservationDenialReason.{Paused, OverCircuit, RateLimited, ReservationLimit, ResponseNotEncodable}` | covered |  |
+| `ReservationCloseReason`, `ReservationCloseReason::{Expired, ConnectionClosed, InternalFailure}` | `ReservationCloseReason`, `ReservationCloseReason.{Expired, ConnectionClosed, InternalFailure}` | covered |  |
+| `CircuitDirection`, `CircuitDirection::{SourceToDestination, DestinationToSource}` | `CircuitDirection`, `CircuitDirection.{SourceToDestination, DestinationToSource}` | covered |  |
+| `CircuitLeg`, `CircuitLeg::{Source, Destination}` | `CircuitLeg`, `CircuitLeg.{Source, Destination}` | covered |  |
+| `CircuitCloseReason`, `CircuitCloseReason::{Eof, ByteLimit, DurationLimit, StreamReset, ForwardFailed, ConnectionClosed, InternalFailure}` | `CircuitCloseReason`, `CircuitCloseReason.{Eof, ByteLimit, DurationLimit, StreamReset, ForwardFailed, ConnectionClosed, InternalFailure}` | covered |  |
+| `CircuitCloseReason::{ByteLimit.direction, StreamReset.leg, ForwardFailed.direction, ConnectionClosed.leg}` | `CircuitCloseReason.{ByteLimit.direction, StreamReset.leg, ForwardFailed.direction, ConnectionClosed.leg}` | covered |  |
+| `EndpointBuilder<Std>::relay_mesh` | `Config.with_relay_mesh` | covered |  |
+| `RelayMeshConfig`, `RelayMeshConfig.{identity, listen, members}` | `RelayMeshConfig`, `RelayMeshConfig.{seed, listen, members}` | covered | A 32-byte seed is an Ed25519 identity, a 64-byte one a hybrid |
+| `MeshConfig`, `MeshConfig.max_directory_entries_per_member` | `RelayMeshConfig.max_directory_entries_per_member` | covered |  |
+| `MeshConfig.{public_key, proof}` | `Config.with_relay_mesh` | equivalent | The endpoint fills them in, as in Rust |
+| `DEFAULT_RELAY_MESH_PORT` | `DEFAULT_RELAY_MESH_PORT` | covered |  |
+| `Endpoint<Std>::relay_mesh_addresses` | `Endpoint.relay_mesh_addresses` | covered |  |
+| `MeshRejectionReason`, `MeshRejectionReason::{InvalidProof, MalformedProof, MalformedAccept, DuplicateProof, TimedOut}` | `MeshRejectionReason`, `MeshRejectionReason.{InvalidProof, MalformedProof, MalformedAccept, DuplicateProof, TimedOut}` | covered |  |
 
 ## Gossipsub
 
@@ -224,13 +274,33 @@ Feature `relay-server`, which `crates/blood-cabi` doesn't enable.
 | `MdnsError::Io.{operation, kind}` | `MdnsError.Io.{operation, kind}` | covered | `kind` is text |
 | `MdnsIoOperation`, `MdnsIoOperation::{EnumerateInterfaces, OpenSocket, ConfigureSocket, Bind, JoinGroup, Register, Send, Receive, Poll}` | `MdnsIoOperation`, `MdnsIoOperation.{EnumerateInterfaces, OpenSocket, ConfigureSocket, Bind, JoinGroup, Register, Send, Receive, Poll, Other, Other.code}` | covered |  |
 
+## Portable endpoints
+
+| Rust | Blood | Status | Notes |
+| --- | --- | --- | --- |
+| `Portable`, `PortableEndpoint`, `SmoltcpEndpoint` | `PortableEndpoint`, `PortableNative` | equivalent | Always TCP over smoltcp. It stays on its thread because `PortableNative` isn't shareable |
+| `PortableEndpointBuilder`, `SmoltcpEndpointBuilder`, `EndpointBuilder<Portable>::{new, smoltcp}`, `EndpointBuilder<Smoltcp>::build` | `PortableEndpoint.open` | equivalent | The system's entropy and a clock that starts at 0 |
+| `PortableBuildError` | `ConfigError` | equivalent | The same words |
+| `EndpointBuilder<Smoltcp>::listen` | `Config.with_listen` | equivalent | Rust can open without one, to only dial; Blood needs at least one |
+| `EndpointBuilder<Smoltcp>::{mdns, mdns_config}` | `Config.{with_mdns, with_mdns_config}` | equivalent | The same settings as for the std endpoint |
+| `EndpointBuilder<Smoltcp>::mdns_carrier_config`, `SmoltcpMdnsConfig` | `Config.with_mdns_buffers`, `MdnsBuffers`, `MdnsBuffers.{default, rx_bytes, tx_bytes, datagrams}` | equivalent | `MdnsConfig.enable_ipv6` is for the carrier too |
+| `EndpointBuilder<Smoltcp>::smoltcp_config`, `SmoltcpConfig` | `Config.with_socket_limits`, `SocketLimits`, `SocketLimits.{default, rx_buffer, tx_buffer, backlog, max_sockets, connect_timeout_ms, first_port, last_port}` | equivalent | `first_port` and `last_port` are `ephemeral_ports` |
+| `SmoltcpStack` | `Config.{with_address, with_link}`, `PortableEndpoint.{put_packet, take_packet}`, `DEFAULT_MTU` | equivalent | The device is two packet queues. Addresses can't change later |
+| `Endpoint<Portable>::{at, clock_mut}`, `ManualClock`, `Now` | `PortableEndpoint.set_clock`, `Now`, `Now.{from_millis, monotonic_ms, unix_seconds}` | equivalent | It starts at 0 and can't go back |
+| `Endpoint<Portable>::next_deadline`, `Deadline` | `PortableEndpoint.timeout_ms` | equivalent | Milliseconds from the time last set |
+| `Endpoint<Portable>::listen_on` | `PortableEndpoint.listen_on` | equivalent | Returns the address with its peer id |
+| `Endpoint<Portable>::flush` | `PortableEndpoint.{has_pending, poll}` | equivalent | Poll until nothing is pending |
+| `EndpointBuilder<Smoltcp>::tcp_config` | `Config.with_tcp_config` | equivalent | Unset fields keep the defaults of `TcpConfig::default` |
+| `EndpointBuilder<Smoltcp>::circuit_limits` | `Config.with_circuit_limit` | equivalent | One limit at a time; the others keep their defaults |
+|  | `PortableEndpoint.with` | blood-only | Every other `Endpoint` function, on a portable endpoint |
+|  | `PortableEndpoint.{close, connect, consumed, disconnect, finish, last_error, listen_addrs, open_stream, open_stream_on, peer_id, reset, send}` | blood-only | As on `Endpoint`, which has the rows for them |
+
 ## Only for Rust
 
 | Rust | Blood | Status | Notes |
 | --- | --- | --- | --- |
-| `Endpoint<Portable>::{at, clock_mut, flush, listen_on, next_deadline}`, `EndpointBuilder<Portable>::{new, mdns, build, build_with_circuits, smoltcp}`, `Portable`, `PortableEndpoint`, `PortableEndpointBuilder`, `PortableBuilderState`, `PortableBuildError` |  | n/a | For hosts without an operating system; the native library uses the std endpoint |
-| `EndpointBuilder<Smoltcp>::{build, circuit_limits, listen, mdns, mdns_carrier_config, mdns_config, smoltcp_config, tcp_config}`, `SmoltcpEndpoint`, `SmoltcpEndpointBuilder`, `SmoltcpBuilderState`, `SmoltcpConfig`, `SmoltcpMdnsConfig`, `SmoltcpMdnsIo`, `SmoltcpStack`, `SmoltcpTcpProvider`, `SmoltcpTransport`, `smoltcp` |  | n/a | For embedded network stacks |
-| `Platform`, `StdPlatform`, `StdBuilderState`, `Clock`, `ManualClock`, `Now`, `Deadline`, `EntropySource`, `SharedEntropy`, `Transport`, `TransportSet`, `TcpProvider`, `TcpTransport`, `CircuitTransport`, `MdnsIo` |  | n/a | Traits and type parameters for building an endpoint from parts |
+| `EndpointBuilder<Portable>::{mdns, build, build_with_circuits}`, `PortableBuilderState`, `SmoltcpBuilderState`, `SmoltcpMdnsIo`, `SmoltcpTcpProvider`, `SmoltcpTransport`, `smoltcp` |  | n/a | For other transports and devices than the packet queues |
+| `Platform`, `StdPlatform`, `StdBuilderState`, `Clock`, `EntropySource`, `SharedEntropy`, `Transport`, `TransportSet`, `TcpProvider`, `TcpTransport`, `CircuitTransport`, `MdnsIo` |  | n/a | Traits and type parameters for building an endpoint from parts |
 | `SwarmEvent`, `MdnsEvent` |  | n/a | From the layers below; an application gets `EndpointEvent` |
 
 ## Only in Blood
@@ -241,6 +311,5 @@ Feature `relay-server`, which `crates/blood-cabi` doesn't enable.
 |  | `MIN_BATCH_CAPACITY`, `Native` | blood-only | The buffer and functions of the C ABI |
 |  | `ConfigError`, `Endpoint.last_error` | blood-only | Why the native library refused something, in words |
 |  | `Batch.all_events`, `AllEvents`, `AllEvents.next`, `Texts`, `Texts.{len, next}` | blood-only | Reading a batch in place |
-|  | `EndpointEvent`, `ControlEvent`, `TransportEvent`, `NatEvent`, `RelayServerEvent`, `PubsubEvent` | blood-only | Groups of the events above; `TransportEvent` and `NatEvent` are still empty |
-|  | `PortableNative` | blood-only | The functions of the C ABI for an endpoint without sockets; nothing uses it yet |
+|  | `EndpointEvent`, `ControlEvent`, `TransportEvent`, `NatEvent`, `RelayServerEvent`, `PubsubEvent` | blood-only | Groups of the events above |
 |  | `sooner` | blood-only | One wait over several endpoints |

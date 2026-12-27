@@ -254,6 +254,27 @@ test "a bad address says what is wrong with it" {
     }
 }
 
+priv fn refusal(config: minip2p.Config) -> str needs { minip2p.PortableNative, minip2p.Native } {
+    try { minip2p.PortableEndpoint.open("10.0.0.1/24", config)?.close(); "" } catch { e => e.message }
+}
+
+test "TCP limits apply and QUIC settings are refused" {
+    provide { minip2p.PortableNative, minip2p.Native } {
+        let limits = minip2p.TcpConfig { max_connections: .Some(1), yamux: minip2p.YamuxConfig { receive_window: .Some(524_288) } }
+        let a = listening("10.0.0.1").with_tcp_config(limits)
+        let net = Net.new(Node.open("10.0.0.1/24", a)?, Node.open("10.0.0.2/24", listening("10.0.0.2"))?)
+        defer net.close()
+        net.echo(pattern(4_096))?
+        let small = minip2p.TcpConfig { yamux: minip2p.YamuxConfig { receive_window: .Some(1) } }
+        assert refusal(listening("10.0.0.1").with_tcp_config(small)).contains("receive_window")
+        assert refusal(listening("10.0.0.1").with_listen_default()).contains("no QUIC")
+        assert refusal(listening("10.0.0.1").with_quic_limits(minip2p.QuicLimits {})).contains("no QUIC")
+        assert refusal(listening("10.0.0.1").with_webtransport_certificate(b"", b"")).contains("no QUIC")
+        assert refusal(listening("10.0.0.1").with_circuit_limit(.MaxFrame { bytes: 0 })).contains("CircuitLimits")
+        assert refusal(minip2p.Config.new()).contains("no bound local address")
+    }
+}
+
 test "mDNS connects endpoints that were told nothing" {
     provide { minip2p.PortableNative, minip2p.Native } {
         let buffers = minip2p.MdnsBuffers { datagrams: 2, ..minip2p.MdnsBuffers.default() }

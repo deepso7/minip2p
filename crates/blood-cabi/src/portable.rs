@@ -16,7 +16,7 @@ use minip2p::smoltcp::wire::{HardwareAddress, IpAddress, IpCidr};
 use minip2p::{
     Clock, Ed25519Keypair, Endpoint, EntropySource, Keypair, ManualClock, Multiaddr, Now, PeerAddr,
     PortableBuildError, PortableEndpointBuilder, SharedEntropy, SmoltcpConfig, SmoltcpMdnsConfig,
-    SmoltcpStack, SmoltcpTransport,
+    SmoltcpStack, SmoltcpTransport, TcpConfig,
 };
 use minip2p_core::platform::StdEntropy;
 
@@ -24,8 +24,9 @@ use crate::host::{self, Host, HostPlatform, Status};
 use crate::lane::{self, Failure, Lane, Out, Settings};
 use crate::wire::Reader;
 
-/// This endpoint's unicast address and prefix, such as `10.0.0.1/24`, as raw
-/// UTF-8; repeat the key for a second. Its presence makes the endpoint
+/// This endpoint's address and prefix, such as `10.0.0.1/24`, as raw UTF-8;
+/// repeat the key for a second. smoltcp panics on one that isn't unicast, so
+/// that is refused. Its presence makes the endpoint
 /// portable, so it comes before the other keys here.
 pub(crate) const ADDRESS: u16 = 0x0701;
 /// `mtu: u32, packets: u32`: the longest IP packet, and how many may wait in
@@ -119,6 +120,8 @@ impl RxToken for Received {
     }
 }
 
+/// Queues one packet. TCP keeps to the MTU; a longer datagram is lost, as on
+/// a real link, since the stack has no way to be told.
 pub(crate) struct Sender<'a> {
     queue: &'a mut VecDeque<Vec<u8>>,
     mtu: usize,
@@ -128,8 +131,6 @@ impl TxToken for Sender<'_> {
     fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, len: usize, write: F) -> R {
         let mut packet = vec![0; len];
         let result = write(&mut packet);
-        // TCP keeps to the MTU. A longer datagram is lost, as on a real link:
-        // the stack has no way to be told.
         if len <= self.mtu {
             self.queue.push_back(packet);
         }
@@ -214,7 +215,6 @@ impl Lane for Portable {
                 let address: IpCidr = text
                     .parse()
                     .map_err(|()| Failure::invalid("not an IP address with a prefix length"))?;
-                // The stack panics on any other.
                 if !address.address().is_unicast() {
                     return Err(Failure::invalid("not a unicast address"));
                 }
@@ -332,6 +332,7 @@ impl HostPlatform for PortablePlatform {
 
 /// Builds a portable endpoint from its settings.
 pub(crate) fn bind(mut settings: Settings) -> Result<Host<PortablePlatform>, Failure> {
+    settings.check_portable()?;
     let identity = match settings.control.identity.take() {
         Some(identity) => Keypair::from(identity),
         None => Ed25519Keypair::generate().into(),
@@ -380,6 +381,12 @@ pub(crate) fn bind(mut settings: Settings) -> Result<Host<PortablePlatform>, Fai
         }
         (None, Some(_)) => return Err(Failure::invalid("mDNS has buffers but isn't on")),
         (None, None) => {}
+    }
+    if let Some(config) = settings.transport.tcp_config(TcpConfig::default())? {
+        builder = builder.tcp_config(config);
+    }
+    if let Some(limits) = settings.nat.circuit_limits.take() {
+        builder = builder.circuit_limits(limits);
     }
     for address in &settings.transport.listen {
         builder = builder.listen(address.to_string());
