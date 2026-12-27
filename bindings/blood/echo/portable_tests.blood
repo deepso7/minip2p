@@ -254,13 +254,18 @@ priv fn ending(mut c: minip2p.PortableClosing) -> Ending needs { minip2p.Portabl
 test "a close reports its last events and its last packets tell the peer" {
     provide { minip2p.PortableNative, minip2p.Native } {
         let net = Net.new(Node.open("10.0.0.1/24", listening("10.0.0.1"))?, Node.open("10.0.0.2/24", listening("10.0.0.2"))?)
-        let echoed: bool = try { net.echo(b"hello")?; true } catch { _ => false }
+        let failed: Option<str> = try { net.echo(b"hello")?; .None } catch {
+            minip2p.Error.Native { op, .. } => .Some(op.clone())
+            minip2p.Error.OpenFailed | minip2p.Error.MalformedBatch => .Some("the library")
+            Fault.Failed { message } => .Some(message.clone())
+            Fault.Stalled | Fault.Closed | Fault.Mismatch { .. } => .Some("no echo")
+        }
         let Net { a, b, packet, .. } = move net
         defer b.close()
         let Node { endpoint, conn, .. } = move a
         let closing = endpoint.close_with_report()
         defer closing.close()
-        assert echoed
+        assert failed == .None
         let end = ending(mut closing)?
         assert end.errors == 0
         assert end.closed == conn
@@ -275,25 +280,23 @@ test "a close reports its last events and its last packets tell the peer" {
     }
 }
 
+/// A peer id that no endpoint here has.
+priv const NOBODY: str = "12D3KooWDpJ7As7BWAwRMfu1VU2WCqNjvq387JEYKDBj4kx6nXTN"
+
 test "a close names the dial it cut off, and has nothing to say without one" {
     provide { minip2p.PortableNative, minip2p.Native } {
         let idle = minip2p.PortableEndpoint.open("10.0.0.1/24", listening("10.0.0.1"))?
-        let peer = own_peer(idle)
         let quiet = idle.close_with_report()
         defer quiet.close()
         assert ending(mut quiet)? == Ending { closed: .None, outcome: .Some(.Drained), unfinished: [], errors: 0 }
         let dialer = minip2p.PortableEndpoint.open("10.0.0.2/24", minip2p.Config.new())?
-        let dialed: bool = try { let _ = dialer.connect("/ip4/10.0.0.9/tcp/1/p2p/$peer")?; true } catch { _ => false }
+        let failed: Option<minip2p.Error> = try { let _ = dialer.connect("/ip4/10.0.0.9/tcp/1/p2p/$NOBODY")?; .None } catch { e => .Some(e) }
         let cut = dialer.close_with_report()
         defer cut.close()
-        assert dialed
+        assert failed == .None
         let end = ending(mut cut)?
-        assert end.outcome == .Some(.DeadlineExpired) && end.unfinished == [peer]
+        assert end.outcome == .Some(.DeadlineExpired) && end.unfinished == [NOBODY]
     }
-}
-
-priv fn own_peer(e: minip2p.PortableEndpoint) -> str needs { minip2p.PortableNative, minip2p.Native } {
-    try { e.listen_addrs()?[0].split("/p2p/")[1].clone() } catch { _ => "" }
 }
 
 test "the clock only goes forward and an idle endpoint waits for packets alone" {
