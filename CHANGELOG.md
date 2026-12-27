@@ -14,9 +14,11 @@ Breaking changes and their migrations. Release notes for each tag are generated 
 
 `Endpoint.open()` and `Endpoint.open_with()` work as before. Nothing existing changes.
 
-### Every inbound hole punch reports `InboundDirectUpgrade`
+### `NatEvent::InboundDirectUpgrade` when the circuit closes before the punch arrives
 
-The peer that dials through a relay closes the circuit once its hole punch lands. When that close reached the other peer before the punched connection did, that peer never reported `NatEvent::InboundDirectUpgrade` (`inboundDirectUpgrade` in the TypeScript SDKs). It now does, after a `ConnectionClosed` for the circuit and a `ConnectionEstablished` for the punched connection instead of one `ConnectionReplaced`, so `old_conn_id` may name a connection already reported closed. Nothing needs to change unless your code expects that id to be open.
+The peer that dials through a relay closes the circuit once its hole punch lands. When that close reached the other peer before the punched connection did, that peer never reported `NatEvent::InboundDirectUpgrade`. In Rust it now does, if the punched connection is the peer's next one and arrives within the punch's time limit. The event follows a `ConnectionClosed` for the circuit and a `ConnectionEstablished` for the punched connection instead of one `ConnectionReplaced`, so `old_conn_id` may name a connection already reported closed. Nothing needs to change unless your code expects that id to be open.
+
+The TypeScript SDKs emit `inboundDirectUpgrade` in this case too, but can still leave it out when the circuit opens and closes before your code receives any of its events, since your code never saw that connection.
 
 ### Blood binding and `AsRawFd` on macOS
 
