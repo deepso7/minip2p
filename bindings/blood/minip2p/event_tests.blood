@@ -53,3 +53,40 @@ test "every truncation of a configured event's fields is malformed" {
         assert got == .Err(.MalformedBatch)
     }
 }
+
+test "listener events decode, and every truncation of one is malformed" {
+    let changed = std.bytes.Bytes.new()
+    changed.push_u32_le(2)
+    put_bytes(mut changed, b"/a")
+    put_bytes(mut changed, b"/b")
+    let failed = std.bytes.Bytes.new()
+    put_bytes(mut failed, b"/a")
+    put_bytes(mut failed, b"too many open files")
+    let recovered = std.bytes.Bytes.new()
+    put_bytes(mut recovered, b"/a")
+    let out = std.bytes.Bytes.new()
+    put(mut out, 32, 0, NO_STREAM, changed)
+    put(mut out, 33, 0, NO_STREAM, failed)
+    put(mut out, 34, 0, NO_STREAM, recovered)
+    put(mut out, 47, 0, NO_STREAM, b"later transport kind")
+    let batch = batch_of(move out)
+    let events = batch.all_events()
+    let .Some(.Transport { event: .ListenAddressesChanged { addrs } }) = events.next()? else { fail Error.MalformedBatch }
+    let texts = addrs
+    assert texts.len() == 2 && texts.next() is .Some(first) && std.bytes.eq(first, b"/a")
+    let .Some(.Transport { event: .ListenerFailed { addr, message } }) = events.next()? else { fail Error.MalformedBatch }
+    assert std.bytes.eq(addr, b"/a") && std.bytes.eq(message, b"too many open files")
+    let .Some(.Transport { event: .ListenerRecovered { addr: back } }) = events.next()? else { fail Error.MalformedBatch }
+    assert std.bytes.eq(back, b"/a")
+    assert events.next()? is .Some(.Transport { event: .Unknown { kind } }) && kind == 47
+    for (kind, whole) in [(32u32, changed.view_of()), (33u32, failed.view_of()), (34u32, recovered.view_of())] {
+        for cut in 0..whole.len() {
+            let short = std.bytes.Bytes.new()
+            put(mut short, kind, 0, NO_STREAM, whole[..cut])
+            let cut_batch = batch_of(move short)
+            let cut_events = cut_batch.all_events()
+            let got: Result<bool, Error> = try { .Ok(cut_events.next()?.is_some()) } catch { e => .Err(e) }
+            assert got == .Err(.MalformedBatch)
+        }
+    }
+}

@@ -212,6 +212,13 @@ impl Lane for Transport {
         Ok(builder)
     }
 
+    fn check_portable(&self) -> Result<(), Failure> {
+        if self.listen_default || self.quic.is_some() || self.certificate.is_some() {
+            return Err(Failure::invalid("a portable endpoint has no QUIC"));
+        }
+        Ok(())
+    }
+
     fn call<P: HostPlatform>(
         host: &mut Host<P>,
         op: u32,
