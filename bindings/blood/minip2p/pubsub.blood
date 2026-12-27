@@ -1,0 +1,11 @@
+/// Gossipsub topics and messages.
+namespace minip2p
+
+/// What happened on a topic.
+@derive(Copy)
+pub enum PubsubEvent {
+    /// A kind this version doesn't know.
+    Unknown { kind: u32 },
+}
+
+priv fn pubsub_event(r: Record) -> Option<PubsubEvent> { .Some(.Unknown { kind: r.kind }) }

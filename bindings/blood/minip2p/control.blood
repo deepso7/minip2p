@@ -1,0 +1,60 @@
+/// Identity, protocols, connections and streams.
+namespace minip2p
+
+priv const SET_SEED: u16 = 0x0101
+priv const SET_PROTOCOL: u16 = 0x0102
+
+priv const OP_LAST_ERROR: u32 = 0x0101
+priv const OP_NEXT_RECORD: u32 = 0x0102
+priv const OP_OPEN_STREAM: u32 = 0x0103
+
+/// Gives the endpoint a lasting identity: the `seed` of [[Endpoint.open_with]]. Without it, the
+/// endpoint has a new peer id each time.
+pub fn Config.with_seed(move c: Config, seed: [u8]) -> Config {
+    put_setting(mut c, SET_SEED, seed)
+    move c
+}
+
+/// Adds an application protocol, as in [[Endpoint.open_with]]. Peers can open streams for any of them;
+/// [[Endpoint.open_stream]] opens the first, [[Endpoint.open_stream_on]] any.
+pub fn Config.with_protocol(move c: Config, protocol: str) -> Config {
+    put_setting(mut c, SET_PROTOCOL, protocol)
+    move c
+}
+
+/// What happened to a peer or its connection, beyond [[Event]].
+@derive(Copy)
+pub enum ControlEvent {
+    /// The peer has said who it is and what it speaks. `peer` and `protocols` are UTF-8.
+    PeerReady { conn: u64, peer: [u8], protocols: Texts },
+    /// A kind this version doesn't know.
+    Unknown { kind: u32 },
+}
+
+priv fn control_event(r: Record) -> Option<ControlEvent> {
+    let data = r.payload
+    let at = 0u64
+    match r.kind {
+        16 => .Some(.PeerReady { conn: r.conn, peer: take_bytes(data, mut at)?, protocols: take_texts(data, mut at)? }),
+        _ => .Some(.Unknown { kind: r.kind }),
+    }
+}
+
+/// As [[Endpoint.open_stream]], for any protocol the endpoint was opened with.
+pub fn Endpoint.open_stream_on(mut e: Endpoint, conn: u64, protocol: str) -> StreamKey needs { Native } fails { Error } {
+    let input = std.bytes.Bytes.new()
+    input.push_u64_le(conn)
+    put_bytes(mut input, protocol)
+    StreamKey { conn, stream: query_u64(e.handle, "open_stream_on", OP_OPEN_STREAM, input)? }
+}
+
+/// Why the last call that failed did, in words. Only for the functions that
+/// [[Endpoint.open_config]] endpoints add, whose [[Error.Native]] names the function and not a C symbol.
+pub fn Endpoint.last_error(e: Endpoint) -> str needs { Native } fails { Error } {
+    std.text.from_utf8_lossy(query(e.handle, "last_error", OP_LAST_ERROR, b"")?)
+}
+
+/// The buffer that the next event needs.
+priv fn next_record_size(handle: u64) -> u64 needs { Native } fails { Error } {
+    query_u64(handle, "mp_poll_batch", OP_NEXT_RECORD, b"")?
+}

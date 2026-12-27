@@ -1,0 +1,103 @@
+/// Endpoints opened from a [[minip2p.Config]]: several addresses and protocols, and every event.
+namespace echo
+
+priv const QUIC: str = "/ip4/127.0.0.1/udp/0/quic-v1"
+priv const TCP: str = "/ip4/127.0.0.1/tcp/0"
+
+priv fn two_protocols() -> minip2p.Config {
+    minip2p.Config.new().with_listen(QUIC).with_listen(TCP).with_protocol("/first/1").with_protocol("/second/1")
+}
+
+/// What one configured endpoint has seen so far.
+priv struct Log {
+    pub batch: minip2p.Batch,
+    pub conn: Option<u64>,
+    pub key: Option<minip2p.StreamKey>,
+    pub ready: Vec<str>,
+    pub peer: str,
+    pub supported: Vec<str>,
+    pub text: std.bytes.Bytes,
+}
+
+priv fn Log.new() -> Log {
+    Log { batch: minip2p.Batch.with_capacity(minip2p.MIN_BATCH_CAPACITY), conn: .None, key: .None, ready: [], peer: "", supported: [], text: std.bytes.Bytes.new() }
+}
+
+priv fn Log.step(mut l: Log, mut e: minip2p.Endpoint) needs { minip2p.Native } fails { minip2p.Error, Fault } {
+    while e.poll(mut l.batch)? {
+        let events = l.batch.all_events()
+        while events.next()? is .Some(event) {
+            match event {
+                .StreamReady { key, protocol, .. } => {
+                    l.key = .Some(key)
+                    l.ready.push(std.text.from_utf8_lossy(protocol))
+                }
+                .Control { event: .PeerReady { peer, protocols, .. } } => {
+                    l.peer = std.text.from_utf8_lossy(peer)
+                    let names = protocols
+                    while names.next() is .Some(name) { l.supported.push(std.text.from_utf8_lossy(name)) }
+                }
+                .Core { event: .ConnectSettled { conn, message, .. } } => {
+                    if conn.is_none() { fail Fault.Failed { message: std.text.from_utf8_lossy(message) } }
+                    l.conn = conn
+                }
+                .Core { event: .Data { key, payload } } => {
+                    l.text.push_bytes(payload)
+                    e.consumed(key, payload.len())?
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+test "a stream names its protocol, and a peer's long protocol list outgrows the batch" {
+    provide { std.sys.Host, minip2p.Native } {
+        let names = ["/long/$n/0123456789012345678901234567890123456789" for n in 0..20]
+        for address in 0u64..2 {
+            let config = two_protocols()
+            for name in names { config = move config.with_protocol(name) }
+            let server = minip2p.Endpoint.open_config(config)?
+            defer server.close()
+            let client = minip2p.Endpoint.open_config(two_protocols().with_seed(seed(1)))?
+            defer client.close()
+            let addrs = server.listen_addrs()?
+            assert addrs.len() == 2 && addrs[0] == server.addr()?
+            let _ = client.connect(addrs[address])?
+            let c = Log.new()
+            let s = Log.new()
+            let opened: Option<minip2p.StreamKey> = .None
+            let sent = false
+            let end = std.sys.Clock.now() + LIMIT_NS
+            while s.text.len() < 5 || c.supported.is_empty() {
+                if std.sys.Clock.now() >= end { fail Fault.Stalled }
+                c.step(mut client)?
+                s.step(mut server)?
+                if opened.is_none() && c.conn is .Some(conn) { opened = .Some(client.open_stream_on(conn, "/second/1")?) }
+                if !sent && c.key is .Some(key) { sent = client.send(key, b"hello")? == 5 }
+            }
+            assert c.key == opened
+            assert c.ready == ["/second/1"] && s.ready == ["/second/1"]
+            assert std.bytes.eq(s.text.view_of(), b"hello")
+            assert c.peer == own_id(server)? && s.peer == own_id(client)?
+            for name in names { assert c.supported.contains(name) }
+            assert c.supported.contains("/first/1")
+        }
+    }
+}
+
+test "a configured endpoint says why it can't be opened or do something" {
+    provide { std.sys.Host, minip2p.Native } {
+        let bad: Option<minip2p.ConfigError> = try { minip2p.Endpoint.open_config(two_protocols().with_listen("nonsense"))?.close(); .None } catch { e => .Some(e) }
+        assert bad is .Some(e) && e.reason == .InvalidArgument && e.message.starts_with("setting 0x0201: ")
+        let first = minip2p.Endpoint.open_config(two_protocols())?
+        defer first.close()
+        let addr = first.addr()?
+        let again = minip2p.Config.new().with_listen(addr[..addr.find("/p2p/")?])
+        let taken: Option<minip2p.ConfigError> = try { minip2p.Endpoint.open_config(again)?.close(); .None } catch { e => .Some(e) }
+        assert taken is .Some(e) && e.reason == .Refused && !e.message.is_empty()
+        let gone: Option<minip2p.Error> = try { let _ = first.open_stream_on(12_345, "/first/1")?; .None } catch { e => .Some(e) }
+        assert gone == .Some(.Native { op: "open_stream_on", reason: .Gone })
+        assert first.last_error()? == "Gone"
+    }
+}

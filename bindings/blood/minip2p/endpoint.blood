@@ -31,18 +31,23 @@ pub enum Error {
     MalformedBatch,
 }
 
-/// A libp2p endpoint listening on one QUIC port. Spend it with [[Endpoint.close]].
+/// A libp2p endpoint. Spend it with [[Endpoint.close]].
 pub linear struct Endpoint { priv handle: u64 }
 
 priv const ADDR_CAPACITY: u64 = 512
 priv const PEER_ID_CAPACITY: u64 = 128
+priv const ERROR_CAPACITY: u64 = 1024
 
 /// The length of the seed [[Endpoint.open_with]] takes.
 pub const SEED_BYTES: u64 = 32
 
 priv fn checked(op: str, code: i64) -> u64 fails { Error } {
     if code >= 0 { return code.to_u64() }
-    let reason: Reason = match code {
+    fail .Native { op: op.clone(), reason: reason_of(code) }
+}
+
+priv fn reason_of(code: i64) -> Reason {
+    match code {
         -2 => .Panicked,
         -3 => .InvalidArgument,
         -4 => .BufferTooSmall,
@@ -51,7 +56,6 @@ priv fn checked(op: str, code: i64) -> u64 fails { Error } {
         -7 => .DriveFailed,
         _ => .Other { code },
     }
-    fail .Native { op: op.clone(), reason }
 }
 
 /// Opens an endpoint with a fresh key on `127.0.0.1` and a port the system picks.
@@ -72,6 +76,19 @@ pub fn Endpoint.open() -> Endpoint needs { Native } fails { Error } {
 ///   without a line break. A peer that doesn't speak it can connect but not open a stream.
 pub fn Endpoint.open_with(seed: [u8], listen: str, protocol: str) -> Endpoint needs { Native } fails { Error } {
     Endpoint { handle: checked("mp_open_with", Native.open_with(seed, listen, protocol))? }
+}
+
+/// Opens an endpoint with several addresses, several protocols or other settings of [[Config]].
+///
+/// It has events of its own: read its batches with [[Batch.all_events]] to see them.
+pub fn Endpoint.open_config(config: Config) -> Endpoint needs { Native } fails { ConfigError } {
+    let text = std.bytes.Bytes.zeroed(ERROR_CAPACITY)
+    let code = Native.open_config(config.fields, mut text.slice_mut(0, ERROR_CAPACITY))
+    if code < 0 {
+        let at = 0u64
+        fail ConfigError { reason: reason_of(code), message: std.text.from_utf8_lossy(take_bytes(text, mut at) ?? b"") }
+    }
+    Endpoint { handle: code.to_u64() }
 }
 
 /// Frees the endpoint, dropping whatever the peer hasn't read: see [[Endpoint.finish]] for how not to. Deregister it from any poller first: its descriptor closes too.
@@ -183,13 +200,24 @@ pub fn Endpoint.has_pending(e: Endpoint) -> bool needs { Native } fails { Error 
 
 /// Does pending network work and replaces the contents of `batch` with the events it produced.
 /// Returns `false` once drained: only then may the caller wait.
+///
+/// `batch` grows if one event of an endpoint from [[Endpoint.open_config]] is larger than it.
 pub fn Endpoint.poll(mut e: Endpoint, mut batch: Batch) -> bool needs { Native } fails { Error } {
     batch.len = 0
-    let capacity = batch.bytes.len()
-    let n = checked("mp_poll_batch", Native.poll_batch(e.handle, mut batch.bytes.slice_mut(0, capacity)).to_i64())?
-    if n > capacity { fail .MalformedBatch }
+    let code = poll_into(e.handle, mut batch)
+    if code == BUFFER_TOO_SMALL {
+        batch.bytes = std.bytes.Bytes.zeroed(next_record_size(e.handle)?)
+        code = poll_into(e.handle, mut batch)
+    }
+    let n = checked("mp_poll_batch", code)?
+    if n > batch.bytes.len() { fail .MalformedBatch }
     batch.len = n
     n > 0
+}
+
+priv fn poll_into(handle: u64, mut batch: Batch) -> i64 needs { Native } {
+    let capacity = batch.bytes.len()
+    Native.poll_batch(handle, mut batch.bytes.slice_mut(0, capacity)).to_i64()
 }
 
 /// How long a wait may last before the endpoint must be polled again, counted from

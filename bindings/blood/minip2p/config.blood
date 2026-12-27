@@ -1,0 +1,33 @@
+/// The settings of [[Endpoint.open_config]].
+namespace minip2p
+
+/// Settings for one endpoint, built up in steps:
+///
+/// ```blood
+/// let config = minip2p.Config.new()
+///     .with_listen("/ip4/0.0.0.0/udp/4001/quic-v1")
+///     .with_listen("/ip4/0.0.0.0/tcp/4001")
+///     .with_protocol("/my-app/1")
+/// ```
+///
+/// Nothing is checked until [[Endpoint.open_config]], whose [[ConfigError]] says what is wrong. It
+/// can hold a secret key: don't print or store it.
+pub struct Config { priv fields: std.bytes.Bytes }
+
+/// Why an endpoint could not be opened.
+@derive(Eq, Show)
+pub struct ConfigError {
+    /// [[Reason.InvalidArgument]] for settings that can never work, [[Reason.Refused]] for an address
+    /// that can't be used now or too many open endpoints.
+    pub reason: Reason,
+    pub message: str,
+}
+
+/// No settings. An endpoint needs at least one [[Config.with_listen]].
+pub fn Config.new() -> Config { Config { fields: std.bytes.Bytes.new() } }
+
+/// Adds one setting. A feature's settings are in its own file, each a `Config.with_*` that calls this.
+priv fn put_setting(mut c: Config, key: u16, value: [u8]) {
+    c.fields.push_u16_le(key)
+    put_bytes(mut c.fields, value)
+}

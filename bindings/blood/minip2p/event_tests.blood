@@ -1,0 +1,55 @@
+/// The decoder of all events against hand-built batches. No native call is made here.
+namespace minip2p
+
+priv fn peer_ready() -> std.bytes.Bytes {
+    let fields = std.bytes.Bytes.new()
+    put_bytes(mut fields, b"peer")
+    fields.push_u32_le(2)
+    put_bytes(mut fields, b"/a/1")
+    put_bytes(mut fields, b"")
+    fields
+}
+
+test "configured events decode beside the core ones" {
+    let out = std.bytes.Bytes.new()
+    put(mut out, 1, 7, 0, b"")
+    put(mut out, 2, 7, 4, b"\x01/a/1")
+    put(mut out, 16, 7, NO_STREAM, peer_ready())
+    put(mut out, 9, 7, 0, b"later core kind")
+    put(mut out, 111, 0, NO_STREAM, b"later discovery kind")
+    put(mut out, 4096, 7, 0, b"later feature")
+    let batch = batch_of(move out)
+    let events = batch.all_events()
+    assert events.next()? is .Some(.Core { event: .Connected { conn } }) && conn == 7
+    assert events.next()? is .Some(.StreamReady { key, initiated_locally, protocol }) && key.stream == 4 && initiated_locally && std.bytes.eq(protocol, b"/a/1")
+    let .Some(.Control { event: .PeerReady { conn, peer, protocols } }) = events.next()? else { fail Error.MalformedBatch }
+    assert conn == 7 && std.bytes.eq(peer, b"peer") && protocols.len() == 2
+    let names = protocols
+    assert names.next() is .Some(name) && std.bytes.eq(name, b"/a/1")
+    assert names.next() is .Some(name) && name.len() == 0
+    assert names.next() is .None
+    assert events.next()? is .Some(.Discovery { event: .Unknown { kind } }) && kind == 111
+    assert events.next()? is .None
+}
+
+test "the frozen events still read a configured endpoint's batch" {
+    let out = std.bytes.Bytes.new()
+    put(mut out, 2, 7, 4, b"\x00/a/1")
+    put(mut out, 16, 7, NO_STREAM, peer_ready())
+    let batch = batch_of(move out)
+    let events = batch.events()
+    assert events.next()? is .Some(.StreamOpened { key, initiated_locally }) && key.stream == 4 && !initiated_locally
+    assert events.next()? is .None
+}
+
+test "every truncation of a configured event's fields is malformed" {
+    let whole = peer_ready()
+    for cut in 0..whole.len() {
+        let out = std.bytes.Bytes.new()
+        put(mut out, 16, 7, NO_STREAM, whole.view_range(0, cut))
+        let batch = batch_of(move out)
+        let events = batch.all_events()
+        let got: Result<bool, Error> = try { .Ok(events.next()?.is_some()) } catch { e => .Err(e) }
+        assert got == .Err(.MalformedBatch)
+    }
+}

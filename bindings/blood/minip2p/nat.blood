@@ -1,0 +1,11 @@
+/// Reachability, relayed connections and hole punching.
+namespace minip2p
+
+/// What happened to this endpoint's reachability or a connection's path.
+@derive(Copy)
+pub enum NatEvent {
+    /// A kind this version doesn't know.
+    Unknown { kind: u32 },
+}
+
+priv fn nat_event(r: Record) -> Option<NatEvent> { .Some(.Unknown { kind: r.kind }) }

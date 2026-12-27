@@ -1,0 +1,27 @@
+/// Listen addresses and transport limits.
+namespace minip2p
+
+priv const SET_LISTEN: u16 = 0x0201
+
+priv const OP_LISTEN_ADDRS: u32 = 0x0201
+
+/// Adds a listen address with an IP, such as `/ip4/0.0.0.0/udp/4001/quic-v1` or
+/// `/ip4/0.0.0.0/tcp/4001`. An endpoint can only dial over a transport that it also listens on.
+pub fn Config.with_listen(move c: Config, address: str) -> Config {
+    put_setting(mut c, SET_LISTEN, address)
+    move c
+}
+
+/// What happened to a listener.
+@derive(Copy)
+pub enum TransportEvent {
+    /// A kind this version doesn't know.
+    Unknown { kind: u32 },
+}
+
+priv fn transport_event(r: Record) -> Option<TransportEvent> { .Some(.Unknown { kind: r.kind }) }
+
+/// Every address a peer can dial, each as in [[Endpoint.addr]], which returns the first.
+pub fn Endpoint.listen_addrs(e: Endpoint) -> Vec<str> needs { Native } fails { Error } {
+    owned_texts(query(e.handle, "listen_addrs", OP_LISTEN_ADDRS, b"")?)?
+}

@@ -1,0 +1,11 @@
+/// Endpoints without sockets, for simulations and userspace networks: the caller moves their IP
+/// packets and their clock.
+namespace minip2p
+
+/// The C functions a [[PortableEndpoint]] needs. Unlike [[Native]] it isn't `shareable`: such an
+/// endpoint belongs to the thread that opened it, so pool tasks can't have this service.
+pub extern service PortableNative {
+    priv fn open_config(config: [u8], mut error: [u8]) -> i64 = "mp_open_config"
+    priv fn call(h: u64, op: u32, input: [u8], mut out: [u8]) -> i64 = "mp_call"
+    priv fn close(h: u64) -> i32 = "mp_close"
+}

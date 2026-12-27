@@ -1,0 +1,11 @@
+/// Finding peers through beacons and mDNS.
+namespace minip2p
+
+/// What happened in the peer book.
+@derive(Copy)
+pub enum DiscoveryEvent {
+    /// A kind this version doesn't know.
+    Unknown { kind: u32 },
+}
+
+priv fn discovery_event(r: Record) -> Option<DiscoveryEvent> { .Some(.Unknown { kind: r.kind }) }

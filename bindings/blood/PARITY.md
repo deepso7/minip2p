@@ -25,10 +25,10 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | Rust | Blood | Status | Notes |
 | --- | --- | --- | --- |
 | `Endpoint` | `Endpoint` | partial | See each method's row |
-| `EndpointBuilder<Std>::bind` | `Endpoint.{open, open_with}` | covered |  |
-| `EndpointBuilder`, `Endpoint<Std>::builder` | `Endpoint.{open, open_with}` | partial | Only identity, one listen address and one protocol can be set |
+| `EndpointBuilder<Std>::bind` | `Endpoint.{open, open_with, open_config}` | covered |  |
+| `EndpointBuilder`, `Endpoint<Std>::builder` | `Config`, `Config.new` | partial | Only identity, listen addresses and protocols can be set |
 | `EndpointBuilder<Std>: Default` | `Endpoint.open` | equivalent | Same as `builder()` |
-| `EndpointBuilder<Std>::identity` | `Endpoint.open_with` | partial | Ed25519 seeds only |
+| `EndpointBuilder<Std>::identity` | `Endpoint.open_with`, `Config.with_seed` | partial | Ed25519 seeds only |
 | `Ed25519Keypair`, `Keypair` | `SEED_BYTES`, `Endpoint.open_with` | partial | Passed as a seed; no signing or key type of its own |
 | `Keypair::Ed25519` | `Endpoint.open_with` | covered |  |
 | `Keypair::HybridEd25519MlDsa65`, `HybridKeypair` |  | gap | Post-quantum identities |
@@ -41,9 +41,10 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 
 | Rust | Blood | Status | Notes |
 | --- | --- | --- | --- |
-| `EndpointBuilder<Std>::listen_on_multiaddr` | `Endpoint.open_with` | partial | One QUIC address |
+| `EndpointBuilder<Std>::listen_on_multiaddr` | `Endpoint.open_with`, `Config.with_listen` | covered | `open_with` takes one QUIC address |
 | `EndpointBuilder<Std>::listen_on` | `Endpoint.open_with` | equivalent | Takes the address as text |
-| `EndpointBuilder<Std>::listen_default`, `Endpoint::{listen_all, bound_addresses}` |  | gap | More than one listen address |
+| `Endpoint::listen_all` | `Endpoint.listen_addrs` | covered |  |
+| `EndpointBuilder<Std>::listen_default`, `Endpoint::bound_addresses` |  | gap |  |
 | `Endpoint<Std>::listen`, `Endpoint::peer_id` | `Endpoint.addr` | equivalent | The local peer id is the address's `/p2p` part |
 | `Multiaddr`, `PeerAddr`, `PeerId` | `Endpoint.{open_with, addr, connect, peer_id}` | equivalent | Text |
 | `MultiaddrError`, `PeerAddrError` | `Reason.InvalidArgument` | equivalent | Text goes in, so parsing fails in the call that takes it |
@@ -51,7 +52,7 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `Endpoint::set_external_addresses` |  | gap |  |
 | `EndpointEvent::{ListenAddressesChanged, ListenerError, ListenerRecovered}` |  | gap | The native library drops them |
 | `EndpointBuilder<Std>::quic_limits`, `QuicLimits`, `CongestionController` |  | gap | QUIC tuning |
-| `EndpointBuilder<Std>::tcp_config`, `TcpConfig`, `YamuxConfig` |  | gap | TCP; `crates/blood-cabi` doesn't enable the feature |
+| `EndpointBuilder<Std>::tcp_config`, `TcpConfig`, `YamuxConfig` |  | gap | TCP limits; `Config.with_listen` takes TCP addresses |
 | `EndpointBuilder<Std>::webtransport_certificate_pem`, `Endpoint<Std>::set_webtransport_certificate_pem`, `SetWebTransportCertificateError` |  | gap | WebTransport certificates |
 
 ## Connections
@@ -88,19 +89,21 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 
 | Rust | Blood | Status | Notes |
 | --- | --- | --- | --- |
-| `Endpoint::{is_peer_ready, peer_readiness, peer_info}`, `EndpointEvent::{IdentifyReceived, PeerReady, IdentifyFailed}`, `IdentifyMessage`, `IdentifyFailure` |  | gap |  |
+| `Endpoint::{is_peer_ready, peer_readiness, peer_info}`, `EndpointEvent::{IdentifyReceived, IdentifyFailed}`, `IdentifyMessage`, `IdentifyFailure` |  | gap |  |
+| `EndpointEvent::PeerReady`, `EndpointEvent::PeerReady.{peer_id, conn_id, protocols}` | `ControlEvent.PeerReady`, `ControlEvent.PeerReady.{peer, conn, protocols}` | covered |  |
 | `Endpoint::ping`, `EndpointEvent::{PingRttMeasured, PingFailed}`, `PingFailure` |  | gap |  |
 
 ## Protocols and streams
 
 | Rust | Blood | Status | Notes |
 | --- | --- | --- | --- |
-| `EndpointBuilder::manual_ack_protocol` | `Endpoint.open_with` | partial | Exactly one protocol |
-| `EndpointBuilder::{protocol, protocol_with_inbound_limit}`, `Endpoint::{add_protocol, add_manual_ack_protocol, protocol_id, protocol_name}`, `ProtocolId`, `ProtocolRef`, `RESERVED_PROTOCOL_IDS`, `EndpointEvent::StreamReady.{protocol, protocol_id}` |  | gap | More than one protocol, inbound limits, automatic acknowledgement |
-| `Endpoint::open_stream` | `Endpoint.open_stream` | partial | Always the endpoint's one protocol |
+| `EndpointBuilder::manual_ack_protocol` | `Endpoint.open_with`, `Config.with_protocol` | covered |  |
+| `EndpointBuilder::{protocol, protocol_with_inbound_limit}`, `Endpoint::{add_protocol, add_manual_ack_protocol, protocol_id, protocol_name}`, `ProtocolId`, `ProtocolRef`, `RESERVED_PROTOCOL_IDS`, `EndpointEvent::StreamReady.protocol` |  | gap | Adding protocols later, inbound limits, automatic acknowledgement, protocol handles |
+| `Endpoint::open_stream` | `Endpoint.{open_stream, open_stream_on}` | covered |  |
 | `StreamKey` | `StreamKey` | covered |  |
 | `StreamId` | `StreamKey.stream` | equivalent | A `u64` |
-| `EndpointEvent::StreamReady` | `Event.StreamOpened` | partial | Doesn't name the protocol |
+| `EndpointEvent::StreamReady` | `Event.StreamOpened`, `EndpointEvent.StreamReady` | covered | Only `EndpointEvent` names the protocol |
+| `EndpointEvent::StreamReady.protocol_id` | `EndpointEvent.StreamReady.protocol` | covered |  |
 | `EndpointEvent::StreamReady.{peer_id, stream, initiated_locally}` | `Event.StreamOpened.{key, initiated_locally}`, `Endpoint.peer_id` | covered |  |
 | `Endpoint::try_send_slice` | `Endpoint.send` | covered |  |
 | `Endpoint::try_send_stream`, `SendOutcome` | `Endpoint.send` | equivalent | Returns the accepted length |
@@ -197,4 +200,8 @@ Features `discovery` and `mdns`, which `crates/blood-cabi` doesn't enable.
 | --- | --- | --- | --- |
 |  | `Error`, `Error.{Native, MalformedBatch}`, `Reason`, `Reason.{Panicked, BufferTooSmall, Other}` | blood-only | Failures of the C ABI itself |
 |  | `MIN_BATCH_CAPACITY`, `Native` | blood-only | The buffer and functions of the C ABI |
+|  | `ConfigError`, `Endpoint.last_error` | blood-only | Why the native library refused something, in words |
+|  | `Batch.all_events`, `AllEvents`, `AllEvents.next`, `Texts`, `Texts.{len, next}` | blood-only | Reading a batch in place |
+|  | `EndpointEvent`, `ControlEvent`, `TransportEvent`, `NatEvent`, `RelayServerEvent`, `PubsubEvent`, `DiscoveryEvent` | blood-only | Groups of the events above; all but the first two are still empty |
+|  | `PortableNative` | blood-only | The functions of the C ABI for an endpoint without sockets; nothing uses it yet |
 |  | `sooner` | blood-only | One wait over several endpoints |

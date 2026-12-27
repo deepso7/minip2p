@@ -7,6 +7,8 @@ namespace minip2p
 pub shareable extern service Native {
     priv fn open() -> u64 = "mp_open"
     priv fn open_with(seed: [u8], listen: [u8], protocol: [u8]) -> i64 = "mp_open_with"
+    priv fn open_config(config: [u8], mut error: [u8]) -> i64 = "mp_open_config"
+    priv fn call(h: u64, op: u32, input: [u8], mut out: [u8]) -> i64 = "mp_call"
     priv fn fd(h: u64) -> i32 = "mp_fd"
     priv fn deadline_ms(h: u64) -> i32 = "mp_deadline_ms"
     priv fn addr(h: u64, mut out: [u8]) -> i32 = "mp_addr"

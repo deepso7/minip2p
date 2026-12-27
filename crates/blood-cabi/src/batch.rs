@@ -1,32 +1,42 @@
 //! The event record format and the bounded writer that fills a batch.
 
 use core::mem::MaybeUninit;
+use std::collections::VecDeque;
 
 use minip2p::{Bytes, ConnectOutcome, ConnectionId, EndpointEvent, StreamId, StreamKey};
+
+use crate::wire::Encoder;
+use crate::{control, discovery, nat, pubsub, relay_server};
 
 /// `kind: u32, payload_len: u32, conn: u64, stream: u64`, little endian.
 pub(crate) const HEADER: usize = 24;
 /// Longest error message a record carries; longer ones are cut.
 const MAX_MESSAGE: usize = 256;
-/// Smallest batch buffer: any record but a data one always fits in it.
+/// Smallest batch buffer. Of the first eight kinds, any record but a data one
+/// fits in it, unless its protocol's id has the longest possible name.
 pub(crate) const MIN_BATCH: usize = HEADER + MAX_MESSAGE;
 /// The stream id of a record about a whole connection; 0 is a QUIC stream.
 pub(crate) const NO_STREAM: u64 = u64::MAX;
 
-/// A record's kind, as the ABI numbers it.
+/// A record's kind, as the ABI numbers it. These go to every endpoint; the
+/// ones from 16 on are the feature modules' own, for configured endpoints.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u32)]
-pub(crate) enum Kind {
-    Connected = 1,
-    StreamOpened = 2,
-    Data = 3,
-    Closed = 4,
-    Error = 5,
-    Writable = 6,
-    RemoteFinished = 7,
+pub(crate) struct Kind(pub(crate) u32);
+
+impl Kind {
+    const CONNECTED: Self = Self(1);
+    const STREAM_OPENED: Self = Self(2);
+    const DATA: Self = Self(3);
+    const CLOSED: Self = Self(4);
+    const ERROR: Self = Self(5);
+    const WRITABLE: Self = Self(6);
+    const REMOTE_FINISHED: Self = Self(7);
     /// A dial ended: `stream` is its id, and `conn` is 0 when it failed.
-    ConnectSettled = 8,
+    const CONNECT_SETTLED: Self = Self(8);
 }
+
+/// The records a batch is written from, oldest first.
+pub(crate) type Queue = VecDeque<Record>;
 
 /// One event waiting to be written.
 #[derive(Debug)]
@@ -66,9 +76,26 @@ impl Record {
         }
     }
 
+    /// A feature module's record. Only what [`crate::host::disconnect`] should
+    /// drop along with a connection names one here; an event that outlives it
+    /// carries the connection's id in its fields instead.
+    pub(crate) fn of_event(kind: Kind, conn: Option<ConnectionId>, fields: Encoder) -> Self {
+        Self {
+            kind,
+            conn: conn.map_or(0, |conn| conn.as_u64()),
+            stream: NO_STREAM,
+            payload: fields.into_vec().into(),
+        }
+    }
+
+    /// The buffer this record needs to be written whole.
+    pub(crate) fn size(&self) -> usize {
+        HEADER + self.payload.len()
+    }
+
     /// The stream and payload length still to be written, for a data record.
     pub(crate) fn unwritten_data(&self) -> Option<(StreamKey, usize)> {
-        (self.kind == Kind::Data).then(|| {
+        (self.kind == Kind::DATA).then(|| {
             let stream = StreamKey::new(ConnectionId::new(self.conn), StreamId::new(self.stream));
             (stream, self.payload.len())
         })
@@ -76,13 +103,13 @@ impl Record {
 
     /// Whether this is the end of a whole connection, and which.
     pub(crate) fn closed_connection(&self) -> Option<u64> {
-        (self.kind == Kind::Closed && self.stream == NO_STREAM).then_some(self.conn)
+        (self.kind == Kind::CLOSED && self.stream == NO_STREAM).then_some(self.conn)
     }
 
-    /// Whether this is about one stream. [`Kind::Connected`] and
-    /// [`Kind::ConnectSettled`] use the field for something else.
+    /// Whether this is about one stream. [`Kind::CONNECTED`] and
+    /// [`Kind::CONNECT_SETTLED`] use the field for something else.
     pub(crate) fn is_of_stream(&self, stream: StreamKey) -> bool {
-        !matches!(self.kind, Kind::Connected | Kind::ConnectSettled)
+        !matches!(self.kind, Kind::CONNECTED | Kind::CONNECT_SETTLED)
             && self.stream != NO_STREAM
             && self.conn == stream.conn_id().as_u64()
             && self.stream == stream.stream_id().as_u64()
@@ -92,61 +119,68 @@ impl Record {
     /// end, or a dial that found it.
     pub(crate) fn is_within(&self, conn: u64) -> bool {
         self.conn == conn
-            && !matches!(self.kind, Kind::Connected | Kind::ConnectSettled)
+            && !matches!(self.kind, Kind::CONNECTED | Kind::CONNECT_SETTLED)
             && self.closed_connection().is_none()
     }
 
     /// Turns a dial that settled on `conn` into a failed one.
     pub(crate) fn fail_dial_to(&mut self, conn: u64) {
-        if self.kind == Kind::ConnectSettled && self.conn == conn {
+        if self.kind == Kind::CONNECT_SETTLED && self.conn == conn {
             self.conn = 0;
             self.payload = Bytes::from_static(b"the connection was disconnected");
         }
     }
 
-    /// Queues what the ABI reports for `event`; most events have no record.
-    pub(crate) fn push_event(event: EndpointEvent, queue: &mut impl Extend<Self>) {
+    /// Queues what the ABI reports for `event`. Only a `configured` endpoint
+    /// gets more than the first eight kinds as they first were.
+    pub(crate) fn push_event(event: EndpointEvent, configured: bool, queue: &mut Queue) {
         let record = match event {
             EndpointEvent::ConnectionEstablished { conn_id, .. } => {
-                Self::of_connection(Kind::Connected, conn_id.as_u64(), 0)
+                Self::of_connection(Kind::CONNECTED, conn_id.as_u64(), 0)
             }
             EndpointEvent::ConnectionClosed { conn_id, .. } => {
-                Self::of_connection(Kind::Closed, conn_id.as_u64(), NO_STREAM)
+                Self::of_connection(Kind::CLOSED, conn_id.as_u64(), NO_STREAM)
             }
             EndpointEvent::ConnectionReplaced { old, new, .. } => {
-                queue.extend([Self::of_connection(Kind::Closed, old.as_u64(), NO_STREAM)]);
-                Self::of_connection(Kind::Connected, new.as_u64(), 0)
+                queue.push_back(Self::of_connection(Kind::CLOSED, old.as_u64(), NO_STREAM));
+                Self::of_connection(Kind::CONNECTED, new.as_u64(), 0)
             }
             EndpointEvent::StreamReady {
                 stream,
                 initiated_locally,
+                protocol_id,
                 ..
             } => {
                 let side: &'static [u8] = if initiated_locally { &[1] } else { &[0] };
-                Self::of_stream(Kind::StreamOpened, stream, Bytes::from_static(side))
+                let payload = if configured {
+                    [side, protocol_id.as_bytes()].concat().into()
+                } else {
+                    Bytes::from_static(side)
+                };
+                Self::of_stream(Kind::STREAM_OPENED, stream, payload)
             }
             EndpointEvent::StreamData { stream, data, .. } if !data.is_empty() => {
-                Self::of_stream(Kind::Data, stream, data)
+                Self::of_stream(Kind::DATA, stream, data)
             }
             EndpointEvent::StreamWritable { stream, .. } => {
-                Self::of_stream(Kind::Writable, stream, Bytes::new())
+                Self::of_stream(Kind::WRITABLE, stream, Bytes::new())
             }
             EndpointEvent::StreamRemoteWriteClosed { stream, .. } => {
-                Self::of_stream(Kind::RemoteFinished, stream, Bytes::new())
+                Self::of_stream(Kind::REMOTE_FINISHED, stream, Bytes::new())
             }
             EndpointEvent::StreamClosed { stream, .. } => {
-                Self::of_stream(Kind::Closed, stream, Bytes::new())
+                Self::of_stream(Kind::CLOSED, stream, Bytes::new())
             }
             EndpointEvent::StreamWriteStopped {
                 stream, error_code, ..
             } => Self::with_message(
-                Kind::Error,
+                Kind::ERROR,
                 stream.conn_id().as_u64(),
                 stream.stream_id().as_u64(),
                 format!("the peer stopped reading (code {error_code})"),
             ),
             EndpointEvent::Error(error) => Self::with_message(
-                Kind::Error,
+                Kind::ERROR,
                 error.conn_id.map_or(0, |conn| conn.as_u64()),
                 error.stream_id.map_or(NO_STREAM, |stream| stream.as_u64()),
                 error.detail,
@@ -161,11 +195,21 @@ impl Record {
                     ConnectOutcome::Failed(failure) => (0, failure.to_string()),
                     other => (0, format!("{other:?}")),
                 };
-                Self::with_message(Kind::ConnectSettled, conn, connect_id.as_u64(), message)
+                Self::with_message(Kind::CONNECT_SETTLED, conn, connect_id.as_u64(), message)
             }
+            _ if !configured => return,
+            EndpointEvent::PeerReady {
+                peer_id,
+                conn_id,
+                protocols,
+            } => return control::push_peer_ready(peer_id, conn_id, &protocols, queue),
+            EndpointEvent::Nat(event) => return nat::push_event(event, queue),
+            EndpointEvent::RelayServer(event) => return relay_server::push_event(event, queue),
+            EndpointEvent::Gossipsub(event) => return pubsub::push_event(event, queue),
+            EndpointEvent::Discovery(event) => return discovery::push_event(event, queue),
             _ => return,
         };
-        queue.extend([record]);
+        queue.push_back(record);
     }
 }
 
@@ -227,7 +271,7 @@ impl<'a, S: Slot> Writer<'a, S> {
         let Some(room) = self.free.len().checked_sub(HEADER) else {
             return false;
         };
-        let splits = record.kind == Kind::Data && room > 0;
+        let splits = record.kind == Kind::DATA && room > 0;
         if record.payload.len() > room && !splits {
             return false;
         }
@@ -235,7 +279,7 @@ impl<'a, S: Slot> Writer<'a, S> {
         let Ok(payload_len) = u32::try_from(payload.len()) else {
             return false;
         };
-        self.put(&(record.kind as u32).to_le_bytes())
+        self.put(&(record.kind.0).to_le_bytes())
             && self.put(&payload_len.to_le_bytes())
             && self.put(&record.conn.to_le_bytes())
             && self.put(&record.stream.to_le_bytes())
@@ -251,7 +295,7 @@ mod tests {
     #[test]
     fn a_data_record_splits_at_the_buffer_end_and_keeps_its_tail() {
         let stream = StreamKey::new(ConnectionId::new(7), StreamId::new(4));
-        let mut record = Record::of_stream(Kind::Data, stream, Bytes::from_static(b"abcde"));
+        let mut record = Record::of_stream(Kind::DATA, stream, Bytes::from_static(b"abcde"));
         let mut out = [0u8; HEADER + 3];
         let mut writer = Writer::new(&mut out);
         assert!(!writer.record(&mut record), "a tail is left");
@@ -271,7 +315,7 @@ mod tests {
     #[test]
     fn a_long_error_is_cut_at_a_character_and_never_split() {
         let mut record = Record::with_message(
-            Kind::Error,
+            Kind::ERROR,
             1,
             NO_STREAM,
             "x".to_owned() + &"é".repeat(MAX_MESSAGE),

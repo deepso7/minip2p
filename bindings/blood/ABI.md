@@ -1,4 +1,4 @@
-# minip2p Blood C ABI (validation spike)
+# minip2p Blood C ABI
 
 Owner: the Rust crate `minip2p-blood-cabi` (`crates/blood-cabi`). There is no version check, so relink after rebuilding the library.
 
@@ -10,6 +10,8 @@ All functions are `extern "C"`. Handles, connection ids and stream ids are `u64`
 | --- | --- |
 | `mp_open_with(seed, seed_len, listen, listen_len, protocol, protocol_len) -> i64` | handle, or a negative code. `seed`: 32 bytes, an Ed25519 secret key. `listen`: a QUIC multiaddress with an IP. `protocol`: `/` and at most 255 more bytes, no line break |
 | `mp_open() -> u64` | handle, 0 on failure. Fresh key, QUIC on 127.0.0.1 UDP port 0, protocol `/echo/1` |
+| `mp_open_config(config, config_len, error, error_cap) -> i64` | handle, or a negative code, with the reason in `error`. See [Configured endpoints](#configured-endpoints) |
+| `mp_call(h, op: u32, input, input_len, out, cap) -> i64` | byte count of operation `op`'s result. See [Operations](#operations) |
 | `mp_fd(h) -> i32` | borrowed epoll (Linux) or kqueue (macOS) fd, level-triggered readable when there is socket work. Do not close or read it |
 | `mp_deadline_ms(h) -> i32` | ms until the next drive; -1 infinite, 0 now, -2 error |
 | `mp_addr(h, out, cap) -> i32` | byte count of the dialable UTF-8 address (with `/p2p/<id>`, no NUL) |
@@ -36,6 +38,7 @@ Negative results are errors:
 | -5 | this one call was refused (stream still opening, more credit than is owed); the endpoint still works. From `mp_open_with`: the address can't be bound, or 64 handles are open |
 | -6 | the stream or connection has ended or never existed; nothing else is affected. Its kind-4 event may still be queued. `mp_consumed`, and `mp_send` with `len = 0`, return 0 instead |
 | -7 | `mp_poll_batch` only: driving the endpoint failed, which concerns all its connections. Queued events are kept for the next call |
+| -8 | a portable endpoint was used on another thread than the one that opened it |
 
 ## Event batch
 
@@ -74,7 +77,7 @@ Skip any unknown kind by its `payload_len`. Connection ids are never 0; stream i
 
 ## Rules
 
-- **`mp_poll_batch` needs `cap >= 280`**, else -4. Use 64 KiB or more for throughput. It runs at most one drive per call. One data chunk may be split over several kind-3 records.
+- **`mp_poll_batch` needs `cap >= 280`**, else -4. A configured endpoint can also have a larger record: see [Events](#events). Use 64 KiB or more for throughput. It runs at most one drive per call. One data chunk may be split over several kind-3 records.
 - **`mp_send` offers at most 256 KiB to the stream per call**, and never keeps your buffer after it returns. Keep calling until everything is accepted or it returns 0. Only then does a kind-6 event follow. On a working handle `len = 0` returns 0 and sends nothing, without looking at the ids: it is 0 for an ended or unknown stream too, so it can't test whether a stream is alive.
 - **`mp_consumed` is required.** Kind-3 data is not acknowledged by `mp_poll_batch`; an unacknowledged stream stalls its sender after one receive window. The credit is owed for dropped bytes too, and **after a kind 4**: a closed stream or connection keeps its slot until every delivered byte is returned, and the endpoint refuses new ones once the slots run out. Once an ended stream's bytes are all returned, further calls return 0 and do nothing, as do calls for a stream or connection that never existed: on a working handle `mp_consumed` never returns -6. Only bytes that `mp_poll_batch` has written to your buffer are owed: a chunk's tail still queued for the next batch is not. Returning more than is owed on a stream that is open or has unreturned bytes, queued ones included, is -5 and returns nothing.
 - **`mp_peer_id` is about identity, not permission.** The peer proved that it holds the key behind the id, but any key will do: the caller decides whom to trust. The id is known from the connection's kind 1 until the `mp_poll_batch` after the one that returned its kind 4; before and after that the result is -6. Connection ids are never reused, so a peer that reconnects has a new one.
@@ -87,3 +90,44 @@ Skip any unknown kind by its `payload_len`. Connection ids are never 0; stream i
 - Calls are thread safe: one handle's calls run one at a time, different handles run in parallel.
 - **`mp_close` does not wait for calls running on other threads.** New calls get -1 at once. Running ones finish normally, and only when the last returns are the endpoint, its socket and its fd freed and its peers told. To be sure of that when `mp_close` returns, join the other threads first.
 - **`mp_close` and `mp_disconnect` abort.** Bytes the peer's program has not read yet can be lost: have it answer first, as above. QUIC's close is sent at once, also in the middle of a transfer, and the peer reports kind 4 with `stream = 2^64-1` about 0.1 s after it next runs (it waits out QUIC's closing period). The close is one UDP packet, sent once. If it is lost, or the socket has no room for it at that moment, the peer notices only at its 30 s idle timeout.
+
+## Configured endpoints
+
+`mp_open_config` opens an endpoint with any settings. All the functions above work on it too. Its settings, the inputs and results of `mp_call` and its own events share one encoding: integers are little endian; `str` and bytes are a `u32` length and the bytes; a list is a `u32` count and its items; `bool` is a `u8`, 0 or 1; an optional field is a `bool`, then the value if it is 1. An empty buffer may be null. Buffers of one call must not overlap.
+
+`config` is any number of `key: u16, len: u32, value[len]`. An unknown key or malformed value is -3, so no setting is ever ignored. On failure `error` holds a `str`, cut to fit.
+
+| Key | Value |
+| --- | --- |
+| `0x0101` | 32 bytes, an Ed25519 secret key; a fresh one without it |
+| `0x0102` | UTF-8, a protocol, as for `mp_open_with`. Repeatable; `mp_open_stream` opens the first |
+| `0x0201` | UTF-8, a listen address: `/quic-v1`, `/quic-v1/webtransport` or `/tcp`, with an IP. Repeatable |
+| `0x0701` | UTF-8, an IP address and prefix length such as `10.0.0.1/24`. Repeatable. Makes the endpoint portable |
+
+### Operations
+
+After an error other than -4, operation `0x0101` returns the reason. After -4 nothing has changed: call again with a larger `out`. Input left over is -3.
+
+| Op | Input | Result |
+| --- | --- | --- |
+| `0x0101` | none | why the handle's last failed `mp_call` failed: UTF-8, no length before it |
+| `0x0102` | none | `u64`: the `cap` that `mp_poll_batch` needs for the next queued record, 0 without one |
+| `0x0103` | `conn: u64, protocol: str` | `u64`: stream id, as `mp_open_stream` for any registered protocol |
+| `0x0201` | none | list of `str`: every dialable address |
+| `0x0701` | `monotonic_ms: u64` | none; portable only: sets the clock, which can't go back |
+| `0x0702` | one IP packet, at most 1500 bytes | none; portable only: hands over a received packet. -5 means that 256 are waiting |
+| `0x0703` | none | portable only: the next IP packet to deliver, or empty. Needs `cap >= 1500` |
+
+### Events
+
+A configured endpoint has more kinds, and its kind 2 has the protocol's UTF-8 after the first byte. **If the next record is larger than `cap`, `mp_poll_batch` returns -4 and keeps it**: ask `0x0102` for the size. `mp_open` and `mp_open_with` endpoints have only kinds 1 to 8, as above.
+
+| Kind | Event | `conn` | `stream` | Payload |
+| --- | --- | --- | --- | --- |
+| 16 | the peer has identified itself | id | 2^64-1 | `peer: str`, list of `str`: its protocols |
+
+The high byte of a key or operation names its feature, and so does a kind's block of 16: control `0x01xx` and 16, transport `0x02xx` and 32, NAT and relays `0x03xx` and 48, relay server `0x04xx` and 64, pubsub `0x05xx` and 80, discovery `0x06xx` and 96, portable `0x07xx`.
+
+### Portable endpoints
+
+A portable endpoint has no sockets: TCP runs over IP packets that the caller moves, on a clock that the caller sets. It belongs to the thread that opened it, and ends with it. `mp_fd` is -5. To drive it, set the clock, hand over what arrived, call `mp_poll_batch` until it returns 0, take every packet, then ask `mp_deadline_ms`, which counts from the clock last set. While 256 packets wait to be taken, the endpoint can't get further.

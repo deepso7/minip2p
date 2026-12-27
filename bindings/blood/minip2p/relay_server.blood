@@ -1,0 +1,11 @@
+/// Relaying for others.
+namespace minip2p
+
+/// What happened on this endpoint's relay service.
+@derive(Copy)
+pub enum RelayServerEvent {
+    /// A kind this version doesn't know.
+    Unknown { kind: u32 },
+}
+
+priv fn relay_server_event(r: Record) -> Option<RelayServerEvent> { .Some(.Unknown { kind: r.kind }) }

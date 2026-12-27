@@ -17,6 +17,11 @@ fn plausible<T>(ptr: *const T, len: usize) -> bool {
     !ptr.is_null() && isize::try_from(len).is_ok()
 }
 
+/// As [`plausible`], for a buffer that may be null when it is empty.
+fn optional<T>(ptr: *const T, len: usize) -> bool {
+    len == 0 || plausible(ptr, len)
+}
+
 /// Opens an endpoint with the caller's identity, listen address and protocol,
 /// and returns its handle or a negative status.
 ///
@@ -46,6 +51,76 @@ pub unsafe extern "C" fn mp_open_with(
     // SAFETY: as for `seed`, with `protocol_len` bytes.
     let protocol = unsafe { core::slice::from_raw_parts(protocol, protocol_len) };
     host::open_with(seed, listen, protocol)
+}
+
+/// Opens an endpoint from encoded settings and returns its handle, or a
+/// negative status and why in `error`: a `u32` length and UTF-8 text.
+///
+/// # Safety
+///
+/// `config` must be null or readable for `config_len` bytes, and `error` null
+/// or writable for `error_cap` bytes. They must not overlap.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mp_open_config(
+    config: *const u8,
+    config_len: usize,
+    error: *mut u8,
+    error_cap: usize,
+) -> i64 {
+    if !optional(config, config_len) || !optional(error, error_cap) {
+        return Status::InvalidArgument.code().into();
+    }
+    let config = if config_len == 0 {
+        &[]
+    } else {
+        // SAFETY: non-null and at most `isize::MAX` bytes, checked above; the
+        // caller promises `config_len` initialized bytes that do not change meanwhile.
+        unsafe { core::slice::from_raw_parts(config, config_len) }
+    };
+    let error = if error_cap == 0 {
+        &mut []
+    } else {
+        // SAFETY: as for `config`; the caller promises `error_cap` writable bytes
+        // nothing else touches meanwhile, `config` included.
+        unsafe { core::slice::from_raw_parts_mut(error.cast::<MaybeUninit<u8>>(), error_cap) }
+    };
+    host::open_config(config, error)
+}
+
+/// Runs operation `op` on its encoded input and returns the length of its
+/// encoded result, or a negative status.
+///
+/// # Safety
+///
+/// `input` must be null or readable for `input_len` bytes, and `out` null or
+/// writable for `cap` bytes. They must not overlap.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mp_call(
+    handle: u64,
+    op: u32,
+    input: *const u8,
+    input_len: usize,
+    out: *mut u8,
+    cap: usize,
+) -> i64 {
+    if !optional(input, input_len) || !optional(out, cap) {
+        return Status::InvalidArgument.code().into();
+    }
+    let input = if input_len == 0 {
+        &[]
+    } else {
+        // SAFETY: non-null and at most `isize::MAX` bytes, checked above; the
+        // caller promises `input_len` initialized bytes that do not change meanwhile.
+        unsafe { core::slice::from_raw_parts(input, input_len) }
+    };
+    let out = if cap == 0 {
+        &mut []
+    } else {
+        // SAFETY: as for `input`; the caller promises `cap` writable bytes nothing
+        // else touches meanwhile, `input` included.
+        unsafe { core::slice::from_raw_parts_mut(out.cast::<MaybeUninit<u8>>(), cap) }
+    };
+    host::call(handle, op, input, out)
 }
 
 /// Opens an endpoint and returns its handle, or 0.

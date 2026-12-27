@@ -48,7 +48,8 @@ pub const MIN_BATCH_CAPACITY: u64 = 280
 /// The `stream` of an event about a whole connection.
 priv const NO_STREAM: u64 = 0xFFFF_FFFF_FFFF_FFFF
 
-/// Events drained by one [[Endpoint.poll]]. Keep one and pass it to every poll: it never grows.
+/// Events drained by one [[Endpoint.poll]]. Keep one and pass it to every poll.
+/// It only grows for a single event larger than itself, which [[Endpoint.open_with]] never causes.
 ///
 /// It is separate from the endpoint so that a borrowed payload can be sent while it's being read.
 pub struct Batch {
@@ -74,7 +75,7 @@ pub struct Events { priv reader: std.bytes.Reader }
 pub fn Events.next(mut e: Events) -> Option<Event> fails { Error } {
     while !e.reader.is_empty() {
         let .Some(record) = next_record(mut e.reader) else { fail .MalformedBatch }
-        if record.event()? is .Some(event) { return .Some(event) }
+        if core_event(record)? is .Some(event) { return .Some(event) }
     }
     .None
 }
@@ -91,7 +92,7 @@ priv fn next_record(mut r: std.bytes.Reader) -> Option<Record> {
     .Some(Record { kind, conn, stream, payload })
 }
 
-priv fn Record.event(r: Record) -> Option<Event> fails { Error } {
+priv fn core_event(r: Record) -> Option<Event> fails { Error } {
     let conn = r.conn
     let stream = r.stream
     let key = StreamKey { conn, stream }
