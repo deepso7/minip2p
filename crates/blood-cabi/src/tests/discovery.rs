@@ -13,7 +13,7 @@ use crate::discovery::{
     BEACON, DIAL_FAILED, KNOWN_PEERS, MDNS, MDNS_FAILED, MDNS_RECOVERED, NOW, PEER_DISCOVERED,
     PEER_EXPIRED, PEER_UPDATED, PEERS, PROTOCOL_VIOLATION, SHUTDOWN_MDNS,
 };
-use crate::portable::{ADDRESS, MTU, PUT_PACKET, SET_CLOCK, TAKE_PACKET};
+use crate::portable::{ADDRESS, LINK, MDNS_BUFFERS, MTU, PUT_PACKET, SET_CLOCK, TAKE_PACKET};
 use crate::transport::LISTEN;
 use crate::wire::{Encoder, Malformed, Reader};
 
@@ -117,6 +117,26 @@ impl Node {
     fn discovery_now(&self) -> Option<u64> {
         let now = self.call(NOW, &[], 9).expect("the clock");
         optional(&mut Reader::new(&now)).expect("an optional time")
+    }
+
+    /// Ends mDNS, which has reported no failure yet. A goodbye that can't be
+    /// sent has to refuse the call and be the one failure reported, whose
+    /// fields after the message this returns.
+    fn end_mdns(&self) -> Option<Vec<u8>> {
+        let ended = self.call(SHUTDOWN_MDNS, &[], 0);
+        let refusal = ended.err().map(|status| {
+            assert_eq!(status, i64::from(Status::Refused.code()));
+            self.last_error()
+        });
+        self.call(SHUTDOWN_MDNS, &[], 0).expect("twice is fine");
+        let batch = read_out(4096, |out| host::poll_batch(self.handle, out));
+        let mut failures = decode(&batch.expect("the endpoint still works"));
+        failures.retain(|event| event.kind == MDNS_FAILED.0);
+        assert_eq!(failures.len(), usize::from(refusal.is_some()));
+        let failure = failures.pop()?;
+        let mut fields = Reader::new(&failure.payload);
+        assert_eq!(fields.str().ok(), refusal.as_deref());
+        Some(fields.rest().to_vec())
     }
 }
 
@@ -387,6 +407,7 @@ fn an_mdns_failure_says_what_failed_and_its_end_is_reported() {
     assert!(payload_of(EndpointEvent::MdnsRecovered, MDNS_RECOVERED).is_empty());
 }
 
+/// Whether a goodbye can leave is up to this machine's network.
 #[test]
 fn an_endpoint_with_sockets_takes_mdns_and_outlives_its_shutdown() {
     let quiet = Fields::default().defaults(2).flag(false).defaults(8);
@@ -397,15 +418,40 @@ fn an_endpoint_with_sockets_takes_mdns_and_outlives_its_shutdown() {
         .open()
         .expect("open");
     assert!(node.discovery_now().is_some());
-    node.call(SHUTDOWN_MDNS, &[], 0).expect("shut down");
-    node.call(SHUTDOWN_MDNS, &[], 0).expect("twice is fine");
-    node.drain(4096);
+    if let Some(error) = node.end_mdns() {
+        let mut fields = Reader::new(&error);
+        assert_eq!(fields.u32(), Ok(7), "an I/O error: {error:?}");
+        assert_eq!(fields.u32(), Ok(7), "from sending: {error:?}");
+    }
+    assert!(node.discovery_now().is_some(), "the book stays");
 
     let plain = Config::default().with(LISTEN, LOOPBACK).open();
     let plain = plain.expect("open");
     assert_eq!(plain.discovery_now(), None);
     assert!(plain.known_peers().is_empty());
     plain.call(SHUTDOWN_MDNS, &[], 0).expect("nothing to do");
+}
+
+/// The first poll fills the link's only packet and mDNS's only datagram.
+#[test]
+fn a_goodbye_that_cannot_be_sent_is_refused_and_reported_but_ends_mdns() {
+    let words = |values: [u32; 2]| values.map(u32::to_le_bytes).concat();
+    let one_datagram = [words([1500, 1500]), 1u32.to_le_bytes().to_vec()].concat();
+    let node = Config::default()
+        .with(ADDRESS, "10.0.0.1/24")
+        .with(LINK, words([1500, 1]))
+        .with(MDNS_BUFFERS, one_datagram)
+        .with(LISTEN, listen(0))
+        .with(MDNS, [0; 6])
+        .open()
+        .expect("open");
+    let batch = read_out(4096, |out| host::poll_batch(node.handle, out)).expect("poll");
+    let failed = |event: &Event| event.kind == MDNS_FAILED.0;
+    assert!(!decode(&batch).iter().any(failed), "only backpressure");
+
+    let error = node.end_mdns().expect("no room for the goodbye");
+    assert_eq!(error, words([4, 1]), "congested, on interface 1");
+    assert!(node.discovery_now().is_some(), "the book stays");
 }
 
 #[test]
