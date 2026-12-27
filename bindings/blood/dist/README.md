@@ -188,7 +188,7 @@ fn leave(move endpoint: minip2p.Endpoint, mut batch: minip2p.Batch) -> bool need
 }
 ```
 
-Deregister the endpoint, or close the poller, first. That everything was sent doesn't mean that the peer's program has read it: see [Known limits](#known-limits).
+Deregister the endpoint, or close the poller, first. That everything was sent doesn't mean that the peer's program has read it: see [Known limits](#known-limits). A portable endpoint has [`close_with_report`](#closing-a-portable-endpoint) instead.
 
 ### Backpressure and memory
 
@@ -352,13 +352,49 @@ fn turn(
 - **Take every packet after each poll.** While 256 wait, the endpoint can neither send nor receive. `with_link` changes that number and the MTU, which is 1500.
 - **To only dial, leave `with_listen` out.** `listen_addrs()` then fails until `listen_on` adds an address. An `Endpoint` always needs one.
 - The clock never runs by itself and can't go back.
-- `endpoint.with({ e => e.publish("news", b"hello")? })?` calls the functions of other features. Gossipsub, discovery, mDNS and the relay server work here, but a portable relay can't announce addresses or join a mesh. QUIC, WebTransport, `register` and `close_within` don't. Relays do, with `.HolePunching { on: false }`.
+- `endpoint.with({ e => e.publish("news", b"hello")? })?` calls the functions of other features. Gossipsub, discovery, mDNS and the relay server work here, but a portable relay can't announce addresses or join a mesh. QUIC, WebTransport and `register` don't, and [`close_with_report`](#closing-a-portable-endpoint) takes the place of `close_within`. Relays do work, with `.HolePunching { on: false }`.
 - `with_socket_limits` sets the size and number of its TCP sockets: 8 KiB each way and 16 by default.
+
+#### Closing a portable endpoint
+
+`close()` frees the endpoint and loses the packets you haven't taken, so peers aren't told. `close_with_report` keeps the last events and the packets that tell them. It doesn't wait, so it takes no time limit:
+
+```blood
+/// Adds the last packets to `out`, for you to deliver. `true` if every connection was closed on this side.
+fn leave_portable(
+    move endpoint: minip2p.PortableEndpoint,
+    mut batch: minip2p.Batch,
+    mut out: Vec<std.bytes.Bytes>,
+) -> bool needs { minip2p.PortableNative, minip2p.Native } fails { minip2p.Error } {
+    let closing = endpoint.close_with_report()
+    defer closing.close()
+    let drained = false
+    while closing.poll(mut batch)? {
+        let events = batch.all_events()
+        while events.next()? is .Some(event) {
+            if event is .Control { event: .Closed { report } } { drained = report.outcome == .Drained }
+        }
+    }
+    let packet = std.bytes.Bytes.new()
+    while closing.take_packet(mut packet)? {
+        let copy = std.bytes.Bytes.new()
+        copy.push_bytes(packet)
+        out.push(move copy)
+    }
+    drained
+}
+```
+
+- **Take the waiting packets before you close**, as `turn` does. Last packets that find no room in the queue are never sent.
+- **Deliver the last packets**, even after `closing.close()`. Peers learn of the close only from them, and nothing is sent again if one is lost.
+- **`Drained` is about this side only.** It means that every connection was closed here, not that a peer knows or has read everything. To make up for lost packets, `disconnect` each connection first and take turns for up to 10 seconds more: until you close the endpoint, TCP sends them again. Your own `ConnClosed` comes at once and doesn't show that the peer knows.
+- What can't close at once, such as a dial under way, is in `report.unfinished`. The outcome is then `DeadlineExpired`.
+- Bytes in the last events owe no `consumed`.
 
 ## Known limits
 
-- `close`, `close_within` and `disconnect` can lose data the other program hasn't read yet. `finish` your stream, and close only after the peer has answered and finished too. The side that answered waits for `ConnClosed` instead of closing. `has_pending()` being `false` only means that nothing is left to send. Data without a `RemoteFinished` after it may be incomplete.
-- A close is sent once, in one UDP packet. If it is lost, the other peer notices only after the 30-second QUIC idle timeout.
+- `close`, `close_within`, `close_with_report` and `disconnect` can lose data the other program hasn't read yet. `finish` your stream, and close only after the peer has answered and finished too. The side that answered waits for `ConnClosed` instead of closing. `has_pending()` being `false` only means that nothing is left to send. Data without a `RemoteFinished` after it may be incomplete.
+- On QUIC, WebTransport included, a close is sent once, in one UDP packet. If it is lost, the other peer notices only after the QUIC idle timeout, 30 seconds by default. On TCP the system sends a lost close again, but not for a [portable endpoint](#closing-a-portable-endpoint) that has closed. A minip2p peer that hears nothing more over TCP notices after about 40 seconds.
 - At most 64 endpoints can be open at once, portable ones included.
 - mDNS is tested on a simulated network, and hole punching on loopback: neither between real machines.
 
