@@ -1,6 +1,6 @@
 [package]
 name = "minip2p-blood-cabi"
-description = "C ABI over the minip2p Endpoint for the Blood binding (validation spike)"
+description = "C ABI over the minip2p Endpoint for the Blood binding"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -62,7 +62,20 @@ allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
 
 [dependencies]
-minip2p = { package = "minip2p-rs", path = "../minip2p" }
+minip2p = { package = "minip2p-rs", path = "../minip2p", features = [
+  "discovery",
+  "mdns",
+  "relay",
+  "relay-server",
+  "smoltcp",
+  "tcp",
+] }
+# `StdEntropy`, for portable endpoints.
+minip2p-core = { path = "../core" }
+
+[dev-dependencies]
+minip2p-test-support = { path = "../test-support" }
+minip2p-transport = { path = "../transport" }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 # `SourceFd`, to nest an endpoint's descriptor in another poll.

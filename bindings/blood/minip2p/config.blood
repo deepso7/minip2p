@@ -1,0 +1,77 @@
+/// The settings of [[Endpoint.open_config]].
+namespace minip2p
+
+/// Settings for one endpoint, built up in steps:
+///
+/// ```blood
+/// let config = minip2p.Config.new()
+///     .with_listen("/ip4/0.0.0.0/udp/4001/quic-v1")
+///     .with_listen("/ip4/0.0.0.0/tcp/4001")
+///     .with_protocol("/my-app/1")
+/// ```
+///
+/// Nothing is checked until [[Endpoint.open_config]], whose [[ConfigError]] says what is wrong. It
+/// can hold a secret key: don't print or store it.
+pub struct Config { priv fields: std.bytes.Bytes }
+
+/// Why an endpoint could not be opened.
+@derive(Eq, Show)
+pub struct ConfigError {
+    /// [[Reason.InvalidArgument]] for settings that can never work, [[Reason.Refused]] for an address
+    /// that can't be used now or too many open endpoints.
+    pub reason: Reason,
+    pub message: str,
+    pub cause: OpenCause,
+}
+
+/// What stopped an endpoint from opening, where a program can do something about it.
+@derive(Copy, Eq, Show)
+pub enum OpenCause {
+    /// Another socket has a [[Config.with_listen]] address: pick another port, or stop the other program.
+    AddressInUse,
+    /// This machine doesn't have a [[Config.with_listen]] address, at least not now.
+    AddressNotAvailable,
+    /// The system doesn't allow a [[Config.with_listen]] address, as for a port below 1024.
+    PermissionDenied,
+    /// 64 endpoints are open: close one first.
+    TooManyEndpoints,
+    /// Anything else, such as wrong settings or a mesh or mDNS socket: [[ConfigError.message]] says what.
+    Other,
+}
+
+/// Reads what the native library wrote about a failed open: a text, then a `u8` if there was room.
+priv fn config_error(code: i64, data: [u8]) -> ConfigError {
+    let at = 0u64
+    let message = std.text.from_utf8_lossy(take_bytes(data, mut at) ?? b"")
+    let cause: OpenCause = match take_u8(data, mut at) ?? 0 {
+        1 => .AddressInUse,
+        2 => .AddressNotAvailable,
+        3 => .PermissionDenied,
+        4 => .TooManyEndpoints,
+        _ => .Other,
+    }
+    ConfigError { reason: reason_of(code), message, cause }
+}
+
+test "a failed open has a cause, unless it is unknown or didn't fit" {
+    let causes: [OpenCause; 6] = [.Other, .AddressInUse, .AddressNotAvailable, .PermissionDenied, .TooManyEndpoints, .Other]
+    for code in 0u8..6 {
+        let data = std.bytes.Bytes.new()
+        put_bytes(mut data, b"why")
+        assert config_error(-5, data).cause == .Other
+        data.push_byte(code)
+        let error = config_error(-5, data)
+        assert error.reason == .Refused && error.message == "why" && error.cause == causes[code.to_u64()]
+    }
+    assert config_error(-3, b"") == ConfigError { reason: .InvalidArgument, message: "", cause: .Other }
+}
+
+/// No settings. An endpoint needs a [[Config.with_listen]] or [[Config.with_listen_default]]. Only a
+/// [[PortableEndpoint]] can do without, and then it can only dial.
+pub fn Config.new() -> Config { Config { fields: std.bytes.Bytes.new() } }
+
+/// Adds one setting. A feature's settings are in its own file, each a `Config.with_*` that calls this.
+priv fn put_setting(mut c: Config, key: u16, value: [u8]) {
+    c.fields.push_u16_le(key)
+    put_bytes(mut c.fields, value)
+}

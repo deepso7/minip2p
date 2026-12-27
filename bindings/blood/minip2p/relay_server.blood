@@ -1,0 +1,484 @@
+/// Relaying for others.
+namespace minip2p
+
+priv const SET_RELAY_SERVER: u16 = 0x0401
+priv const SET_RELAY_MAX_RESERVATIONS: u16 = 0x0402
+priv const SET_RELAY_MAX_RESERVATIONS_PER_IP: u16 = 0x0403
+priv const SET_RELAY_RESERVATION_DURATION_SECS: u16 = 0x0404
+priv const SET_RELAY_MAX_CIRCUITS: u16 = 0x0405
+priv const SET_RELAY_MAX_CIRCUITS_PER_PEER: u16 = 0x0406
+priv const SET_RELAY_MAX_CIRCUITS_PER_IP: u16 = 0x0407
+priv const SET_RELAY_MAX_CIRCUIT_DURATION_SECS: u16 = 0x0408
+priv const SET_RELAY_MAX_CIRCUIT_BYTES: u16 = 0x0409
+priv const SET_RELAY_MAX_PENDING_HOP_REQUESTS: u16 = 0x040A
+priv const SET_RELAY_MAX_PENDING_STOP_REQUESTS: u16 = 0x040B
+priv const SET_RELAY_CONTROL_STREAM_TIMEOUT_MS: u16 = 0x040C
+priv const SET_RELAY_RESERVATION_RATE_PER_PEER: u16 = 0x040D
+priv const SET_RELAY_RESERVATION_RATE_PER_IP: u16 = 0x040E
+priv const SET_RELAY_CIRCUIT_RATE_PER_PEER: u16 = 0x040F
+priv const SET_RELAY_CIRCUIT_RATE_PER_IP: u16 = 0x0410
+priv const SET_RELAY_MAX_RATE_LIMIT_ENTRIES: u16 = 0x0411
+priv const SET_RELAY_ANNOUNCE: u16 = 0x0412
+priv const SET_RELAY_MESH: u16 = 0x0413
+priv const SET_RELAY_MAX_DIRECTORY_ENTRIES: u16 = 0x0414
+
+priv const OP_RELAY_SET_ACCEPTING: u32 = 0x0401
+priv const OP_RELAY_SET_ANNOUNCE: u32 = 0x0402
+priv const OP_RELAY_MESH_ADDRESSES: u32 = 0x0403
+
+/// The UDP port of a mesh backbone whose [[RelayMeshConfig.listen]] is `.None`.
+pub const DEFAULT_RELAY_MESH_PORT: u16 = 19_877
+
+/// A token bucket: `capacity` requests at once, then one more every `refill_interval_ms`. Neither can
+/// be 0.
+@derive(Copy, Eq, Show)
+pub struct RateLimit { pub capacity: u32, pub refill_interval_ms: u64 }
+
+/// What a relay lets others use. Name only the limits to change: `RelayServerConfig { max_circuits: 64 }`.
+///
+/// "Per IP" counts an IPv4 address, or a whole IPv6 /64. A rate limit of `.None` is no limit.
+@derive(Eq, Show)
+pub struct RelayServerConfig {
+    /// 0 accepts none.
+    pub max_reservations: u64 = 128,
+    /// 0 accepts none from a peer with an IP.
+    pub max_reservations_per_ip: u64 = 8,
+    /// How long a reservation lasts unless renewed. Not 0.
+    pub reservation_duration_secs: u64 = 3_600,
+    /// Relayed connections at once; 0 accepts none.
+    pub max_circuits: u64 = 16,
+    pub max_circuits_per_peer: u64 = 4,
+    pub max_circuits_per_ip: u64 = 8,
+    /// 0 is unlimited. At most 2^32 - 1.
+    pub max_circuit_duration_secs: u64 = 120,
+    /// For each direction of one circuit; 0 is unlimited.
+    pub max_circuit_bytes: u64 = 131_072,
+    /// Requests to this relay under way on one connection.
+    pub max_pending_hop_requests_per_connection: u64 = 10,
+    /// Requests from this relay to a reserved peer under way on one connection.
+    pub max_pending_stop_requests_per_connection: u64 = 10,
+    /// Not 0.
+    pub control_stream_timeout_ms: u64 = 60_000,
+    pub reservation_rate_limit_per_peer: Option<RateLimit> = .Some(RateLimit { capacity: 30, refill_interval_ms: 120_000 }),
+    pub reservation_rate_limit_per_ip: Option<RateLimit> = .Some(RateLimit { capacity: 60, refill_interval_ms: 60_000 }),
+    pub circuit_rate_limit_per_peer: Option<RateLimit> = .Some(RateLimit { capacity: 30, refill_interval_ms: 120_000 }),
+    pub circuit_rate_limit_per_ip: Option<RateLimit> = .Some(RateLimit { capacity: 60, refill_interval_ms: 60_000 }),
+    /// How many peers or IPs each rate limit keeps track of. Once that many have used it lately, it
+    /// refuses all others.
+    pub max_rate_limit_entries: u64 = 1_024,
+}
+
+/// This relay's place in a mesh: several relays with the same [[Config.with_seed]], each reaching the
+/// peers reserved on any of them.
+pub struct RelayMeshConfig {
+    /// The secret key of this node alone, not the shared one, nor another node's: [[SEED_BYTES]] random
+    /// bytes, or 64 for a post-quantum identity, which an endpoint that requires those needs here too.
+    pub seed: Vec<u8>,
+    /// Where the other nodes reach this one, such as `/ip4/0.0.0.0/udp/19877/quic-v1`: at most one
+    /// address each of IPv4 and IPv6. `.None` is [[DEFAULT_RELAY_MESH_PORT]] on every interface.
+    pub listen: Option<Vec<str>> = .None,
+    /// The nodes to dial, each an address with its `/p2p` part from [[Endpoint.relay_mesh_addresses]].
+    /// One side listing the other is enough, and this node's own address is skipped.
+    pub members: Vec<str> = [],
+    /// How many peers reserved on one other node this one keeps track of. It drops the whole list of a
+    /// node with more, with [[RelayServerEvent.Failed]], so allow for the
+    /// [[RelayServerConfig.max_reservations]] of the others.
+    pub max_directory_entries_per_member: u64 = 4_096,
+}
+
+/// Relays for others, within `limits`: peers can reserve a slot here, and others reach them through it.
+///
+/// It tells peers its own listen addresses, unless [[Config.with_relay_server_announce]] has others.
+pub fn Config.with_relay_server(move c: Config, limits: RelayServerConfig) -> Config {
+    put_setting(mut c, SET_RELAY_SERVER, b"")
+    put_number(mut c, SET_RELAY_MAX_RESERVATIONS, limits.max_reservations)
+    put_number(mut c, SET_RELAY_MAX_RESERVATIONS_PER_IP, limits.max_reservations_per_ip)
+    put_number(mut c, SET_RELAY_RESERVATION_DURATION_SECS, limits.reservation_duration_secs)
+    put_number(mut c, SET_RELAY_MAX_CIRCUITS, limits.max_circuits)
+    put_number(mut c, SET_RELAY_MAX_CIRCUITS_PER_PEER, limits.max_circuits_per_peer)
+    put_number(mut c, SET_RELAY_MAX_CIRCUITS_PER_IP, limits.max_circuits_per_ip)
+    put_number(mut c, SET_RELAY_MAX_CIRCUIT_DURATION_SECS, limits.max_circuit_duration_secs)
+    put_number(mut c, SET_RELAY_MAX_CIRCUIT_BYTES, limits.max_circuit_bytes)
+    put_number(mut c, SET_RELAY_MAX_PENDING_HOP_REQUESTS, limits.max_pending_hop_requests_per_connection)
+    put_number(mut c, SET_RELAY_MAX_PENDING_STOP_REQUESTS, limits.max_pending_stop_requests_per_connection)
+    put_number(mut c, SET_RELAY_CONTROL_STREAM_TIMEOUT_MS, limits.control_stream_timeout_ms)
+    put_rate_limit(mut c, SET_RELAY_RESERVATION_RATE_PER_PEER, limits.reservation_rate_limit_per_peer)
+    put_rate_limit(mut c, SET_RELAY_RESERVATION_RATE_PER_IP, limits.reservation_rate_limit_per_ip)
+    put_rate_limit(mut c, SET_RELAY_CIRCUIT_RATE_PER_PEER, limits.circuit_rate_limit_per_peer)
+    put_rate_limit(mut c, SET_RELAY_CIRCUIT_RATE_PER_IP, limits.circuit_rate_limit_per_ip)
+    put_number(mut c, SET_RELAY_MAX_RATE_LIMIT_ENTRIES, limits.max_rate_limit_entries)
+    move c
+}
+
+/// Adds an address for the relay to tell peers, in place of its own. It has to be one they can dial: a
+/// real IP or a name, not `0.0.0.0`. Needs [[Config.with_relay_server]].
+pub fn Config.with_relay_server_announce(move c: Config, address: str) -> Config {
+    put_setting(mut c, SET_RELAY_ANNOUNCE, address)
+    move c
+}
+
+/// Joins the relay to a mesh. Needs [[Config.with_relay_server]], and [[Config.with_seed]] with the
+/// seed that all nodes share. Keep the nodes' clocks in sync: they tell each other when reservations end.
+pub fn Config.with_relay_mesh(move c: Config, mesh: RelayMeshConfig) -> Config {
+    let value = std.bytes.Bytes.new()
+    put_bytes(mut value, mesh.seed)
+    if mesh.listen is .Some(listen) {
+        value.push_byte(1)
+        put_texts(mut value, listen)
+    } else {
+        value.push_byte(0)
+    }
+    put_texts(mut value, mesh.members)
+    put_setting(mut c, SET_RELAY_MESH, value)
+    put_number(mut c, SET_RELAY_MAX_DIRECTORY_ENTRIES, mesh.max_directory_entries_per_member)
+    move c
+}
+
+priv fn put_number(mut c: Config, key: u16, number: u64) {
+    let value = std.bytes.Bytes.new()
+    value.push_u64_le(number)
+    put_setting(mut c, key, value)
+}
+
+priv fn put_rate_limit(mut c: Config, key: u16, limit: Option<RateLimit>) {
+    let value = std.bytes.Bytes.new()
+    if limit is .Some(rate) {
+        value.push_byte(1)
+        value.push_u32_le(rate.capacity)
+        value.push_u64_le(rate.refill_interval_ms)
+    } else {
+        value.push_byte(0)
+    }
+    put_setting(mut c, key, value)
+}
+
+priv fn put_texts(mut out: std.bytes.Bytes, texts: Vec<str>) {
+    out.push_u32_le(texts.len().to_u32())
+    for text in texts { put_bytes(mut out, text) }
+}
+
+/// Pauses or resumes taking new reservations and circuits; the ones there are carry on. Fails with
+/// [[Reason.Refused]] on an endpoint without [[Config.with_relay_server]].
+pub fn Endpoint.set_relay_server_accepting(mut e: Endpoint, accepting: bool) needs { Native } fails { Error } {
+    let input = std.bytes.Bytes.new()
+    input.push_byte(if accepting { 1 } else { 0 })
+    command(e.handle, "set_relay_server_accepting", OP_RELAY_SET_ACCEPTING, input)?
+}
+
+/// Replaces every address of [[Config.with_relay_server_announce]]. With none, the relay tells peers its
+/// own again. If one can't be used, fails with [[Reason.InvalidArgument]] and changes nothing;
+/// [[Endpoint.last_error]] says which.
+pub fn Endpoint.set_relay_server_announce(mut e: Endpoint, addresses: Vec<str>) needs { Native } fails { Error } {
+    let input = std.bytes.Bytes.new()
+    put_texts(mut input, addresses)
+    command(e.handle, "set_relay_server_announce", OP_RELAY_SET_ANNOUNCE, input)?
+}
+
+/// This node's addresses in its mesh, for the [[RelayMeshConfig.members]] of others. Put a real IP in
+/// place of a `0.0.0.0` first. Empty without [[Config.with_relay_mesh]].
+pub fn Endpoint.relay_mesh_addresses(e: Endpoint) -> Vec<str> needs { Native } fails { Error } {
+    owned_texts(query(e.handle, "relay_mesh_addresses", OP_RELAY_MESH_ADDRESSES, b"")?)?
+}
+
+/// What a relay answers a request with.
+@derive(Copy, Eq, Show)
+pub enum RelayStatus {
+    Unused,
+    Ok,
+    ReservationRefused,
+    ResourceLimitExceeded,
+    PermissionDenied,
+    ConnectionFailed,
+    NoReservation,
+    MalformedMessage,
+    UnexpectedMessage,
+    /// A code this version doesn't know.
+    Unknown { code: u64 },
+}
+
+/// Why a reservation was denied. The peer only learns the [[RelayStatus]].
+@derive(Copy, Eq, Show)
+pub enum ReservationDenialReason {
+    /// By [[Endpoint.set_relay_server_accepting]].
+    Paused,
+    /// The request itself came through a relay.
+    OverCircuit,
+    RateLimited,
+    /// [[RelayServerConfig.max_reservations]] or its limit per IP is reached.
+    ReservationLimit,
+    /// The answer would be too large, as with too many addresses to announce.
+    ResponseNotEncodable,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ReservationCloseReason { Expired, ConnectionClosed, InternalFailure }
+
+/// Which way bytes go through a circuit. The source is the peer that asked for it, and the
+/// destination the one with the reservation.
+@derive(Copy, Eq, Show)
+pub enum CircuitDirection { SourceToDestination, DestinationToSource }
+
+/// One end of a circuit.
+@derive(Copy, Eq, Show)
+pub enum CircuitLeg { Source, Destination }
+
+@derive(Copy, Eq, Show)
+pub enum CircuitCloseReason {
+    /// Both sides finished.
+    Eof,
+    /// [[RelayServerConfig.max_circuit_bytes]] was reached.
+    ByteLimit { direction: CircuitDirection },
+    /// [[RelayServerConfig.max_circuit_duration_secs]] was reached.
+    DurationLimit,
+    StreamReset { leg: CircuitLeg },
+    /// The receiving side's connection didn't take the bytes.
+    ForwardFailed { direction: CircuitDirection },
+    ConnectionClosed { leg: CircuitLeg },
+    InternalFailure,
+}
+
+/// Where addresses to announce come from, besides the caller.
+@derive(Copy, Eq, Show)
+pub enum RelayServerAddrSource {
+    /// The endpoint's listeners.
+    Listener,
+    /// Public addresses that AutoNAT confirmed.
+    Confirmed,
+}
+
+/// Why an address can't be announced. Peer ids are UTF-8.
+@derive(Copy)
+pub enum RelayServerAddressErrorKind {
+    Wildcard,
+    Circuit,
+    ConflictingPeerId { expected: [u8], found: [u8] },
+    UnsupportedShape,
+    MissingCerthash,
+    UnexpectedCerthash,
+}
+
+/// Why a mesh node turned away a peer that is no member.
+@derive(Copy, Eq, Show)
+pub enum MeshRejectionReason {
+    /// It doesn't share this mesh's [[Config.with_seed]].
+    InvalidProof,
+    MalformedProof,
+    MalformedAccept,
+    DuplicateProof,
+    TimedOut,
+}
+
+@derive(Copy, Eq, Show)
+pub enum RelayServerErrorKind { OpenStream, SendStream, CloseStream, ResetStream, InternalInvariant, Mesh }
+
+/// What happened on this endpoint's relay service. Every `[u8]` is UTF-8, and a peer id unless it says
+/// otherwise. These events also come after [[Endpoint.disconnect]].
+@derive(Copy)
+pub enum RelayServerEvent {
+    /// A peer has a reservation, or `renewed` its own. `expires_unix_secs` is what it was told.
+    ReservationAccepted { peer: [u8], renewed: bool, expires_unix_secs: Option<u64> },
+    ReservationDenied { peer: [u8], status: RelayStatus, reason: ReservationDenialReason },
+    /// The one end of an accepted reservation.
+    ReservationClosed { peer: [u8], reason: ReservationCloseReason },
+    CircuitDenied { source: [u8], destination: [u8], status: RelayStatus },
+    /// `source` reached `destination` through this relay. In a mesh, `via` is the other node it goes
+    /// through, by its backbone id.
+    CircuitOpened { source: [u8], destination: [u8], via: Option<[u8]> },
+    /// The one end of an opened circuit, with the bytes it took each way.
+    CircuitClosed {
+        source: [u8],
+        destination: [u8],
+        via: Option<[u8]>,
+        source_to_destination: u64,
+        destination_to_source: u64,
+        reason: CircuitCloseReason,
+    },
+    /// New addresses of `source` can't be announced because of the one at `index`. The previous ones
+    /// stay. `address` is an address, not a peer id.
+    AddrsRejected { source: RelayServerAddrSource, index: u64, address: [u8], reason: RelayServerAddressErrorKind },
+    /// The addresses of `source` can be announced again.
+    AddrsRestored { source: RelayServerAddrSource },
+    /// This node now knows all the peers reserved on `member`: `entries` of them.
+    MeshMemberSynced { member: [u8], entries: u64 },
+    /// A node joined the mesh, whichever side dialed. `member` is its backbone id.
+    MeshMemberUp { member: [u8] },
+    MeshMemberDown { member: [u8] },
+    MeshPeerRejected { peer: [u8], reason: MeshRejectionReason },
+    /// Something failed that ends no reservation or circuit by itself. `detail` is text.
+    Failed { kind: RelayServerErrorKind, peer: Option<[u8]>, detail: [u8] },
+    /// A kind this version doesn't know.
+    Unknown { kind: u32 },
+}
+
+priv fn relay_server_event(r: Record) -> Option<RelayServerEvent> {
+    let data = r.payload
+    let at = 0u64
+    match r.kind {
+        64 => .Some(.ReservationAccepted {
+            peer: take_bytes(data, mut at)?,
+            renewed: take_bool(data, mut at)?,
+            expires_unix_secs: if take_bool(data, mut at)? { .Some(take_u64(data, mut at)?) } else { .None },
+        }),
+        65 => .Some(.ReservationDenied {
+            peer: take_bytes(data, mut at)?,
+            status: relay_status(take_u64(data, mut at)?),
+            reason: reservation_denial(take_relay_tag(data, mut at)?)?,
+        }),
+        66 => .Some(.ReservationClosed {
+            peer: take_bytes(data, mut at)?,
+            reason: reservation_close(take_relay_tag(data, mut at)?)?,
+        }),
+        67 => .Some(.CircuitDenied {
+            source: take_bytes(data, mut at)?,
+            destination: take_bytes(data, mut at)?,
+            status: relay_status(take_u64(data, mut at)?),
+        }),
+        68 => .Some(.CircuitOpened {
+            source: take_bytes(data, mut at)?,
+            destination: take_bytes(data, mut at)?,
+            via: if take_bool(data, mut at)? { .Some(take_bytes(data, mut at)?) } else { .None },
+        }),
+        69 => .Some(.CircuitClosed {
+            source: take_bytes(data, mut at)?,
+            destination: take_bytes(data, mut at)?,
+            via: if take_bool(data, mut at)? { .Some(take_bytes(data, mut at)?) } else { .None },
+            source_to_destination: take_u64(data, mut at)?,
+            destination_to_source: take_u64(data, mut at)?,
+            reason: circuit_close(take_relay_tag(data, mut at)?, take_relay_tag(data, mut at)?)?,
+        }),
+        70 => .Some(.AddrsRejected {
+            source: addr_source(take_relay_tag(data, mut at)?)?,
+            index: take_u64(data, mut at)?,
+            address: take_bytes(data, mut at)?,
+            reason: address_error(data, mut at)?,
+        }),
+        71 => .Some(.AddrsRestored { source: addr_source(take_relay_tag(data, mut at)?)? }),
+        72 => .Some(.MeshMemberSynced { member: take_bytes(data, mut at)?, entries: take_u64(data, mut at)? }),
+        73 => .Some(.MeshMemberUp { member: take_bytes(data, mut at)? }),
+        74 => .Some(.MeshMemberDown { member: take_bytes(data, mut at)? }),
+        75 => .Some(.MeshPeerRejected {
+            peer: take_bytes(data, mut at)?,
+            reason: mesh_rejection(take_relay_tag(data, mut at)?)?,
+        }),
+        76 => .Some(.Failed {
+            kind: relay_error_kind(take_relay_tag(data, mut at)?)?,
+            peer: if take_bool(data, mut at)? { .Some(take_bytes(data, mut at)?) } else { .None },
+            detail: take_bytes(data, mut at)?,
+        }),
+        _ => .Some(.Unknown { kind: r.kind }),
+    }
+}
+
+priv fn take_relay_tag(data: [u8], mut at: u64) -> Option<u8> {
+    if at >= data.len() { return .None }
+    let tag = data[at]
+    at = at + 1
+    .Some(tag)
+}
+
+priv fn relay_status(code: u64) -> RelayStatus {
+    match code {
+        0 => .Unused,
+        100 => .Ok,
+        200 => .ReservationRefused,
+        201 => .ResourceLimitExceeded,
+        202 => .PermissionDenied,
+        203 => .ConnectionFailed,
+        204 => .NoReservation,
+        400 => .MalformedMessage,
+        401 => .UnexpectedMessage,
+        _ => .Unknown { code },
+    }
+}
+
+priv fn reservation_denial(tag: u8) -> Option<ReservationDenialReason> {
+    match tag {
+        0 => .Some(.Paused),
+        1 => .Some(.OverCircuit),
+        2 => .Some(.RateLimited),
+        3 => .Some(.ReservationLimit),
+        4 => .Some(.ResponseNotEncodable),
+        _ => .None,
+    }
+}
+
+priv fn reservation_close(tag: u8) -> Option<ReservationCloseReason> {
+    match tag {
+        0 => .Some(.Expired),
+        1 => .Some(.ConnectionClosed),
+        2 => .Some(.InternalFailure),
+        _ => .None,
+    }
+}
+
+priv fn circuit_direction(tag: u8) -> Option<CircuitDirection> {
+    match tag {
+        0 => .Some(.SourceToDestination),
+        1 => .Some(.DestinationToSource),
+        _ => .None,
+    }
+}
+
+priv fn circuit_leg(tag: u8) -> Option<CircuitLeg> {
+    match tag {
+        0 => .Some(.Source),
+        1 => .Some(.Destination),
+        _ => .None,
+    }
+}
+
+priv fn circuit_close(tag: u8, detail: u8) -> Option<CircuitCloseReason> {
+    match tag {
+        0 => .Some(.Eof),
+        1 => .Some(.ByteLimit { direction: circuit_direction(detail)? }),
+        2 => .Some(.DurationLimit),
+        3 => .Some(.StreamReset { leg: circuit_leg(detail)? }),
+        4 => .Some(.ForwardFailed { direction: circuit_direction(detail)? }),
+        5 => .Some(.ConnectionClosed { leg: circuit_leg(detail)? }),
+        6 => .Some(.InternalFailure),
+        _ => .None,
+    }
+}
+
+priv fn addr_source(tag: u8) -> Option<RelayServerAddrSource> {
+    match tag {
+        0 => .Some(.Listener),
+        1 => .Some(.Confirmed),
+        _ => .None,
+    }
+}
+
+priv fn address_error(data: [u8], mut at: u64) -> Option<RelayServerAddressErrorKind> {
+    match take_relay_tag(data, mut at)? {
+        0 => .Some(.Wildcard),
+        1 => .Some(.Circuit),
+        2 => .Some(.ConflictingPeerId { expected: take_bytes(data, mut at)?, found: take_bytes(data, mut at)? }),
+        3 => .Some(.UnsupportedShape),
+        4 => .Some(.MissingCerthash),
+        5 => .Some(.UnexpectedCerthash),
+        _ => .None,
+    }
+}
+
+priv fn mesh_rejection(tag: u8) -> Option<MeshRejectionReason> {
+    match tag {
+        0 => .Some(.InvalidProof),
+        1 => .Some(.MalformedProof),
+        2 => .Some(.MalformedAccept),
+        3 => .Some(.DuplicateProof),
+        4 => .Some(.TimedOut),
+        _ => .None,
+    }
+}
+
+priv fn relay_error_kind(tag: u8) -> Option<RelayServerErrorKind> {
+    match tag {
+        0 => .Some(.OpenStream),
+        1 => .Some(.SendStream),
+        2 => .Some(.CloseStream),
+        3 => .Some(.ResetStream),
+        4 => .Some(.InternalInvariant),
+        5 => .Some(.Mesh),
+        _ => .None,
+    }
+}

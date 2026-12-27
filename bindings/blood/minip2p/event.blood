@@ -1,0 +1,69 @@
+/// Every event of an endpoint from [[Endpoint.open_config]].
+namespace minip2p
+
+/// One thing that happened on an endpoint: an [[Event]], or something only
+/// [[Endpoint.open_config]] endpoints report. Its bytes borrow the [[Batch]].
+///
+/// Later versions add to the features' enums: end a match on one with `_ => {}`.
+@derive(Copy)
+pub enum EndpointEvent {
+    /// Any [[Event]] but [[Event.StreamOpened]], which comes as [[EndpointEvent.StreamReady]].
+    Core { event: Event },
+    /// A stream is ready, as in [[Event.StreamOpened]], and speaks `protocol`, which is UTF-8.
+    StreamReady { key: StreamKey, initiated_locally: bool, protocol: [u8] },
+    Control { event: ControlEvent },
+    Transport { event: TransportEvent },
+    Nat { event: NatEvent },
+    RelayServer { event: RelayServerEvent },
+    Pubsub { event: PubsubEvent },
+    Discovery { event: DiscoveryEvent },
+}
+
+/// The events of the last poll, oldest first, with those that [[Batch.events]] skips.
+pub fn Batch.all_events(b: Batch) -> AllEvents {
+    AllEvents { reader: std.bytes.Reader.new(b.bytes.view_range(0, b.len)) }
+}
+
+/// A cursor over a [[Batch]].
+@derive(Copy)
+pub struct AllEvents { priv reader: std.bytes.Reader }
+
+/// The next event, or `.None` after the last one. Kinds this version doesn't know are skipped.
+pub fn AllEvents.next(mut e: AllEvents) -> Option<EndpointEvent> fails { Error } {
+    while !e.reader.is_empty() {
+        let .Some(record) = next_record(mut e.reader) else { fail .MalformedBatch }
+        if any_event(record)? is .Some(event) { return .Some(event) }
+    }
+    .None
+}
+
+/// Each feature decodes its own range of kinds. `.None` from it means that a known kind is malformed.
+priv fn any_event(r: Record) -> Option<EndpointEvent> fails { Error } {
+    let event: Option<EndpointEvent> = match r.kind {
+        2 => stream_ready(r),
+        _ => match r.kind / 16 {
+            0 => return core_only(r)?,
+            1 => if control_event(r) is .Some(event) { .Some(.Control { event }) } else { .None },
+            2 => if transport_event(r) is .Some(event) { .Some(.Transport { event }) } else { .None },
+            3 => if nat_event(r) is .Some(event) { .Some(.Nat { event }) } else { .None },
+            4 => if relay_server_event(r) is .Some(event) { .Some(.RelayServer { event }) } else { .None },
+            5 => if pubsub_event(r) is .Some(event) { .Some(.Pubsub { event }) } else { .None },
+            6 => if discovery_event(r) is .Some(event) { .Some(.Discovery { event }) } else { .None },
+            _ => return .None,
+        },
+    }
+    if event.is_none() { fail .MalformedBatch }
+    event
+}
+
+priv fn core_only(r: Record) -> Option<EndpointEvent> fails { Error } {
+    let .Some(event) = core_event(r)? else { return .None }
+    .Some(.Core { event })
+}
+
+priv fn stream_ready(r: Record) -> Option<EndpointEvent> {
+    let at = 0u64
+    let initiated_locally = take_bool(r.payload, mut at)?
+    let key = StreamKey { conn: r.conn, stream: r.stream }
+    .Some(.StreamReady { key, initiated_locally, protocol: r.payload[at..] })
+}

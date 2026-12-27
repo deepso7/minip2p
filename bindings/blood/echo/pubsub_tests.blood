@@ -1,0 +1,149 @@
+/// Gossipsub between two endpoints over loopback.
+namespace echo
+
+priv const TOPIC: str = "news"
+
+/// What one endpoint has heard so far.
+priv struct Heard {
+    pub batch: minip2p.Batch,
+    /// Peers and the topics they joined or left, as `peer topic`.
+    pub joined: Vec<str>,
+    pub left: Vec<str>,
+    pub messages: Vec<Heard.Message>,
+}
+
+priv struct Heard.Message { pub from: str, pub topics: Vec<str>, pub data: std.bytes.Bytes, pub seqno: u64, pub signed: bool }
+
+priv fn Heard.new() -> Heard {
+    Heard { batch: minip2p.Batch.with_capacity(minip2p.MIN_BATCH_CAPACITY), joined: [], left: [], messages: [] }
+}
+
+priv fn pair_text(peer: [u8], topic: [u8]) -> str { "${std.text.from_utf8_lossy(peer)} ${std.text.from_utf8_lossy(topic)}" }
+
+priv fn Heard.step(mut h: Heard, mut e: minip2p.Endpoint) needs { minip2p.Native } fails { minip2p.Error, Fault } {
+    while e.poll(mut h.batch)? {
+        let events = h.batch.all_events()
+        while events.next()? is .Some(event) {
+            match event {
+                .Pubsub { event: .Message { from, topics, data, seqno, signed } } => {
+                    let names: Vec<str> = []
+                    let left = topics
+                    while left.next() is .Some(name) { names.push(std.text.from_utf8_lossy(name)) }
+                    let copy = std.bytes.Bytes.new()
+                    copy.push_bytes(data)
+                    h.messages.push(Heard.Message { from: std.text.from_utf8_lossy(from), topics: move names, data: move copy, seqno: seqno.len(), signed })
+                }
+                .Pubsub { event: .PeerSubscribed { peer, topic } } => { h.joined.push(pair_text(peer, topic)) }
+                .Pubsub { event: .PeerUnsubscribed { peer, topic } } => { h.left.push(pair_text(peer, topic)) }
+                .Pubsub { event: .OutboundFailure { reason, .. } } => { fail Fault.Failed { message: std.text.from_utf8_lossy(reason) } }
+                .Pubsub { event: .ProtocolViolation { reason, .. } } => { fail Fault.Failed { message: std.text.from_utf8_lossy(reason) } }
+                .StreamReady { .. } => { fail Fault.Failed { message: "a Gossipsub stream showed up" } }
+                _ => {}
+            }
+        }
+    }
+}
+
+test "a message larger than the batch reaches a subscriber until it leaves" {
+    provide { std.sys.Host, minip2p.Native } {
+        let tuned = minip2p.GossipsubConfig.new()
+        tuned.heartbeat_interval_ms = .Some(100)
+        tuned.allow_unsigned = .Some(false)
+        let publisher = minip2p.Endpoint.open_config(minip2p.Config.new().with_listen(QUIC).with_gossipsub())?
+        defer publisher.close()
+        let subscriber = minip2p.Endpoint.open_config(minip2p.Config.new().with_listen(QUIC).with_gossipsub_config(tuned))?
+        defer subscriber.close()
+        assert subscriber.subscribe(TOPIC)?
+        assert !subscriber.subscribe(TOPIC)?
+        let _ = publisher.connect(subscriber.addr()?)?
+        let p = Heard.new()
+        let s = Heard.new()
+        let end = std.sys.Clock.now() + LIMIT_NS
+        while p.joined.is_empty() {
+            if std.sys.Clock.now() >= end { fail Fault.Stalled }
+            p.step(mut publisher)?
+            s.step(mut subscriber)?
+        }
+        let membership = "${own_id(subscriber)?} $TOPIC"
+        assert p.joined.len() == 1 && p.joined[0] == membership
+
+        let data = std.bytes.Bytes.new()
+        for n in 0u64..60_000 { data.push_byte((n % 251).to_u8()) }
+        publisher.publish(TOPIC, data)?
+        publisher.publish(TOPIC, b"")?
+        while s.messages.len() < 2 {
+            if std.sys.Clock.now() >= end { fail Fault.Stalled }
+            p.step(mut publisher)?
+            s.step(mut subscriber)?
+        }
+        let author = own_id(publisher)?
+        for m in s.messages { assert m.from == author && m.topics == [TOPIC] && m.signed && m.seqno == 8 }
+        assert std.bytes.eq(s.messages[0].data.view_of(), data.view_of())
+        assert s.messages[1].data.is_empty()
+        assert p.messages.is_empty()
+
+        assert subscriber.unsubscribe(TOPIC)?
+        assert !subscriber.unsubscribe(TOPIC)?
+        while p.left.is_empty() {
+            if std.sys.Clock.now() >= end { fail Fault.Stalled }
+            p.step(mut publisher)?
+            s.step(mut subscriber)?
+        }
+        assert p.left.len() == 1 && p.left[0] == membership
+    }
+}
+
+priv fn subscribe_refusal(mut e: minip2p.Endpoint, topic: str) -> Option<minip2p.GossipsubError> needs { minip2p.Native } fails { minip2p.Error } {
+    try { let _ = e.subscribe(topic)?; .None } catch {
+        minip2p.Error.Native { op, reason } => fail minip2p.Error.Native { op, reason },
+        minip2p.Error.OpenFailed | minip2p.Error.MalformedBatch => fail minip2p.Error.MalformedBatch,
+        refused => .Some(refused),
+    }
+}
+
+priv fn publish_refusal(mut e: minip2p.Endpoint, topic: str, data: [u8]) -> Option<minip2p.GossipsubError> needs { minip2p.Native } fails { minip2p.Error } {
+    try { e.publish(topic, data)?; .None } catch {
+        minip2p.Error.Native { op, reason } => fail minip2p.Error.Native { op, reason },
+        minip2p.Error.OpenFailed | minip2p.Error.MalformedBatch => fail minip2p.Error.MalformedBatch,
+        refused => .Some(refused),
+    }
+}
+
+test "Gossipsub says what it refuses" {
+    provide { std.sys.Host, minip2p.Native } {
+        let without = minip2p.Endpoint.open_config(minip2p.Config.new().with_listen(QUIC))?
+        defer without.close()
+        assert subscribe_refusal(mut without, TOPIC)? == .Some(.NotEnabled)
+        assert publish_refusal(mut without, TOPIC, b"")? == .Some(.NotEnabled)
+        let e = minip2p.Endpoint.open_config(minip2p.Config.new().with_listen(QUIC).with_gossipsub())?
+        defer e.close()
+        let long = "x".repeat(1025)
+        assert subscribe_refusal(mut e, "")? == .Some(.EmptyTopic)
+        assert subscribe_refusal(mut e, long)? == .Some(.TopicTooLong)
+        assert publish_refusal(mut e, long, b"")? == .Some(.TopicTooLong)
+        assert publish_refusal(mut e, TOPIC, std.bytes.Bytes.zeroed(65_536))? == .Some(.TooLarge)
+        assert publish_refusal(mut e, TOPIC, b"nobody hears this")? == .None
+    }
+}
+
+priv fn config_message(gossipsub: minip2p.GossipsubConfig) -> str needs { minip2p.Native } {
+    try { minip2p.Endpoint.open_config(minip2p.Config.new().with_listen(QUIC).with_gossipsub_config(gossipsub))?.close(); "" } catch { e => e.message }
+}
+
+test "a Gossipsub setting that can't work is named" {
+    provide { std.sys.Host, minip2p.Native } {
+        let config = minip2p.GossipsubConfig.new()
+        assert config_message(config) == ""
+        config.d = .Some(3)
+        assert config_message(config).contains("`d_low`")
+        config.d_low = .Some(2)
+        assert config_message(config) == ""
+        config.send_timeout_ms = .Some(0)
+        assert config_message(config).contains("`send_timeout_ms`")
+        config.send_timeout_ms = .None
+        config.allow_unsigned = .Some(true)
+        assert config_message(config) == ""
+        config.require_pq_auth = .Some(true)
+        assert config_message(config).contains("`require_pq_auth`")
+    }
+}

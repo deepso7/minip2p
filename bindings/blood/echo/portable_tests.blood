@@ -1,0 +1,477 @@
+/// Portable endpoints on a network and a clock of the test's own: nothing here waits.
+namespace echo
+
+/// More virtual time than any of these exchanges takes.
+priv const LIMIT_MS: u64 = 120_000
+
+/// One endpoint and what it has seen.
+priv linear struct Node {
+    pub endpoint: minip2p.PortableEndpoint,
+    pub batch: minip2p.Batch,
+    pub conn: Option<u64>,
+    pub key: Option<minip2p.StreamKey>,
+    pub peer: str,
+    pub text: std.bytes.Bytes,
+    pub finished: bool,
+    pub conn_closed: bool,
+}
+
+priv fn Node.open(address: str, config: minip2p.Config) -> Node needs { minip2p.PortableNative, minip2p.Native } fails { minip2p.ConfigError } {
+    Node {
+        endpoint: minip2p.PortableEndpoint.open(address, config)?,
+        batch: minip2p.Batch.with_capacity(65_536),
+        conn: .None,
+        key: .None,
+        peer: "",
+        text: std.bytes.Bytes.new(),
+        finished: false,
+        conn_closed: false,
+    }
+}
+
+priv fn Node.close(move n: Node) needs { minip2p.PortableNative } {
+    let Node { endpoint, .. } = move n
+    endpoint.close()
+}
+
+priv fn Node.step(mut n: Node) needs { minip2p.PortableNative, minip2p.Native } fails { minip2p.Error, Fault } {
+    while n.endpoint.poll(mut n.batch)? {
+        let events = n.batch.all_events()
+        while events.next()? is .Some(event) {
+            match event {
+                .StreamReady { key, .. } => { n.key = .Some(key) }
+                .Control { event: .PeerReady { peer, .. } } => { n.peer = std.text.from_utf8_lossy(peer) }
+                .Core { event: .Connected { conn } } => { n.conn = .Some(conn) }
+                .Core { event: .ConnectSettled { conn, message, .. } } => {
+                    if conn.is_none() { fail Fault.Failed { message: std.text.from_utf8_lossy(message) } }
+                }
+                .Core { event: .Data { key, payload } } => {
+                    n.text.push_bytes(payload)
+                    n.endpoint.consumed(key, payload.len())?
+                }
+                .Core { event: .RemoteFinished { .. } } => { n.finished = true }
+                .Core { event: .ConnClosed { .. } } => { n.conn_closed = true }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Two nodes, and the wire between them, which loses every `lose`th packet and those that find no room.
+priv linear struct Net {
+    pub a: Node,
+    pub b: Node,
+    pub now_ms: u64,
+    pub lose: Option<u64>,
+    pub carried: u64,
+    pub lost: u64,
+    priv packet: std.bytes.Bytes,
+}
+
+priv fn Net.new(move a: Node, move b: Node) -> Net {
+    Net { a: move a, b: move b, now_ms: 0, lose: .None, carried: 0, lost: 0, packet: std.bytes.Bytes.new() }
+}
+
+priv fn Net.close(move n: Net) needs { minip2p.PortableNative } {
+    let Net { a, b, .. } = move n
+    a.close()
+    b.close()
+}
+
+/// Whether a wire that has carried this many packets loses the last of them.
+priv fn loses(lose: Option<u64>, carried: u64) -> bool {
+    let .Some(every) = lose else { return false }
+    carried % every == 0
+}
+
+priv fn Net.carry(mut n: Net) needs { minip2p.PortableNative } fails { minip2p.Error } {
+    while n.a.endpoint.take_packet(mut n.packet)? {
+        n.carried += 1
+        if loses(n.lose, n.carried) || !n.b.endpoint.put_packet(n.packet)? { n.lost += 1 }
+    }
+    while n.b.endpoint.take_packet(mut n.packet)? {
+        n.carried += 1
+        if loses(n.lose, n.carried) || !n.a.endpoint.put_packet(n.packet)? { n.lost += 1 }
+    }
+}
+
+/// Runs both nodes once, delivers what they sent, and moves the clock on.
+priv fn Net.turn(mut n: Net) needs { minip2p.PortableNative, minip2p.Native } fails { minip2p.Error, Fault } {
+    let now = minip2p.Now.from_millis(n.now_ms)
+    n.a.endpoint.set_clock(now)?
+    n.b.endpoint.set_clock(now)?
+    n.a.step()?
+    n.b.step()?
+    n.carry()?
+    n.tick()?
+}
+
+/// Moves the clock straight to the next moment either node has work.
+priv fn Net.tick(mut n: Net) needs { minip2p.PortableNative, minip2p.Native } fails { minip2p.Error, Fault } {
+    let .Some(wait) = minip2p.sooner(n.a.endpoint.timeout_ms()?, n.b.endpoint.timeout_ms()?) else { fail Fault.Stalled }
+    n.now_ms += wait
+    if n.now_ms > LIMIT_MS { fail Fault.Stalled }
+}
+
+priv fn listening(address: str) -> minip2p.Config {
+    minip2p.Config.new().with_listen("/ip4/$address/tcp/4001").with_protocol("/first/1").with_protocol("/second/1")
+}
+
+/// A sends `sent` to B on one stream, which B sends back.
+priv fn Net.echo(mut n: Net, sent: [u8]) needs { minip2p.PortableNative, minip2p.Native } fails { minip2p.Error, Fault } {
+    let _ = n.a.endpoint.connect(n.b.endpoint.listen_addrs()?[0])?
+    while n.a.conn.is_none() { n.turn()? }
+    let .Some(conn) = n.a.conn else { fail Fault.Stalled }
+    let opened = n.a.endpoint.open_stream_on(conn, "/second/1")?
+    while n.a.key != .Some(opened) { n.turn()? }
+    let at = 0u64
+    while at < sent.len() {
+        at += n.a.endpoint.send(opened, sent[at..])?
+        n.turn()?
+    }
+    n.a.endpoint.finish(opened)?
+    while !n.b.finished { n.turn()? }
+    check(sent, 0, n.b.text)?
+    let .Some(back) = n.b.key else { fail Fault.Stalled }
+    at = 0
+    while at < sent.len() {
+        at += n.b.endpoint.send(back, sent[at..])?
+        n.turn()?
+    }
+    n.b.endpoint.finish(back)?
+    while !n.a.finished { n.turn()? }
+    check(sent, 0, n.a.text)?
+    if n.a.text.len() != sent.len() || n.b.text.len() != sent.len() { fail Fault.Closed }
+}
+
+test "portable endpoints echo over a perfect wire in no time at all" {
+    provide { minip2p.PortableNative, minip2p.Native } {
+        let net = Net.new(Node.open("10.0.0.1/24", listening("10.0.0.1"))?, Node.open("10.0.0.2/24", listening("10.0.0.2"))?)
+        defer net.close()
+        net.echo(pattern(65_536))?
+        assert net.lost == 0
+        assert net.now_ms < 1_000
+        // Each knows who the other is.
+        let .Some(conn) = net.a.conn else { fail Fault.Stalled }
+        let b = net.a.endpoint.peer_id(conn)?
+        assert net.b.endpoint.listen_addrs()?[0].ends_with(b)
+        while net.a.peer.is_empty() { net.turn()? }
+        assert net.a.peer == b
+        assert !net.a.endpoint.has_pending()?
+    }
+}
+
+test "lost packets are sent again on the endpoints' own deadlines" {
+    provide { minip2p.PortableNative, minip2p.Native } {
+        let net = Net.new(Node.open("fd00:1::1/64", ipv6("fd00:1::1"))?, Node.open("fd00:2::2/64", ipv6("fd00:2::2"))?)
+        defer net.close()
+        net.lose = .Some(9)
+        net.echo(pattern(16_384))?
+        assert net.lost > 0
+        assert net.now_ms > 0
+    }
+}
+
+priv fn ipv6(address: str) -> minip2p.Config {
+    minip2p.Config.new().with_listen("/ip6/$address/tcp/4001").with_protocol("/second/1")
+}
+
+test "a link of single packets still carries everything" {
+    provide { minip2p.PortableNative, minip2p.Native } {
+        let small = minip2p.SocketLimits { rx_buffer: 4_096, tx_buffer: 4_096, max_sockets: 6, ..minip2p.SocketLimits.default() }
+        let a = listening("10.0.0.1").with_link(9_000, 1).with_socket_limits(small)
+        let b = listening("10.0.0.2").with_link(9_000, 1).with_socket_limits(small)
+        let net = Net.new(Node.open("10.0.0.1/24", a)?, Node.open("10.0.0.2/24", b)?)
+        defer net.close()
+        net.echo(pattern(16_384))?
+    }
+}
+
+test "a full queue refuses packets without losing them" {
+    provide { minip2p.PortableNative, minip2p.Native } {
+        let e = minip2p.PortableEndpoint.open("10.0.0.1/24", listening("10.0.0.1").with_link(576, 2))?
+        defer e.close()
+        let noise = pattern(576)
+        assert e.put_packet(noise)?
+        assert e.put_packet(noise)?
+        assert !e.put_packet(noise)?
+        let batch = minip2p.Batch.with_capacity(minip2p.MIN_BATCH_CAPACITY)
+        while e.poll(mut batch)? || e.timeout_ms()? == .Some(0) {}
+        assert e.put_packet(noise)?
+        let long: Option<minip2p.Error> = try { let _ = e.put_packet(pattern(577))?; .None } catch { x => .Some(x) }
+        assert long == .Some(.Native { op: "put_packet", reason: .InvalidArgument })
+        assert e.last_error()? == "not between 1 byte and the MTU"
+    }
+}
+
+test "a disconnect tells the peer before the endpoint closes" {
+    provide { minip2p.PortableNative, minip2p.Native } {
+        let net = Net.new(Node.open("10.0.0.1/24", listening("10.0.0.1"))?, Node.open("10.0.0.2/24", listening("10.0.0.2"))?)
+        defer net.close()
+        net.echo(b"hello")?
+        let .Some(conn) = net.a.conn else { fail Fault.Stalled }
+        net.a.endpoint.disconnect(conn)?
+        while !net.a.conn_closed || !net.b.conn_closed { net.turn()? }
+        let gone: Option<minip2p.Error> = try { let _ = net.a.endpoint.open_stream(conn)?; .None } catch { x => .Some(x) }
+        assert gone == .Some(.Native { op: "mp_open_stream", reason: .Gone })
+    }
+}
+
+/// The last events of a closed endpoint.
+@derive(Eq, Show)
+priv struct Ending {
+    pub closed: Option<u64>,
+    pub outcome: Option<minip2p.CloseOutcome>,
+    /// Each unfinished connection's peer.
+    pub unfinished: Vec<str>,
+    pub errors: u64,
+}
+
+priv fn ending(mut c: minip2p.PortableClosing) -> Ending needs { minip2p.PortableNative, minip2p.Native } fails { minip2p.Error, Fault } {
+    let end = Ending { closed: .None, outcome: .None, unfinished: [], errors: 0 }
+    let batch = minip2p.Batch.with_capacity(65_536)
+    while c.poll(mut batch)? {
+        let events = batch.all_events()
+        while events.next()? is .Some(event) {
+            // The report comes last.
+            if end.outcome.is_some() { fail Fault.Closed }
+            match event {
+                .Core { event: .ConnClosed { conn } } => { end.closed = .Some(conn) }
+                .Control { event: .Closed { report } } => {
+                    end.outcome = .Some(report.outcome)
+                    end.errors = report.errors.len()
+                    let left = report.unfinished
+                    while left.next() is .Some(one) { end.unfinished.push(std.text.from_utf8_lossy(one.peer ?? b"unknown")) }
+                }
+                _ => {}
+            }
+        }
+    }
+    if c.poll(mut batch)? { fail Fault.Closed }
+    end
+}
+
+test "a close reports its last events and its last packets tell the peer" {
+    provide { minip2p.PortableNative, minip2p.Native } {
+        let net = Net.new(Node.open("10.0.0.1/24", listening("10.0.0.1"))?, Node.open("10.0.0.2/24", listening("10.0.0.2"))?)
+        let failed: Option<str> = try { net.echo(b"hello")?; .None } catch {
+            minip2p.Error.Native { op, .. } => .Some(op.clone())
+            minip2p.Error.OpenFailed | minip2p.Error.MalformedBatch => .Some("the library")
+            Fault.Failed { message } => .Some(message.clone())
+            Fault.Stalled | Fault.Closed | Fault.Mismatch { .. } => .Some("no echo")
+        }
+        let Net { a, b, packet, .. } = move net
+        defer b.close()
+        let Node { endpoint, conn, .. } = move a
+        let closing = endpoint.close_with_report()
+        defer closing.close()
+        assert failed == .None
+        let end = ending(mut closing)?
+        assert end.errors == 0
+        assert end.closed == conn
+        assert end.outcome == .Some(.Drained)
+        assert end.unfinished.is_empty()
+        assert !b.conn_closed
+        while closing.take_packet(mut packet)? { assert b.endpoint.put_packet(packet)? }
+        // The clock stands still, so only the packets can have told it.
+        b.step()?
+        while b.endpoint.timeout_ms()? == .Some(0) { b.step()? }
+        assert b.conn_closed
+    }
+}
+
+/// A peer id that no endpoint here has.
+priv const NOBODY: str = "12D3KooWDpJ7As7BWAwRMfu1VU2WCqNjvq387JEYKDBj4kx6nXTN"
+
+test "a close names the dial it cut off, and has nothing to say without one" {
+    provide { minip2p.PortableNative, minip2p.Native } {
+        let idle = minip2p.PortableEndpoint.open("10.0.0.1/24", listening("10.0.0.1"))?
+        let quiet = idle.close_with_report()
+        defer quiet.close()
+        assert ending(mut quiet)? == Ending { closed: .None, outcome: .Some(.Drained), unfinished: [], errors: 0 }
+        let dialer = minip2p.PortableEndpoint.open("10.0.0.2/24", minip2p.Config.new())?
+        let failed: Option<minip2p.Error> = try { let _ = dialer.connect("/ip4/10.0.0.9/tcp/1/p2p/$NOBODY")?; .None } catch { e => .Some(e) }
+        let cut = dialer.close_with_report()
+        defer cut.close()
+        assert failed == .None
+        let end = ending(mut cut)?
+        assert end.outcome == .Some(.DeadlineExpired) && end.unfinished == [NOBODY]
+    }
+}
+
+test "the clock only goes forward and an idle endpoint waits for packets alone" {
+    provide { minip2p.PortableNative, minip2p.Native } {
+        let e = minip2p.PortableEndpoint.open("10.0.0.1/24", listening("10.0.0.1"))?
+        defer e.close()
+        e.set_clock(minip2p.Now { monotonic_ms: 5, unix_seconds: .Some(1_800_000_000) })?
+        e.set_clock(minip2p.Now.from_millis(5))?
+        let back: Option<minip2p.Error> = try { e.set_clock(minip2p.Now.from_millis(4))?; .None } catch { x => .Some(x) }
+        assert back == .Some(.Native { op: "set_clock", reason: .InvalidArgument })
+        let batch = minip2p.Batch.with_capacity(minip2p.MIN_BATCH_CAPACITY)
+        while e.poll(mut batch)? || e.timeout_ms()? == .Some(0) {}
+        assert e.timeout_ms()? == .None
+        let packet = std.bytes.Bytes.new()
+        assert !e.take_packet(mut packet)? && packet.is_empty()
+    }
+}
+
+test "it listens on more addresses and lends itself to other features" {
+    provide { minip2p.PortableNative, minip2p.Native } {
+        let e = minip2p.PortableEndpoint.open("10.0.0.1/24", listening("10.0.0.1").with_address("fd00::1/64"))?
+        defer e.close()
+        let added = e.listen_on("/ip6/fd00::1/tcp/5000")?
+        assert added.starts_with("/ip6/fd00::1/tcp/5000/p2p/")
+        assert e.with({ inner => inner.listen_addrs()? })?.contains(added)
+        let gone: Option<minip2p.Error> = try { let _ = e.with({ inner => inner.open_stream(9)? })?; .None } catch { x => .Some(x) }
+        assert gone == .Some(.Native { op: "mp_open_stream", reason: .Gone })
+    }
+}
+
+test "a bad address says what is wrong with it" {
+    provide { minip2p.PortableNative, minip2p.Native } {
+        for (address, says) in [("10.0.0.1", "prefix length"), ("224.0.0.1/24", "unicast"), ("10.0.0.7/24", "10.0.0.1")] {
+            let bad: Option<minip2p.ConfigError> = try { minip2p.PortableEndpoint.open(address, listening("10.0.0.1"))?.close(); .None } catch { e => .Some(e) }
+            assert bad is .Some(e) && e.reason == .InvalidArgument && e.message.contains(says)
+        }
+    }
+}
+
+priv fn refusal(config: minip2p.Config) -> str needs { minip2p.PortableNative, minip2p.Native } {
+    try { minip2p.PortableEndpoint.open("10.0.0.1/24", config)?.close(); "" } catch { e => e.message }
+}
+
+test "TCP limits apply and QUIC settings are refused" {
+    provide { minip2p.PortableNative, minip2p.Native } {
+        let limits = minip2p.TcpConfig { max_connections: .Some(1), yamux: minip2p.YamuxConfig { receive_window: .Some(524_288) } }
+        let a = listening("10.0.0.1").with_tcp_config(limits)
+        let net = Net.new(Node.open("10.0.0.1/24", a)?, Node.open("10.0.0.2/24", listening("10.0.0.2"))?)
+        defer net.close()
+        net.echo(pattern(4_096))?
+        let small = minip2p.TcpConfig { yamux: minip2p.YamuxConfig { receive_window: .Some(1) } }
+        assert refusal(listening("10.0.0.1").with_tcp_config(small)).contains("receive_window")
+        assert refusal(listening("10.0.0.1").with_listen_default()).contains("no QUIC")
+        assert refusal(listening("10.0.0.1").with_quic_limits(minip2p.QuicLimits {})).contains("no QUIC")
+        assert refusal(listening("10.0.0.1").with_webtransport_certificate(b"", b"")).contains("no QUIC")
+        assert refusal(listening("10.0.0.1").with_circuit_limit(.MaxFrame { bytes: 0 })).contains("CircuitLimits")
+    }
+}
+
+test "an endpoint that listens nowhere can dial" {
+    provide { minip2p.PortableNative, minip2p.Native } {
+        let a = minip2p.Config.new().with_protocol("/second/1")
+        let net = Net.new(Node.open("10.0.0.1/24", a)?, Node.open("10.0.0.2/24", listening("10.0.0.2"))?)
+        defer net.close()
+        net.echo(pattern(4_096))?
+    }
+}
+
+test "mDNS connects endpoints that were told nothing" {
+    provide { minip2p.PortableNative, minip2p.Native } {
+        let buffers = minip2p.MdnsBuffers { datagrams: 2, ..minip2p.MdnsBuffers.default() }
+        let a = listening("10.0.0.1").with_mdns()
+        let b = listening("10.0.0.2").with_mdns().with_mdns_buffers(buffers)
+        let net = Net.new(Node.open("10.0.0.1/24", a)?, Node.open("10.0.0.2/24", b)?)
+        defer net.close()
+        while net.a.peer.is_empty() || net.b.peer.is_empty() { net.turn()? }
+        assert net.b.endpoint.listen_addrs()?[0].ends_with(net.a.peer)
+    }
+}
+
+/// What the last polls of `n` brought from Gossipsub: who has joined a topic, and the last message.
+priv fn Node.pubsub(mut n: Node, mut joined: bool, mut message: std.bytes.Bytes) needs { minip2p.PortableNative, minip2p.Native } fails { minip2p.Error } {
+    while n.endpoint.poll(mut n.batch)? {
+        let events = n.batch.all_events()
+        while events.next()? is .Some(event) {
+            match event {
+                .Pubsub { event: .PeerSubscribed { .. } } => { joined = true }
+                .Pubsub { event: .Message { data, .. } } => { message.push_bytes(data) }
+                _ => {}
+            }
+        }
+    }
+}
+
+test "Gossipsub's functions and typed errors reach a portable endpoint" {
+    provide { minip2p.PortableNative, minip2p.Native } {
+        let net = Net.new(
+            Node.open("10.0.0.1/24", listening("10.0.0.1").with_gossipsub())?,
+            Node.open("10.0.0.2/24", listening("10.0.0.2").with_gossipsub())?,
+        )
+        defer net.close()
+        assert net.b.endpoint.with({ e => e.subscribe("news")? })?
+        assert !net.b.endpoint.with({ e => e.subscribe("news")? })?
+        let empty: bool = try { net.a.endpoint.with({ e => e.publish("", b"x")? })?; false } catch { minip2p.GossipsubError.EmptyTopic => true, _ => ? }
+        assert empty
+        let _ = net.a.endpoint.connect(net.b.endpoint.listen_addrs()?[0])?
+        let sent = pattern(20_000)
+        let got = std.bytes.Bytes.new()
+        let joined = false
+        let published = false
+        while got.is_empty() {
+            let now = minip2p.Now.from_millis(net.now_ms)
+            net.a.endpoint.set_clock(now)?
+            net.b.endpoint.set_clock(now)?
+            net.a.pubsub(mut joined, mut std.bytes.Bytes.new())?
+            net.b.pubsub(mut false, mut got)?
+            if joined && !published {
+                net.a.endpoint.with({ e => e.publish("news", sent)? })?
+                published = true
+            }
+            net.carry()?
+            net.tick()?
+        }
+        assert std.bytes.eq(got, sent)
+    }
+}
+
+priv fn addr_or_why(e: minip2p.Endpoint) -> Result<str, minip2p.Error> needs { minip2p.Native } {
+    try { .Ok(e.addr()?) } catch { x => .Err(x) }
+}
+
+/// The compiler keeps a [[minip2p.PortableEndpoint]] out of tasks. An [[minip2p.Endpoint]] opened with an
+/// address can still reach one through a channel, and meets the library's own check there.
+test "another thread is refused and does no harm" {
+    provide { std.sys.Host, minip2p.PortableNative, minip2p.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let config = minip2p.Config.new().with_address("10.0.0.1/24").with_listen("/ip4/10.0.0.1/tcp/4001")
+        let endpoint = minip2p.Endpoint.open_config(config)?
+        let there: std.sync.Channel<minip2p.Endpoint> = std.sync.Channel.new(1)
+        let back: std.sync.Channel<minip2p.Endpoint> = std.sync.Channel.new(1)
+        match move there.try_send(move endpoint) {
+            .Ok(_) => {}
+            .Err(.Full { item }) | .Err(.Closed { item }) => { item.close() }
+        }
+        let elsewhere: Option<Result<str, minip2p.Error>> = .None
+        let here: Option<Result<str, minip2p.Error>> = .None
+        scope {
+            let task = fork {
+                match move there.try_recv() {
+                    .Ok(e) => {
+                        let answer = addr_or_why(e)
+                        match move back.try_send(move e) {
+                            .Ok(_) => {}
+                            .Err(.Full { item }) | .Err(.Closed { item }) => { item.close() }
+                        }
+                        Option.Some(answer)
+                    }
+                    .Err(_) => Option<Result<str, minip2p.Error>>.None,
+                }
+            }
+            // Joining could run the task on this very thread, so wait for the endpoint first.
+            let end = std.sys.Clock.now() + LIMIT_NS
+            while std.sys.Clock.now() < end && here.is_none() {
+                match move back.try_recv() {
+                    .Ok(e) => {
+                        here = .Some(addr_or_why(e))
+                        e.close()
+                    }
+                    .Err(_) => {}
+                }
+            }
+            elsewhere = task.join_ok()
+        }
+        there.close_drain() { move e => e.close() }
+        back.close_drain() { move e => e.close() }
+        assert elsewhere == .Some(.Err(.Native { op: "mp_addr", reason: .Other { code: -8 } }))
+        assert here is .Some(.Ok(addr)) && addr.starts_with("/ip4/10.0.0.1/tcp/4001/p2p/")
+    }
+}

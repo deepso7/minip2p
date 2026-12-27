@@ -133,7 +133,8 @@ pub enum NatEvent {
     },
     /// An inbound relayed path became direct: an inbound circuit's hole
     /// punch succeeded, or a direct connection replaced the circuit later.
-    /// The peer is now directly connected.
+    /// The peer is now directly connected. The dialer closes the circuit once
+    /// its punch lands, so `old_conn_id` may already have been reported closed.
     InboundDirectUpgrade {
         peer: PeerId,
         /// The circuit connection that carried the relayed path.

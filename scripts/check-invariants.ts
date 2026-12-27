@@ -12,6 +12,7 @@
  * - minip2p-rs features covered by the feature matrix and the `no_std` checks;
  * - `EndpointEvent`, `P2pEvent`, and TypeScript `P2pEvent_Tags` in step;
  * - fuzz coverage of every public layer 1 wire decoder from `fuzz_target!`;
+ * - every public Rust endpoint API decided on in the Blood parity mapping;
  * - relative markdown links in root docs and READMEs resolve on disk.
  *
  * Run from anywhere; exits non-zero and lists every violation found.
@@ -27,6 +28,8 @@ import type { Schema } from "effect";
 
 import { NOSTD_ROOTS } from "./affected.ts";
 import type { FeatureRoot } from "./affected.ts";
+import { checkBloodParity } from "./check-blood-parity.ts";
+import type { ParityError } from "./check-blood-parity.ts";
 import {
   compareStrings,
   escapeRegExp,
@@ -116,13 +119,13 @@ export const UNSAFE_FILE = "transports/quic/src/socket.rs";
 /** The Blood binding's C ABI boundary. */
 export const UNSAFE_ABI_FILE = "crates/blood-cabi/src/abi.rs";
 /**
- * The only files allowed `unsafe`. The C ABI's 30 uses are 16 `no_mangle`
- * exports, 6 functions that take a pointer, and the 8 blocks that turn those
+ * The only files allowed `unsafe`. The C ABI's 38 uses are 18 `no_mangle`
+ * exports, 8 functions that take a pointer, and the 12 blocks that turn those
  * pointers into slices.
  */
 export const UNSAFE_BUDGETS: ReadonlyMap<string, UnsafeBudget> = new Map([
   [UNSAFE_FILE, { attributes: 1, keywords: 1 }],
-  [UNSAFE_ABI_FILE, { attributes: 1, keywords: 30 }],
+  [UNSAFE_ABI_FILE, { attributes: 1, keywords: 38 }],
 ]);
 const NO_UNSAFE: UnsafeBudget = { attributes: 0, keywords: 0 };
 const UNSAFE_LINT_EXCEPTIONS: ReadonlySet<string> = new Set([
@@ -228,6 +231,7 @@ export type CheckError =
   | CommandError
   | FileError
   | InvariantError
+  | ParityError
   | Schema.SchemaError;
 
 const fail = (message: string): never => {
@@ -1608,6 +1612,9 @@ export const runChecks = (
       ...(yield* checkFeatures(root)),
       ...(yield* checkEvents(root)),
       ...(yield* checkFuzz(root, packages)),
+      ...(yield* checkBloodParity(root, packages, (source) =>
+        removeGatedItems(source, GATE_TEST)
+      )),
       ...(yield* checkMarkdownLinks(root)),
     ];
   });

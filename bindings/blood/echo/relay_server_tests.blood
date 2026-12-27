@@ -1,0 +1,199 @@
+/// A relay and a mesh of relays, watched through typed events.
+namespace echo
+
+/// The protocol peers ask a relay for things with.
+priv const HOP: str = "/libp2p/circuit/relay/0.2.0/hop"
+/// A length, then a request for a reservation.
+priv const RESERVE: [u8] = b"\x02\x08\x00"
+
+priv fn relay_config() -> minip2p.Config {
+    minip2p.Config.new().with_listen(QUIC).with_relay_server(minip2p.RelayServerConfig {})
+}
+
+/// A request for a circuit to a peer that has no reservation.
+priv fn connect_request() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"\x2c\x08\x01\x12\x28\x0a\x26\x00\x24\x08\x01\x12\x20")
+    for _ in 0..32 { out.push_byte(1) }
+    out
+}
+
+/// What one relay has reported so far, in words.
+priv struct Reports { pub batch: minip2p.Batch, pub lines: Vec<str> }
+
+priv fn Reports.new() -> Reports {
+    Reports { batch: minip2p.Batch.with_capacity(minip2p.MIN_BATCH_CAPACITY), lines: [] }
+}
+
+priv fn Reports.step(mut r: Reports, mut e: minip2p.Endpoint) needs { minip2p.Native } fails { minip2p.Error } {
+    while e.poll(mut r.batch)? {
+        let events = r.batch.all_events()
+        while events.next()? is .Some(event) {
+            if event is .RelayServer { event } { r.lines.push(line_of(event)) }
+        }
+    }
+}
+
+priv fn line_of(event: minip2p.RelayServerEvent) -> str {
+    match event {
+        .ReservationAccepted { peer, renewed, expires_unix_secs } => "accepted ${text_of(peer)} $renewed ${expires_unix_secs.is_some()}",
+        .ReservationDenied { peer, status, reason } => "denied ${text_of(peer)} $status $reason",
+        .ReservationClosed { peer, reason } => "closed ${text_of(peer)} $reason",
+        .CircuitDenied { source, status, .. } => "no circuit ${text_of(source)} $status",
+        .MeshMemberUp { member } => "up ${text_of(member)}",
+        .MeshMemberSynced { member, entries } => "synced ${text_of(member)} $entries",
+        .MeshMemberDown { member } => "down ${text_of(member)}",
+        .MeshPeerRejected { peer, reason } => "rejected ${text_of(peer)} $reason",
+        .Failed { kind, peer: .Some(peer), .. } => "failed ${text_of(peer)} $kind",
+        _ => "other",
+    }
+}
+
+priv fn text_of(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+/// Sends `request` to `relay` from a new peer, waits until the relay reports on it, and returns the peer's id.
+priv fn ask(mut relay: minip2p.Endpoint, mut reports: Reports, request: [u8]) -> str needs { minip2p.Native, std.sys.Clock } fails { minip2p.Error, minip2p.ConfigError, std.NotFound, Fault } {
+    let peer = minip2p.Endpoint.open_config(minip2p.Config.new().with_listen(QUIC).with_protocol(HOP))?
+    defer peer.close()
+    let _ = peer.connect(relay.addr()?)?
+    let batch = minip2p.Batch.with_capacity(minip2p.MIN_BATCH_CAPACITY)
+    let before = reports.lines.len()
+    let end = std.sys.Clock.now() + LIMIT_NS
+    while reports.lines.len() == before {
+        if std.sys.Clock.now() >= end { fail Fault.Stalled }
+        reports.step(mut relay)?
+        while peer.poll(mut batch)? {
+            let events = batch.events()
+            while events.next()? is .Some(event) {
+                match event {
+                    .ConnectSettled { conn, message, .. } => {
+                        let .Some(conn) = conn else { fail Fault.Failed { message: text_of(message) } }
+                        let _ = peer.open_stream(conn)?
+                    }
+                    .StreamOpened { key, .. } => if peer.send(key, request)? != request.len() { fail Fault.Stalled },
+                    _ => {}
+                }
+            }
+        }
+    }
+    own_id(peer)?
+}
+
+/// Drives `relay` until it has reported `line`.
+priv fn await_line(mut relay: minip2p.Endpoint, mut reports: Reports, line: str) needs { minip2p.Native, std.sys.Clock } fails { minip2p.Error, Fault } {
+    let end = std.sys.Clock.now() + LIMIT_NS
+    while !reports.lines.contains(line) {
+        if std.sys.Clock.now() >= end { fail Fault.Stalled }
+        reports.step(mut relay)?
+    }
+}
+
+test "a relay reports who reserved, who was denied and why" {
+    provide { std.sys.Host, minip2p.Native } {
+        let relay = minip2p.Endpoint.open_config(relay_config().with_relay_server_announce("/ip4/192.0.2.1/udp/1/quic-v1"))?
+        defer relay.close()
+        let reports = Reports.new()
+        let peer = ask(mut relay, mut reports, RESERVE)?
+        assert reports.lines == ["accepted $peer false true"]
+        await_line(mut relay, mut reports, "closed $peer ReservationCloseReason.ConnectionClosed")?
+        let stranger = ask(mut relay, mut reports, connect_request())?
+        assert reports.lines.contains("no circuit $stranger RelayStatus.NoReservation")
+        relay.set_relay_server_accepting(false)?
+        let late = ask(mut relay, mut reports, RESERVE)?
+        assert reports.lines.contains("denied $late RelayStatus.ReservationRefused ReservationDenialReason.Paused")
+        relay.set_relay_server_accepting(true)?
+        let again = ask(mut relay, mut reports, RESERVE)?
+        assert reports.lines.contains("accepted $again false true")
+    }
+}
+
+test "relays with one seed find each other, and one with another is rejected" {
+    provide { std.sys.Host, minip2p.Native } {
+        let first = minip2p.Endpoint.open_config(relay_config().with_seed(seed(1)).with_relay_mesh(minip2p.RelayMeshConfig { seed: seed(2), listen: .Some([QUIC]) }))?
+        defer first.close()
+        let members = first.relay_mesh_addresses()?
+        assert members.len() == 1
+        let a = Reports.new()
+        let second_id = ""
+        {
+            let second = minip2p.Endpoint.open_config(relay_config().with_seed(seed(1)).with_relay_mesh(minip2p.RelayMeshConfig { seed: seed(3), listen: .Some([QUIC]), members: members.clone() }))?
+            defer second.close()
+            let address = second.relay_mesh_addresses()?[0].clone()
+            second_id = address[address.find("/p2p/")? + 5..].clone()
+            let first_id = members[0][members[0].find("/p2p/")? + 5..].clone()
+            let b = Reports.new()
+            let end = std.sys.Clock.now() + LIMIT_NS
+            while !a.lines.contains("synced $second_id 0") || !b.lines.contains("synced $first_id 0") {
+                if std.sys.Clock.now() >= end { fail Fault.Stalled }
+                a.step(mut first)?
+                b.step(mut second)?
+            }
+            assert a.lines.contains("up $second_id") && b.lines.contains("up $first_id")
+        }
+        await_line(mut first, mut a, "down $second_id")?
+
+        let other = minip2p.Endpoint.open_config(relay_config().with_seed(seed(4)).with_relay_mesh(minip2p.RelayMeshConfig { seed: seed(5), listen: .Some([QUIC]), members: members.clone() }))?
+        defer other.close()
+        let address = other.relay_mesh_addresses()?[0].clone()
+        let other_id = address[address.find("/p2p/")? + 5..].clone()
+        let c = Reports.new()
+        let end = std.sys.Clock.now() + LIMIT_NS
+        while !a.lines.contains("rejected $other_id MeshRejectionReason.InvalidProof") {
+            if std.sys.Clock.now() >= end { fail Fault.Stalled }
+            a.step(mut first)?
+            c.step(mut other)?
+        }
+    }
+}
+
+test "a mesh node with a post-quantum identity drops a list over its limit" {
+    provide { std.sys.Host, minip2p.Native } {
+        let long = seed(6)
+        for _ in 0..minip2p.SEED_BYTES { long.push(7) }
+        let first = minip2p.Endpoint.open_config(relay_config().with_seed(seed(1)).with_relay_mesh(minip2p.RelayMeshConfig { seed: long, listen: .Some([QUIC]), max_directory_entries_per_member: 0 }))?
+        defer first.close()
+        let second = minip2p.Endpoint.open_config(relay_config().with_seed(seed(1)).with_relay_mesh(minip2p.RelayMeshConfig { seed: seed(3), listen: .Some([QUIC]), members: first.relay_mesh_addresses()? }))?
+        defer second.close()
+        let address = second.relay_mesh_addresses()?[0].clone()
+        let second_id = address[address.find("/p2p/")? + 5..].clone()
+        let a = Reports.new()
+        let b = Reports.new()
+        let end = std.sys.Clock.now() + LIMIT_NS
+        while a.lines.len() < 2 || b.lines.len() < 2 {
+            if std.sys.Clock.now() >= end { fail Fault.Stalled }
+            a.step(mut first)?
+            b.step(mut second)?
+        }
+        assert a.lines == ["up $second_id", "synced $second_id 0"]
+        let _ = ask(mut second, mut b, RESERVE)?
+        while a.lines.len() < 3 {
+            if std.sys.Clock.now() >= end { fail Fault.Stalled }
+            a.step(mut first)?
+            b.step(mut second)?
+        }
+        assert a.lines[2] == "failed $second_id RelayServerErrorKind.Mesh"
+    }
+}
+
+test "relay limits and addresses that can't work are refused with a reason" {
+    provide { std.sys.Host, minip2p.Native } {
+        let limits = minip2p.RelayServerConfig { max_circuits: 1, circuit_rate_limit_per_ip: .None, reservation_rate_limit_per_peer: .Some(minip2p.RateLimit { capacity: 0, refill_interval_ms: 1 }) }
+        let config = minip2p.Config.new().with_listen(QUIC).with_relay_server(limits)
+        let bad: Option<minip2p.ConfigError> = try { minip2p.Endpoint.open_config(config)?.close(); .None } catch { e => .Some(e) }
+        assert bad is .Some(e) && e.reason == .InvalidArgument && e.message.contains("reservation_rate_limit_per_peer.capacity")
+
+        let relay = minip2p.Endpoint.open_config(relay_config())?
+        defer relay.close()
+        relay.set_relay_server_announce(["/ip4/192.0.2.1/udp/1/quic-v1"])?
+        relay.set_relay_server_announce([])?
+        let wildcard: Option<minip2p.Error> = try { relay.set_relay_server_announce(["/ip4/0.0.0.0/udp/1/quic-v1"])?; .None } catch { e => .Some(e) }
+        assert wildcard == .Some(.Native { op: "set_relay_server_announce", reason: .InvalidArgument })
+        assert relay.last_error()?.contains("wildcard")
+        assert relay.relay_mesh_addresses()?.is_empty()
+
+        let plain = minip2p.Endpoint.open_config(minip2p.Config.new().with_listen(QUIC))?
+        defer plain.close()
+        let refused: Option<minip2p.Error> = try { plain.set_relay_server_accepting(true)?; .None } catch { e => .Some(e) }
+        assert refused == .Some(.Native { op: "set_relay_server_accepting", reason: .Refused })
+    }
+}

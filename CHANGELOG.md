@@ -4,6 +4,22 @@ Breaking changes and their migrations. Release notes for each tag are generated 
 
 ## Unreleased
 
+### Blood endpoints with TCP, Gossipsub, discovery, relays, hole punching or no sockets
+
+`Endpoint.open_config(Config)` in the Blood binding opens an endpoint with any number of listen addresses and protocols, over QUIC, WebTransport and TCP, and with limits for each. `Config` also turns on Gossipsub, signed discovery beacons, mDNS, relays with hole punching, AutoNAT, and a relay server that can join a mesh. Read the new events with `Batch.all_events()`; `Batch.events()` skips them. When settings can't work, `ConfigError` says why.
+
+`Endpoint` also gains `connect_any`, `connect_peer`, `cancel_connect`, `ping`, `send_queued`, `add_protocol`, and lookups of peers and connections. Typed events say why a dial, connection or stream ended. `close_within` waits for the peers to be told, where `close` doesn't. `Config` takes post-quantum identities and policies.
+
+`PortableEndpoint` runs TCP over IP packets and a clock that the caller moves, for simulations and userspace networks. It works only on the thread that opened it, and needs `provide { minip2p.PortableNative, minip2p.Native }`.
+
+`Endpoint.open()` and `Endpoint.open_with()` work as before. Nothing existing changes.
+
+### `NatEvent::InboundDirectUpgrade` when the circuit closes before the punch arrives
+
+The peer that dials through a relay closes the circuit once its hole punch lands. When that close reached the other peer before the punched connection did, that peer never reported `NatEvent::InboundDirectUpgrade`. In Rust it now does, if the punched connection is the peer's next one and arrives within the punch's time limit. The event follows a `ConnectionClosed` for the circuit and a `ConnectionEstablished` for the punched connection instead of one `ConnectionReplaced`, so `old_conn_id` may name a connection already reported closed. Nothing needs to change unless your code expects that id to be open.
+
+The TypeScript SDKs emit `inboundDirectUpgrade` in this case too, but can still leave it out when the circuit opens and closes before your code receives any of its events, since your code never saw that connection.
+
 ### Blood binding and `AsRawFd` on macOS
 
 The Blood package now also runs on macOS 15 or later on Apple silicon, from the same version tag as Linux. Its Linux library moved from `lib/` to `lib/linux-x86_64/`; `blood pkg add` needs no change. `Endpoint` and `minip2p_transport::SharedPoll` implement `AsRawFd` on macOS too, where the descriptor is a kqueue.

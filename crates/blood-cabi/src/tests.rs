@@ -12,6 +12,15 @@ use mio::{Events, Interest, Poll, Token};
 use crate::batch::{HEADER, MIN_BATCH, NO_STREAM};
 use crate::host::{self, Status};
 
+mod configured;
+mod credit_mode;
+mod discovery;
+mod nat;
+mod portable;
+mod pubsub;
+mod relay_server;
+mod transport;
+
 const GIVE_UP: Duration = Duration::from_secs(20);
 const PROTOCOL: &[u8] = b"/test/1";
 const LOOPBACK: &str = "/ip4/127.0.0.1/udp/0/quic-v1";

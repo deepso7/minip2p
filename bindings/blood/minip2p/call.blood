@@ -1,0 +1,135 @@
+/// Operations beyond the C functions, and the field encoding they share with settings and events.
+///
+/// Integers are little endian. Text and bytes are a `u32` length and the bytes; a list is a `u32`
+/// count and its items.
+namespace minip2p
+
+priv const BUFFER_TOO_SMALL: i64 = -4
+priv const FIRST_RESULT_CAPACITY: u64 = 1024
+/// More than any result: a larger one is a defect, not a reason to go on doubling.
+priv const MAX_RESULT_CAPACITY: u64 = 67_108_864
+
+/// Runs `op` for its result. `name` is what an [[Error.Native]] calls it.
+priv fn query(handle: u64, name: str, op: u32, input: [u8]) -> std.bytes.Bytes needs { Native } fails { Error } {
+    let capacity = FIRST_RESULT_CAPACITY
+    let out = std.bytes.Bytes.zeroed(capacity)
+    let code = Native.call(handle, op, input, mut out.slice_mut(0, capacity))
+    while code == BUFFER_TOO_SMALL && capacity < MAX_RESULT_CAPACITY {
+        capacity = capacity * 2
+        out = std.bytes.Bytes.zeroed(capacity)
+        code = Native.call(handle, op, input, mut out.slice_mut(0, capacity))
+    }
+    let len = checked(name, code)?
+    if len > capacity { fail .MalformedBatch }
+    out.resize(len, 0)
+    out
+}
+
+/// Runs `op` for a result that is one `u64`.
+priv fn query_u64(handle: u64, name: str, op: u32, input: [u8]) -> u64 needs { Native } fails { Error } {
+    let out = std.bytes.Bytes.zeroed(8)
+    if checked(name, Native.call(handle, op, input, mut out.slice_mut(0, 8)))? != 8 { fail .MalformedBatch }
+    let at = 0u64
+    let .Some(value) = take_u64(out, mut at) else { fail .MalformedBatch }
+    value
+}
+
+/// Runs `op` for its effect alone.
+priv fn command(handle: u64, name: str, op: u32, input: [u8]) needs { Native } fails { Error } {
+    let none = std.bytes.Bytes.zeroed(1)
+    let _ = checked(name, Native.call(handle, op, input, mut none.slice_mut(0, 0)))?
+}
+
+priv fn put_bytes(mut out: std.bytes.Bytes, value: [u8]) {
+    out.push_u32_le(value.len().to_u32())
+    out.push_bytes(value)
+}
+
+/// Reads a field of `data` at `at` and moves `at` past it, or returns `.None` when there is no valid
+/// one. What the `take_*` functions return borrows `data` alone, so an event can hold several.
+priv fn take_u32(data: [u8], mut at: u64) -> Option<u32> {
+    let reader = std.bytes.Reader.new(data)
+    reader.seek(at)?
+    let value = reader.u32_le()?
+    at = reader.pos()
+    .Some(value)
+}
+
+priv fn take_u64(data: [u8], mut at: u64) -> Option<u64> {
+    let reader = std.bytes.Reader.new(data)
+    reader.seek(at)?
+    let value = reader.u64_le()?
+    at = reader.pos()
+    .Some(value)
+}
+
+/// A `u8` that has to be 0 or 1, as also comes before an optional field.
+priv fn take_bool(data: [u8], mut at: u64) -> Option<bool> {
+    if at >= data.len() || data[at] > 1 { return .None }
+    let value = data[at] == 1
+    at = at + 1
+    .Some(value)
+}
+
+priv fn take_bytes(data: [u8], mut at: u64) -> Option<[u8]> {
+    let next = at
+    let len = take_u32(data, mut next)?.to_u64()
+    if len > data.len() - next { return .None }
+    at = next + len
+    .Some(data[next..next + len])
+}
+
+/// A list of UTF-8 texts that borrows what it was read from, such as a [[Batch]]. To walk one that a
+/// `match` arm binds, copy it first: `let names = protocols`.
+@derive(Copy)
+pub struct Texts { priv data: [u8], priv at: u64, priv left: u64 }
+
+/// The next text, or `.None` after the last one.
+pub fn Texts.next(mut t: Texts) -> Option<[u8]> {
+    if t.left == 0 { return .None }
+    t.left = t.left - 1
+    take_bytes(t.data, mut t.at)
+}
+
+/// How many texts are left.
+pub fn Texts.len(t: Texts) -> u64 { t.left }
+
+/// A whole list, with every item checked, so that [[Texts.next]] can't come up short.
+priv fn take_texts(data: [u8], mut at: u64) -> Option<Texts> {
+    let next = at
+    let left = take_u32(data, mut next)?.to_u64()
+    let list = Texts { data, at: next, left }
+    for _ in 0..left { let _ = take_bytes(data, mut next)? }
+    at = next
+    .Some(list)
+}
+
+/// Reads a result that is one list of texts.
+priv fn owned_texts(result: std.bytes.Bytes) -> Vec<str> fails { Error } {
+    let at = 0u64
+    let .Some(list) = take_texts(result, mut at) else { fail .MalformedBatch }
+    if at != result.len() { fail .MalformedBatch }
+    texts_of(list)
+}
+
+priv fn texts_of(texts: Texts) -> Vec<str> {
+    let left = texts
+    let out: Vec<str> = []
+    while left.next() is .Some(text) { out.push(std.text.from_utf8_lossy(text)) }
+    out
+}
+
+/// The input of an operation that takes one text.
+priv fn text_input(text: str) -> std.bytes.Bytes {
+    let input = std.bytes.Bytes.new()
+    put_bytes(mut input, text)
+    input
+}
+
+/// The input of an operation that takes one list of texts.
+priv fn texts_input(texts: [str]) -> std.bytes.Bytes {
+    let input = std.bytes.Bytes.new()
+    input.push_u32_le(texts.len().to_u32())
+    for text in texts { put_bytes(mut input, text) }
+    input
+}

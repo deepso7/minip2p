@@ -262,6 +262,17 @@ impl<P: Platform> Endpoint<P> {
         self.engine.add_manual_ack_protocol(protocol_id.into())
     }
 
+    /// The streams of `protocol_id` that are ready, but whose
+    /// [`EndpointEvent::StreamReady`] this endpoint has not returned yet: a
+    /// failed [`Self::poll`] keeps them, and a call between polls can add one.
+    ///
+    /// They keep the acknowledgement they have when
+    /// [`Self::add_manual_ack_protocol`] changes their protocol's. A host that
+    /// tracks which streams it has to acknowledge asks for them then.
+    pub fn undelivered_streams(&self, protocol_id: &str) -> impl Iterator<Item = StreamKey> {
+        self.engine.undelivered_streams(protocol_id)
+    }
+
     /// Acknowledges `bytes` of a manual-acknowledgement stream's received
     /// data as consumed, replenishing its receive budget so the sender can
     /// continue (ADR 0012).

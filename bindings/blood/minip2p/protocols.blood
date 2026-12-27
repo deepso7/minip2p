@@ -1,0 +1,7 @@
+/// The protocols every endpoint has.
+namespace minip2p
+
+/// The protocols that every endpoint answers by itself, Identify and ping. An application can't register
+/// them: [[Endpoint.open_config]] fails with [[Reason.InvalidArgument]], and [[Endpoint.add_protocol]]
+/// with [[Reason.Refused]].
+pub const RESERVED_PROTOCOL_IDS: [str; 2] = ["/ipfs/id/1.0.0", "/ipfs/ping/1.0.0"]

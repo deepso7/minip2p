@@ -67,7 +67,11 @@ The `.ts` scripts are strict TypeScript run directly by Bun (`bun scripts/<name>
 
 ### Blood package
 
-`just release <version>` also publishes the [Blood binding](../bindings/blood/README.md). `publish.yml` builds the static library on macOS and on Ubuntu 24.04 and puts both in one package. On Ubuntu and on macOS arm64 it then installs the package in a new project and runs the echo program. CI builds the same package but tests it only on Ubuntu: GitHub's arm64 Mac runners are often unavailable for longer than a job may queue, so it builds the macOS library on Intel ones. Once the Rust tests pass too, it pushes the package to [deepso7/minip2p-blood](https://github.com/deepso7/minip2p-blood) and tests the published tag the same way, on Ubuntu. `release.sh` then checks that the tag has the right version, source commit and both static libraries.
+`just release <version>` also publishes the [Blood binding](../bindings/blood/README.md). `publish.yml` builds the static library for macOS arm64 and, on Ubuntu 24.04, for Linux, and puts both in one package. On Ubuntu and on macOS arm64 it then installs the package in a new project and runs the echo program and its tests. Once the Rust tests pass too, it pushes the package to [deepso7/minip2p-blood](https://github.com/deepso7/minip2p-blood) and tests the published tag the same way, on Ubuntu. `release.sh` then checks that the tag has the right version, source commit and both static libraries.
+
+When a pull request affects the package, `ci.yml` builds it the same way but publishes nothing. On Ubuntu it runs the same package test, then all of the binding's tests against the packaged library, including those the package leaves out. On macOS arm64 it doesn't install the package: it links the macOS library into the echo program and the binding's tests from this repository, and runs both.
+
+Both workflows cross-compile the macOS library on Intel runners, because GitHub's arm64 ones are often unavailable for longer than a job may queue. Only the macOS tests wait for an arm64 runner: Blood has no Intel macOS build.
 
 `build-blood-macos.sh` sets `MACOSX_DEPLOYMENT_TARGET` to 11.0, Rust's own default. Without it, the C objects are marked for the SDK's macOS version and the linker warns on older ones. With 13.0 or later, the proc macros Rust 1.91 builds don't load on macOS 27. It leaves the library unstripped: after Xcode's `strip -S`, linking a Blood program can fail with duplicate symbols.
 

@@ -1,0 +1,339 @@
+/// Gossipsub topics and messages.
+namespace minip2p
+
+priv const SET_GOSSIPSUB: u16 = 0x0501
+priv const SET_GOSSIPSUB_CONFIG: u16 = 0x0502
+
+priv const OP_SUBSCRIBE: u32 = 0x0501
+priv const OP_UNSUBSCRIBE: u32 = 0x0502
+priv const OP_PUBLISH: u32 = 0x0503
+
+/// The protocols that [[Config.with_gossipsub]] adds, best first. An endpoint handles their streams
+/// itself: they never show up as events, and an application can't register them.
+pub const GOSSIPSUB_PROTOCOL_IDS: [str; 2] = ["/meshsub/1.1.0", "/meshsub/1.0.0"]
+
+/// How Gossipsub behaves. A field that is `.None` has the library's default, given here:
+///
+/// ```blood
+/// let gossipsub = minip2p.GossipsubConfig.new()
+/// gossipsub.heartbeat_interval_ms = .Some(500)
+/// let config = minip2p.Config.new().with_gossipsub_config(gossipsub)
+/// ```
+///
+/// [[Endpoint.open_config]] refuses values that can't work, and its [[ConfigError]] names the field.
+/// Every limit but `d_lazy`, `fanout_ttl_ms` and `unsubscribe_backoff_ms` has to be at least 1.
+@derive(Eq, Show)
+pub struct GossipsubConfig {
+    /// How many peers a topic's mesh aims for. 6.
+    pub d: Option<u64>,
+    /// With fewer mesh peers than this, more are added. At most `d`. 4.
+    pub d_low: Option<u64>,
+    /// With more mesh peers than this, some are dropped. At least `d`. 12.
+    pub d_high: Option<u64>,
+    /// How many peers outside the mesh hear which messages there are, at least. 6.
+    pub d_lazy: Option<u64>,
+    /// 1000.
+    pub heartbeat_interval_ms: Option<u64>,
+    /// How many heartbeats a message can still be asked for. 5.
+    pub mcache_len: Option<u64>,
+    /// How many heartbeats a message is told of. At most `mcache_len`. 3.
+    pub mcache_gossip: Option<u64>,
+    /// Most messages kept for peers that ask. 512.
+    pub max_mcache_messages: Option<u64>,
+    /// How long the peers for a topic that is only published to are kept. 0 picks new ones each
+    /// time. 60,000.
+    pub fanout_ttl_ms: Option<u64>,
+    /// How long a dropped mesh peer has to stay away. 60,000.
+    pub prune_backoff_ms: Option<u64>,
+    /// The same after leaving a topic. 10,000.
+    pub unsubscribe_backoff_ms: Option<u64>,
+    /// The longest a peer can ask this side to stay away. At least the two before. 3,600,000.
+    pub max_backoff_ms: Option<u64>,
+    /// Most message ids in one announcement, either way. 5000.
+    pub max_ihave_length: Option<u64>,
+    /// Most announcements read per peer and heartbeat. 10.
+    pub max_ihave_messages_per_heartbeat: Option<u64>,
+    /// Most messages asked for per heartbeat. 5000.
+    pub max_iwant_ids_per_heartbeat: Option<u64>,
+    /// Most messages handed out on request, per peer and heartbeat. 32.
+    pub max_iwant_serves_per_heartbeat: Option<u64>,
+    /// How long a message is remembered, so that it is reported once. 120,000.
+    pub seen_ttl_ms: Option<u64>,
+    /// Most messages remembered for that. 4096.
+    pub max_seen_messages: Option<u64>,
+    /// Most messages waiting to go out to one peer. Beyond it, [[Endpoint.publish]] fails with
+    /// [[GossipsubError.Backpressure]]. 32.
+    pub max_pending_per_peer: Option<u64>,
+    /// Most subscriptions one peer can have. 256.
+    pub max_topics_per_peer: Option<u64>,
+    /// Most Gossipsub streams one peer can open. 4.
+    pub max_inbound_streams_per_peer: Option<u64>,
+    /// How long opening a stream to a peer can take. 10,000.
+    pub send_timeout_ms: Option<u64>,
+    /// Whether messages without a signature are let through: anyone can forge their author. `false`.
+    pub allow_unsigned: Option<bool>,
+    /// Whether every author needs a post-quantum key. This follows the endpoint's own policy, so
+    /// `.Some(true)` is refused where that doesn't ask for it. `false`.
+    pub require_pq_auth: Option<bool>,
+}
+
+/// Every default.
+pub fn GossipsubConfig.new() -> GossipsubConfig {
+    GossipsubConfig {
+        d: .None,
+        d_low: .None,
+        d_high: .None,
+        d_lazy: .None,
+        heartbeat_interval_ms: .None,
+        mcache_len: .None,
+        mcache_gossip: .None,
+        max_mcache_messages: .None,
+        fanout_ttl_ms: .None,
+        prune_backoff_ms: .None,
+        unsubscribe_backoff_ms: .None,
+        max_backoff_ms: .None,
+        max_ihave_length: .None,
+        max_ihave_messages_per_heartbeat: .None,
+        max_iwant_ids_per_heartbeat: .None,
+        max_iwant_serves_per_heartbeat: .None,
+        seen_ttl_ms: .None,
+        max_seen_messages: .None,
+        max_pending_per_peer: .None,
+        max_topics_per_peer: .None,
+        max_inbound_streams_per_peer: .None,
+        send_timeout_ms: .None,
+        allow_unsigned: .None,
+        require_pq_auth: .None,
+    }
+}
+
+/// Turns Gossipsub on. Without it, or [[Config.with_gossipsub_config]], [[Endpoint.subscribe]] and
+/// [[Endpoint.publish]] fail with [[GossipsubError.NotEnabled]].
+pub fn Config.with_gossipsub(move c: Config) -> Config {
+    put_setting(mut c, SET_GOSSIPSUB, b"")
+    move c
+}
+
+/// Turns Gossipsub on with settings of its own. Give them once.
+pub fn Config.with_gossipsub_config(move c: Config, gossipsub: GossipsubConfig) -> Config {
+    put_setting(mut c, SET_GOSSIPSUB_CONFIG, gossipsub_fields(gossipsub))
+    move c
+}
+
+/// The fields as `read_config` in `crates/blood-cabi/src/pubsub.rs` reads them.
+priv fn gossipsub_fields(g: GossipsubConfig) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let numbers: Vec<Option<u64>> = [
+        g.d,
+        g.d_low,
+        g.d_high,
+        g.d_lazy,
+        g.heartbeat_interval_ms,
+        g.mcache_len,
+        g.mcache_gossip,
+        g.max_mcache_messages,
+        g.fanout_ttl_ms,
+        g.prune_backoff_ms,
+        g.unsubscribe_backoff_ms,
+        g.max_backoff_ms,
+        g.max_ihave_length,
+        g.max_ihave_messages_per_heartbeat,
+        g.max_iwant_ids_per_heartbeat,
+        g.max_iwant_serves_per_heartbeat,
+        g.seen_ttl_ms,
+        g.max_seen_messages,
+        g.max_pending_per_peer,
+        g.max_topics_per_peer,
+        g.max_inbound_streams_per_peer,
+        g.send_timeout_ms,
+    ]
+    for number in numbers {
+        out.push_byte(if number.is_some() { 1 } else { 0 })
+        if number is .Some(value) { out.push_u64_le(value) }
+    }
+    for flag in [g.allow_unsigned, g.require_pq_auth] {
+        out.push_byte(if flag.is_some() { 1 } else { 0 })
+        if flag is .Some(value) { out.push_byte(if value { 1 } else { 0 }) }
+    }
+    out
+}
+
+/// Why Gossipsub refused. Nothing has changed or been sent.
+@derive(Eq, Show)
+pub enum GossipsubError {
+    /// The endpoint was opened without [[Config.with_gossipsub]].
+    NotEnabled,
+    /// Peer discovery uses this topic: it can't be left or published to.
+    DiscoveryTopicReserved,
+    EmptyTopic,
+    /// A topic has at most 1024 bytes.
+    TopicTooLong,
+    /// The message with its topic, author and signature is over 64 KiB.
+    TooLarge,
+    /// Too many messages wait for one of the peers. Poll, then publish again.
+    Backpressure,
+    /// The endpoint's key could not sign the message.
+    Signing { message: str },
+}
+
+/// Joins `topic`: its messages come as [[PubsubEvent.Message]]. `false` if already subscribed.
+pub fn Endpoint.subscribe(mut e: Endpoint, topic: str) -> bool needs { Native } fails { Error, GossipsubError } {
+    pubsub_changed(query(e.handle, "subscribe", OP_SUBSCRIBE, topic_input(topic))?)?
+}
+
+/// Leaves `topic`. `false` if it wasn't subscribed. Messages already on their way can still come.
+pub fn Endpoint.unsubscribe(mut e: Endpoint, topic: str) -> bool needs { Native } fails { Error, GossipsubError } {
+    pubsub_changed(query(e.handle, "unsubscribe", OP_UNSUBSCRIBE, topic_input(topic))?)?
+}
+
+/// Signs `data` and sends it to peers subscribed to `topic`, which this endpoint need not be. It never
+/// gets its own messages.
+///
+/// Success means accepted, not delivered, and that also goes for a topic nobody known has joined: wait
+/// for a [[PubsubEvent.PeerSubscribed]] first. The message goes out while the endpoint is polled. A
+/// [[PubsubEvent.OutboundFailure]] tells of a peer it never left for.
+pub fn Endpoint.publish(mut e: Endpoint, topic: str, data: [u8]) needs { Native } fails { Error, GossipsubError } {
+    pubsub_done(query(e.handle, "publish", OP_PUBLISH, message_input(topic, data))?)?
+}
+
+priv fn topic_input(topic: str) -> std.bytes.Bytes {
+    let input = std.bytes.Bytes.new()
+    put_bytes(mut input, topic)
+    input
+}
+
+priv fn message_input(topic: str, data: [u8]) -> std.bytes.Bytes {
+    let input = topic_input(topic)
+    put_bytes(mut input, data)
+    input
+}
+
+/// Reads the result of an operation that says whether it changed anything.
+priv fn pubsub_changed(result: [u8]) -> bool fails { Error, GossipsubError } {
+    let at = pubsub_answer(result)?
+    let .Some(changed) = take_bool(result, mut at) else { fail Error.MalformedBatch }
+    if at != result.len() { fail Error.MalformedBatch }
+    changed
+}
+
+/// Reads the result of an operation that returns nothing.
+priv fn pubsub_done(result: [u8]) fails { Error, GossipsubError } {
+    if pubsub_answer(result)? != result.len() { fail Error.MalformedBatch }
+}
+
+/// Reads the code each result starts with, and returns where the rest is.
+priv fn pubsub_answer(result: [u8]) -> u64 fails { Error, GossipsubError } {
+    if result.is_empty() { fail Error.MalformedBatch }
+    let at = 1u64
+    if result[0] == 0 { return at }
+    let .Some(message) = take_bytes(result, mut at) else { fail Error.MalformedBatch }
+    match result[0] {
+        1 => fail GossipsubError.NotEnabled,
+        2 => fail GossipsubError.DiscoveryTopicReserved,
+        3 => fail GossipsubError.EmptyTopic,
+        4 => fail GossipsubError.TopicTooLong,
+        5 => fail GossipsubError.TooLarge,
+        6 => fail GossipsubError.Backpressure,
+        7 => fail GossipsubError.Signing { message: std.text.from_utf8_lossy(message) },
+        _ => fail Error.MalformedBatch,
+    }
+}
+
+/// What happened on a topic. Peer ids, topics and reasons are UTF-8.
+@derive(Copy)
+pub enum PubsubEvent {
+    /// A message on a subscribed topic, reported once. `from` is who wrote it, not who passed it on,
+    /// and proven if `signed`, as it always is without [[GossipsubConfig.allow_unsigned]]. `seqno` is
+    /// the author's own number for it, of any length.
+    Message { from: [u8], topics: Texts, data: [u8], seqno: [u8], signed: bool },
+    PeerSubscribed { peer: [u8], topic: [u8] },
+    /// The peer left the topic or its connection ended. If it is still connected in another way, its
+    /// [[PubsubEvent.PeerSubscribed]] comes again.
+    PeerUnsubscribed { peer: [u8], topic: [u8] },
+    /// Something for `peer` was dropped before it could be sent.
+    OutboundFailure { peer: [u8], reason: [u8] },
+    /// `peer` sent something invalid, which was dropped. It stays connected.
+    ProtocolViolation { peer: [u8], reason: [u8] },
+    /// A kind this version doesn't know.
+    Unknown { kind: u32 },
+}
+
+priv fn pubsub_event(r: Record) -> Option<PubsubEvent> {
+    let data = r.payload
+    let at = 0u64
+    match r.kind {
+        80 => .Some(.Message {
+            from: take_bytes(data, mut at)?,
+            topics: take_texts(data, mut at)?,
+            data: take_bytes(data, mut at)?,
+            seqno: take_bytes(data, mut at)?,
+            signed: take_bool(data, mut at)?,
+        }),
+        81 => .Some(.PeerSubscribed { peer: take_bytes(data, mut at)?, topic: take_bytes(data, mut at)? }),
+        82 => .Some(.PeerUnsubscribed { peer: take_bytes(data, mut at)?, topic: take_bytes(data, mut at)? }),
+        83 => .Some(.OutboundFailure { peer: take_bytes(data, mut at)?, reason: take_bytes(data, mut at)? }),
+        84 => .Some(.ProtocolViolation { peer: take_bytes(data, mut at)?, reason: take_bytes(data, mut at)? }),
+        _ => .Some(.Unknown { kind: r.kind }),
+    }
+}
+
+test "every pubsub event decodes, and each truncation is malformed" {
+    let message = std.bytes.Bytes.new()
+    put_bytes(mut message, b"author")
+    message.push_u32_le(2)
+    put_bytes(mut message, b"news")
+    put_bytes(mut message, b"")
+    put_bytes(mut message, b"data")
+    put_bytes(mut message, b"\x00\x01")
+    message.push_byte(1)
+    let pair = message_input("peer", b"text")
+    let of = Record { kind: 80, conn: 0, stream: NO_STREAM, payload: message.view_of() }
+    let .Some(.Message { from, topics, data, seqno, signed }) = pubsub_event(of) else { fail Error.MalformedBatch }
+    assert std.bytes.eq(from, b"author") && std.bytes.eq(data, b"data") && std.bytes.eq(seqno, b"\x00\x01") && signed
+    let names = topics
+    assert names.next() is .Some(name) && std.bytes.eq(name, b"news")
+    assert names.next() is .Some(name) && name.is_empty()
+    assert names.next() is .None
+    of.payload = pair.view_of()
+    of.kind = 81
+    assert pubsub_event(of) is .Some(.PeerSubscribed { peer, topic }) && std.bytes.eq(peer, b"peer") && std.bytes.eq(topic, b"text")
+    of.kind = 82
+    assert pubsub_event(of) is .Some(.PeerUnsubscribed { peer, topic }) && std.bytes.eq(peer, b"peer") && std.bytes.eq(topic, b"text")
+    of.kind = 83
+    assert pubsub_event(of) is .Some(.OutboundFailure { peer, reason }) && std.bytes.eq(peer, b"peer") && std.bytes.eq(reason, b"text")
+    of.kind = 84
+    assert pubsub_event(of) is .Some(.ProtocolViolation { peer, reason }) && std.bytes.eq(peer, b"peer") && std.bytes.eq(reason, b"text")
+    of.kind = 85
+    assert pubsub_event(of) is .Some(.Unknown { kind }) && kind == 85
+    for kind in 80u32..85 {
+        let whole = if kind == 80 { message.view_of() } else { pair.view_of() }
+        for cut in 0..whole.len() {
+            assert pubsub_event(Record { kind, conn: 0, stream: NO_STREAM, payload: whole[..cut] }) is .None
+        }
+    }
+}
+
+test "an operation's result is a change, a typed refusal or malformed" {
+    for code in 0u8..9 {
+        let result = std.bytes.Bytes.new()
+        result.push_byte(code)
+        if code == 0 { result.push_byte(1) } else { put_bytes(mut result, b"why") }
+        let said = try { if pubsub_changed(result)? { "changed" } else { "unchanged" } } catch {
+            GossipsubError.NotEnabled => "not enabled",
+            GossipsubError.DiscoveryTopicReserved => "reserved",
+            GossipsubError.EmptyTopic => "empty",
+            GossipsubError.TopicTooLong => "too long",
+            GossipsubError.TooLarge => "too large",
+            GossipsubError.Backpressure => "backpressure",
+            GossipsubError.Signing { message } => message,
+            Error.MalformedBatch => "malformed",
+            Error.OpenFailed | Error.Native { .. } => "other",
+        }
+        let expected = ["changed", "not enabled", "reserved", "empty", "too long", "too large", "backpressure", "why", "malformed"]
+        assert said == expected[code.to_u64()]
+    }
+    for raw in ["", "\x00", "\x00\x02", "\x00\x01\x00", "\x01"] {
+        let malformed = try { let _ = pubsub_changed(raw)?; false } catch { Error.MalformedBatch => true, _ => ? }
+        assert malformed
+    }
+}

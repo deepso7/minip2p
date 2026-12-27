@@ -1,0 +1,725 @@
+/// Identity, protocols, connections and streams.
+namespace minip2p
+
+priv const SET_SEED: u16 = 0x0101
+priv const SET_PROTOCOL: u16 = 0x0102
+priv const SET_HYBRID_SEED: u16 = 0x0103
+priv const SET_KEYPAIR: u16 = 0x0104
+priv const SET_PQ_KEX: u16 = 0x0105
+priv const SET_PQ_AUTH: u16 = 0x0106
+priv const SET_AGENT_VERSION: u16 = 0x0107
+priv const SET_TIMEOUTS: u16 = 0x0108
+priv const SET_CONNECT_DEADLINE: u16 = 0x0109
+priv const SET_DIAL_WINDOW: u16 = 0x010a
+priv const SET_WRITE_BUDGET: u16 = 0x010b
+priv const SET_PROTOCOL_WITH: u16 = 0x010c
+
+priv const OP_LAST_ERROR: u32 = 0x0101
+priv const OP_NEXT_RECORD: u32 = 0x0102
+priv const OP_OPEN_STREAM: u32 = 0x0103
+priv const OP_CONNECT_ANY: u32 = 0x0105
+priv const OP_CANCEL_CONNECT: u32 = 0x0106
+priv const OP_PING: u32 = 0x0107
+priv const OP_CONNECTION: u32 = 0x0109
+priv const OP_CONNECTION_OF: u32 = 0x010a
+priv const OP_PEERS: u32 = 0x010b
+priv const OP_PEER: u32 = 0x010c
+priv const OP_STATS: u32 = 0x010d
+priv const OP_SET_EXTERNAL_ADDRS: u32 = 0x010e
+priv const OP_ADD_PROTOCOL: u32 = 0x010f
+priv const OP_SEND_QUEUED: u32 = 0x0110
+priv const OP_WRITE_STATE: u32 = 0x0111
+priv const OP_QUEUED_BYTES: u32 = 0x0112
+priv const OP_CLOSE_WITHIN: u32 = 0x0113
+
+/// The length of the seed [[Config.with_hybrid_seed]] takes.
+pub const HYBRID_SEED_BYTES: u64 = 64
+
+/// Gives the endpoint a lasting identity: the `seed` of [[Endpoint.open_with]]. Without any key, the
+/// endpoint has a new peer id each time. Give one of `with_seed`, [[Config.with_hybrid_seed]] and
+/// [[Config.with_keypair]].
+pub fn Config.with_seed(move c: Config, seed: [u8]) -> Config {
+    put_setting(mut c, SET_SEED, seed)
+    move c
+}
+
+/// Gives the endpoint a lasting post-quantum identity, with an Ed25519 and an ML-DSA-65 key.
+///
+/// `seed` is [[HYBRID_SEED_BYTES]] bytes from a secure random source, used for nothing else: no half of
+/// it may be another key's seed. Keep it as private as that of [[Endpoint.open_with]].
+pub fn Config.with_hybrid_seed(move c: Config, seed: [u8]) -> Config {
+    put_setting(mut c, SET_HYBRID_SEED, seed)
+    move c
+}
+
+/// Gives the endpoint a key that another libp2p program saved, of either type: a `PrivateKey`
+/// protobuf.
+pub fn Config.with_keypair(move c: Config, protobuf: [u8]) -> Config {
+    put_setting(mut c, SET_KEYPAIR, protobuf)
+    move c
+}
+
+/// How to agree on a connection's keys. Recorded traffic of a classical exchange could be read with a
+/// future quantum computer.
+@derive(Copy, Eq, Show)
+pub enum KeyExchange {
+    /// Post-quantum with a peer that can, classical with others. The default.
+    PreferPostQuantum,
+    /// Peers that can't do a post-quantum exchange can't connect.
+    RequirePostQuantum,
+    /// Never post-quantum.
+    Classical,
+}
+
+pub fn Config.with_key_exchange(move c: Config, policy: KeyExchange) -> Config {
+    put_setting(mut c, SET_PQ_KEX, match policy { .PreferPostQuantum => b"\x00", .RequirePostQuantum => b"\x01", .Classical => b"\x02" })
+    move c
+}
+
+/// Lets only peers with a post-quantum identity connect. It also needs
+/// [[KeyExchange.RequirePostQuantum]], and such an identity here: [[Config.with_hybrid_seed]], or no key
+/// for a fresh one. A portable endpoint has to be given one.
+pub fn Config.with_post_quantum_peers_only(move c: Config) -> Config {
+    put_setting(mut c, SET_PQ_AUTH, b"\x01")
+    move c
+}
+
+/// Sets the program and version that peers see in [[Identity.agent_version]], such as `my-app/1.2`.
+pub fn Config.with_agent_version(move c: Config, version: str) -> Config {
+    put_setting(mut c, SET_AGENT_VERSION, version)
+    move c
+}
+
+/// Deadlines in milliseconds, none of them 0.
+@derive(Copy, Eq, Show)
+pub struct Timeouts {
+    /// For a new stream to agree on its protocol.
+    pub negotiation_ms: u64,
+    /// For a new peer to identify itself.
+    pub identify_ms: u64,
+    /// For the answer to a [[Endpoint.ping]].
+    pub ping_ms: u64,
+}
+
+/// The deadlines without [[Config.with_timeouts]]: 30, 30 and 10 seconds.
+pub const DEFAULT_TIMEOUTS: Timeouts = Timeouts { negotiation_ms: 30_000, identify_ms: 30_000, ping_ms: 10_000 }
+
+pub fn Config.with_timeouts(move c: Config, timeouts: Timeouts) -> Config {
+    let value = std.bytes.Bytes.new()
+    value.push_u64_le(timeouts.negotiation_ms)
+    value.push_u64_le(timeouts.identify_ms)
+    value.push_u64_le(timeouts.ping_ms)
+    put_setting(mut c, SET_TIMEOUTS, value)
+    move c
+}
+
+/// Sets how long a dial may take before it settles as [[DialOutcome.TimedOut]]: 30 seconds without it.
+pub fn Config.with_connect_deadline(move c: Config, ms: u64) -> Config {
+    put_u64_setting(mut c, SET_CONNECT_DEADLINE, ms)
+    move c
+}
+
+/// Sets for how long a peer's new connection can lose against its current one, as when both sides dial
+/// at once: 5 seconds without it. Both sides should use the same.
+pub fn Config.with_simultaneous_dial_window(move c: Config, ms: u64) -> Config {
+    put_u64_setting(mut c, SET_DIAL_WINDOW, ms)
+    move c
+}
+
+/// What [[Endpoint.send_queued]] may hold without [[Config.with_write_budget]]: 8 MiB.
+pub const DEFAULT_WRITE_BUDGET: u64 = 8_388_608
+
+/// Sets how many bytes [[Endpoint.send_queued]] may hold on all streams together.
+pub fn Config.with_write_budget(move c: Config, bytes: u64) -> Config {
+    put_u64_setting(mut c, SET_WRITE_BUDGET, bytes)
+    move c
+}
+
+priv fn put_u64_setting(mut c: Config, key: u16, value: u64) {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u64_le(value)
+    put_setting(mut c, key, bytes)
+}
+
+/// Adds an application protocol, as in [[Endpoint.open_with]]. Peers can open streams for any of them;
+/// [[Endpoint.open_stream]] opens the first, [[Endpoint.open_stream_on]] any.
+pub fn Config.with_protocol(move c: Config, protocol: str) -> Config {
+    put_setting(mut c, SET_PROTOCOL, protocol)
+    move c
+}
+
+/// Who gives the peer's credit for received bytes back.
+@derive(Copy, Eq, Show)
+pub enum Credit {
+    /// The caller, with [[Endpoint.consumed]], so that a slow reader slows its sender down.
+    Manual,
+    /// The endpoint, when [[Endpoint.poll]] returns the bytes. [[Endpoint.consumed]] on such a stream
+    /// fails with [[Reason.Refused]].
+    Automatic,
+}
+
+/// As [[Config.with_protocol]], choosing the credit and how many streams peers may have open at once,
+/// all of them together. More streams wait for an earlier one to end. `.None` is no limit.
+pub fn Config.with_protocol_options(move c: Config, protocol: str, credit: Credit, inbound_limit: Option<u32>) -> Config {
+    let value = std.bytes.Bytes.new()
+    put_bytes(mut value, protocol)
+    value.push_bytes(credit_flag(credit))
+    match inbound_limit {
+        .None => value.push_bytes(b"\x00"),
+        .Some(limit) => {
+            value.push_bytes(b"\x01")
+            value.push_u32_le(limit)
+        }
+    }
+    put_setting(mut c, SET_PROTOCOL_WITH, value)
+    move c
+}
+
+priv fn credit_flag(credit: Credit) -> [u8] {
+    match credit { .Manual => b"\x00", .Automatic => b"\x01" }
+}
+
+/// What happened to a peer, its connection or a dial, beyond [[Event]]. Text is UTF-8.
+///
+/// Several come right before the [[Event]] about the same thing, to say more about it.
+@derive(Copy)
+pub enum ControlEvent {
+    /// The peer has said who it is and what it speaks. `peer` and `protocols` are UTF-8.
+    PeerReady { conn: u64, peer: [u8], protocols: Texts },
+    /// Why `conn` ended. Its [[Event.ConnClosed]] is next. After [[Endpoint.disconnect]] there is none.
+    ConnClosing { conn: u64, reason: CloseReason },
+    /// How a dial ended. Its [[Event.ConnectSettled]] is next.
+    DialSettled { id: ConnectId, peer: [u8], outcome: DialOutcome },
+    /// The peer's connection is now `new` instead of `old`, as when both sides dialed at once. The
+    /// [[Event.ConnClosed]] of `old` and the [[Event.Connected]] of `new` are next.
+    ConnReplaced { old: u64, new: u64, old_path: PathView, new_path: PathView },
+    /// What the peer says about itself, before its [[ControlEvent.PeerReady]] and whenever it changes.
+    Identified { conn: u64, peer: [u8], identity: Identity },
+    /// Without an identity, streams can still be opened, but [[ControlEvent.PeerReady]] won't come.
+    IdentifyFailed { conn: u64, peer: [u8], cause: IdentifyFailure },
+    /// The answer to a [[Endpoint.ping]].
+    Pong { conn: u64, peer: [u8], rtt_ms: u64 },
+    PingFailed { conn: u64, peer: [u8], cause: PingFailure },
+    /// The stream has taken everything [[Endpoint.send_queued]] held for it.
+    WriteAccepted { key: StreamKey },
+    /// The stream ended with `unsent` bytes of [[Endpoint.send_queued]] still held.
+    WriteAborted { key: StreamKey, unsent: u64 },
+    /// The peer stopped reading, with this error code. A [[Event.Failed]] for `key` is next.
+    WriteStopped { key: StreamKey, code: u64 },
+    /// A dial of the endpoint's own failed, for a relay or a reachability check. No
+    /// [[Endpoint.connect]] causes it.
+    OwnDialFailed { conn: u64, addr: [u8], reason: [u8] },
+    /// What kind of failure the [[Event.Failed]] right after it is, and whose, if known.
+    FailureCause { conn: Option<u64>, stream: Option<u64>, kind: FailureKind, peer: Option<[u8]> },
+    /// The last event of [[Endpoint.close_within]].
+    Closed { report: CloseReport },
+    /// A kind this version doesn't know.
+    Unknown { kind: u32 },
+}
+
+/// Why a connection ended.
+@derive(Copy)
+pub enum CloseReason {
+    /// This side closed it.
+    Local,
+    /// The peer closed it, with this code: 0 is orderly.
+    Remote { code: u64 },
+    /// The peer went silent.
+    TimedOut,
+    /// The peer stopped reading.
+    Stalled,
+    /// Anything else, in words.
+    Failed { message: [u8] },
+}
+
+/// How a dial ended. `candidates` are the addresses that failed and `relays` the relays.
+@derive(Copy)
+pub enum DialOutcome {
+    Connected { conn: u64, path: PathView },
+    /// Nothing could be tried: there was no address, or none that this endpoint can dial.
+    NoRoute { candidates: RouteFailures, relays: RouteFailures },
+    /// Everything that was tried failed.
+    Failed { candidates: RouteFailures, relays: RouteFailures },
+    /// See [[Config.with_connect_deadline]].
+    TimedOut { elapsed_ms: u64, candidates: RouteFailures, relays: RouteFailures },
+    /// [[Endpoint.cancel_connect]] came first.
+    Cancelled,
+    /// It found a connection, but [[Endpoint.disconnect]] ended that before this event.
+    Disconnected,
+    /// A way this version doesn't know.
+    Other,
+}
+
+/// One way to a peer that didn't work. `addr` is `.None` for a relay that wasn't started.
+@derive(Copy)
+pub struct RouteFailure { pub addr: Option<[u8]>, pub reason: [u8] }
+
+/// A list that borrows its [[Batch]]. Walk it like [[Texts]]: copy it first.
+@derive(Copy)
+pub struct RouteFailures { priv data: [u8], priv at: u64, priv left: u64 }
+
+pub fn RouteFailures.next(mut f: RouteFailures) -> Option<RouteFailure> {
+    if f.left == 0 { return .None }
+    f.left = f.left - 1
+    take_route_failure(f.data, mut f.at)
+}
+
+/// How many are left.
+pub fn RouteFailures.len(f: RouteFailures) -> u64 { f.left }
+
+/// What a peer says about itself. None of it is proven except the key, which its peer id is made from.
+@derive(Copy)
+pub struct Identity {
+    pub protocol_version: Option<[u8]>,
+    pub agent_version: Option<[u8]>,
+    /// A libp2p `PublicKey` protobuf.
+    pub public_key: Option<[u8]>,
+    /// The address that the peer sees this endpoint at.
+    pub observed_addr: Option<[u8]>,
+    pub listen_addrs: Texts,
+    pub protocols: Texts,
+}
+
+@derive(Copy, Eq, Show)
+pub enum IdentifyFailure { TimedOut, OpenFailed, Rejected, ClosedEarly, Malformed, Other }
+
+@derive(Copy, Eq, Show)
+pub enum PingFailure { TimedOut, OpenFailed, Rejected, StreamClosed, Other }
+
+/// What a [[Event.Failed]] is about.
+@derive(Copy, Eq, Show)
+pub enum FailureKind {
+    Transport,
+    /// Agreeing on a protocol went wrong.
+    Negotiation,
+    Identify,
+    Ping,
+    IdentifyRejected,
+    /// A stream could not be opened.
+    OpenStream,
+    /// The peer doesn't speak the stream's protocol.
+    UnsupportedProtocol,
+    /// One this version doesn't know.
+    Other,
+}
+
+/// How [[Endpoint.close_within]] went.
+@derive(Copy)
+pub struct CloseReport {
+    pub outcome: CloseOutcome,
+    /// The connections that were dropped without finishing.
+    pub unfinished: Unfinished,
+    /// What failed on the way. `outcome` decides how the close went: a peer that couldn't be told is in
+    /// here too.
+    pub errors: CloseErrors,
+}
+
+@derive(Copy)
+pub struct CloseError { pub error: DriverError, pub message: [u8] }
+
+/// A list that borrows its [[Batch]]. Walk it like [[Texts]]: copy it first.
+@derive(Copy)
+pub struct CloseErrors { priv data: [u8], priv at: u64, priv left: u64 }
+
+pub fn CloseErrors.next(mut c: CloseErrors) -> Option<CloseError> {
+    if c.left == 0 { return .None }
+    c.left = c.left - 1
+    take_close_error(c.data, mut c.at)
+}
+
+/// How many are left.
+pub fn CloseErrors.len(c: CloseErrors) -> u64 { c.left }
+
+@derive(Copy, Eq, Show)
+pub enum CloseOutcome {
+    /// Every connection finished in time.
+    Drained,
+    /// Time ran out.
+    DeadlineExpired,
+    /// The network failed, which ended the close early.
+    Failed,
+}
+
+/// A connection cut off by a close, and its peer if known.
+@derive(Copy)
+pub struct UnfinishedConn { pub conn: u64, pub peer: Option<[u8]> }
+
+/// A list that borrows its [[Batch]]. Walk it like [[Texts]]: copy it first.
+@derive(Copy)
+pub struct Unfinished { priv data: [u8], priv at: u64, priv left: u64 }
+
+pub fn Unfinished.next(mut u: Unfinished) -> Option<UnfinishedConn> {
+    if u.left == 0 { return .None }
+    u.left = u.left - 1
+    take_unfinished_conn(u.data, mut u.at)
+}
+
+/// How many are left.
+pub fn Unfinished.len(u: Unfinished) -> u64 { u.left }
+
+priv fn control_event(r: Record) -> Option<ControlEvent> {
+    let data = r.payload
+    let conn = r.conn
+    let key = StreamKey { conn, stream: r.stream }
+    let at = 0u64
+    match r.kind {
+        16 => .Some(.PeerReady { conn, peer: take_bytes(data, mut at)?, protocols: take_texts(data, mut at)? }),
+        17 => .Some(.ConnClosing { conn, reason: take_close_reason(data, mut at)? }),
+        18 => .Some(.DialSettled { id: ConnectId { raw: take_u64(data, mut at)? }, peer: take_bytes(data, mut at)?, outcome: take_outcome(data, mut at)? }),
+        19 => .Some(.ConnReplaced { new: conn, old: take_u64(data, mut at)?, old_path: take_path(data, mut at)?, new_path: take_path(data, mut at)? }),
+        20 => .Some(.Identified { conn, peer: take_bytes(data, mut at)?, identity: take_identity(data, mut at)? }),
+        21 => .Some(.IdentifyFailed { conn, peer: take_bytes(data, mut at)?, cause: identify_failure(take_u8(data, mut at)?) }),
+        22 => .Some(.Pong { conn, peer: take_bytes(data, mut at)?, rtt_ms: take_u64(data, mut at)? }),
+        23 => .Some(.PingFailed { conn, peer: take_bytes(data, mut at)?, cause: ping_failure(take_u8(data, mut at)?) }),
+        24 => .Some(.WriteAccepted { key }),
+        25 => .Some(.WriteAborted { key, unsent: take_u64(data, mut at)? }),
+        26 => .Some(.WriteStopped { key, code: take_u64(data, mut at)? }),
+        27 => .Some(.OwnDialFailed { conn: take_u64(data, mut at)?, addr: take_bytes(data, mut at)?, reason: take_bytes(data, mut at)? }),
+        28 => .Some(.FailureCause {
+            conn: if conn == 0 { .None } else { .Some(conn) },
+            stream: if r.stream == NO_STREAM { .None } else { .Some(r.stream) },
+            kind: failure_kind(take_u8(data, mut at)?),
+            peer: take_optional_bytes(data, mut at)?,
+        }),
+        29 => .Some(.Closed { report: take_report(data, mut at)? }),
+        _ => .Some(.Unknown { kind: r.kind }),
+    }
+}
+
+/// The outer `.None` is a malformed field, the inner one a field left out.
+priv fn take_optional_bytes(data: [u8], mut at: u64) -> Option<Option<[u8]>> {
+    if !take_bool(data, mut at)? { return .Some(.None) }
+    .Some(.Some(take_bytes(data, mut at)?))
+}
+
+priv fn take_close_reason(data: [u8], mut at: u64) -> Option<CloseReason> {
+    match take_u8(data, mut at)? {
+        0 => .Some(.Local),
+        1 => .Some(.Remote { code: take_u64(data, mut at)? }),
+        2 => .Some(.TimedOut),
+        3 => .Some(.Stalled),
+        _ => .Some(.Failed { message: take_bytes(data, mut at)? }),
+    }
+}
+
+priv fn take_outcome(data: [u8], mut at: u64) -> Option<DialOutcome> {
+    match take_u8(data, mut at)? {
+        0 => .Some(.Connected { conn: take_u64(data, mut at)?, path: take_path(data, mut at)? }),
+        1 => .Some(.NoRoute { candidates: take_route_failures(data, mut at)?, relays: take_route_failures(data, mut at)? }),
+        2 => .Some(.Failed { candidates: take_route_failures(data, mut at)?, relays: take_route_failures(data, mut at)? }),
+        3 => .Some(.TimedOut { elapsed_ms: take_u64(data, mut at)?, candidates: take_route_failures(data, mut at)?, relays: take_route_failures(data, mut at)? }),
+        4 => .Some(.Cancelled),
+        5 => .Some(.Disconnected),
+        _ => .Some(.Other),
+    }
+}
+
+priv fn take_route_failure(data: [u8], mut at: u64) -> Option<RouteFailure> {
+    .Some(RouteFailure { addr: take_optional_bytes(data, mut at)?, reason: take_bytes(data, mut at)? })
+}
+
+priv fn take_route_failures(data: [u8], mut at: u64) -> Option<RouteFailures> {
+    let next = at
+    let left = take_u32(data, mut next)?.to_u64()
+    let list = RouteFailures { data, at: next, left }
+    for _ in 0..left { let _ = take_route_failure(data, mut next)? }
+    at = next
+    .Some(list)
+}
+
+priv fn take_identity(data: [u8], mut at: u64) -> Option<Identity> {
+    .Some(Identity {
+        protocol_version: take_optional_bytes(data, mut at)?,
+        agent_version: take_optional_bytes(data, mut at)?,
+        public_key: take_optional_bytes(data, mut at)?,
+        observed_addr: take_optional_bytes(data, mut at)?,
+        listen_addrs: take_texts(data, mut at)?,
+        protocols: take_texts(data, mut at)?,
+    })
+}
+
+priv fn identify_failure(cause: u8) -> IdentifyFailure {
+    match cause { 0 => .TimedOut, 1 => .OpenFailed, 2 => .Rejected, 3 => .ClosedEarly, 4 => .Malformed, _ => .Other }
+}
+
+priv fn ping_failure(cause: u8) -> PingFailure {
+    match cause { 0 => .TimedOut, 1 => .OpenFailed, 2 => .Rejected, 3 => .StreamClosed, _ => .Other }
+}
+
+priv fn failure_kind(kind: u8) -> FailureKind {
+    match kind { 0 => .Transport, 1 => .Negotiation, 2 => .Identify, 3 => .Ping, 4 => .IdentifyRejected, 5 => .OpenStream, 6 => .UnsupportedProtocol, _ => .Other }
+}
+
+priv fn take_unfinished_conn(data: [u8], mut at: u64) -> Option<UnfinishedConn> {
+    .Some(UnfinishedConn { conn: take_u64(data, mut at)?, peer: take_optional_bytes(data, mut at)? })
+}
+
+priv fn take_report(data: [u8], mut at: u64) -> Option<CloseReport> {
+    let outcome: CloseOutcome = match take_u8(data, mut at)? { 0 => .Drained, 1 => .DeadlineExpired, _ => .Failed }
+    let next = at
+    let left = take_u32(data, mut next)?.to_u64()
+    let unfinished = Unfinished { data, at: next, left }
+    for _ in 0..left { let _ = take_unfinished_conn(data, mut next)? }
+    at = next
+    .Some(CloseReport { outcome, unfinished, errors: take_close_errors(data, mut at)? })
+}
+
+priv fn take_close_error(data: [u8], mut at: u64) -> Option<CloseError> {
+    .Some(CloseError { error: take_driver_error(data, mut at)?, message: take_bytes(data, mut at)? })
+}
+
+priv fn take_close_errors(data: [u8], mut at: u64) -> Option<CloseErrors> {
+    let next = at
+    let left = take_u32(data, mut next)?.to_u64()
+    let list = CloseErrors { data, at: next, left }
+    for _ in 0..left { let _ = take_close_error(data, mut next)? }
+    at = next
+    .Some(list)
+}
+
+/// As [[Endpoint.open_stream]], for any protocol the endpoint was opened with.
+pub fn Endpoint.open_stream_on(mut e: Endpoint, conn: u64, protocol: str) -> StreamKey needs { Native } fails { Error } {
+    let input = std.bytes.Bytes.new()
+    input.push_u64_le(conn)
+    put_bytes(mut input, protocol)
+    StreamKey { conn, stream: query_u64(e.handle, "open_stream_on", OP_OPEN_STREAM, input)? }
+}
+
+/// Adds an application protocol to an open endpoint. A peer that has identified this endpoint before
+/// doesn't learn of it, and can't open streams for it. Adding one twice changes nothing, but can turn
+/// [[Credit.Automatic]] into [[Credit.Manual]] for later streams.
+pub fn Endpoint.add_protocol(mut e: Endpoint, protocol: str, credit: Credit) needs { Native } fails { Error } {
+    let input = std.bytes.Bytes.new()
+    put_bytes(mut input, protocol)
+    input.push_bytes(credit_flag(credit))
+    command(e.handle, "add_protocol", OP_ADD_PROTOCOL, input)?
+}
+
+/// As [[Endpoint.connect]], for several addresses of one peer. All are dialed at once, and the first to
+/// connect settles the dial. None, or addresses of different peers, fail with
+/// [[Reason.InvalidArgument]].
+pub fn Endpoint.connect_any(mut e: Endpoint, addrs: [str]) -> ConnectId needs { Native } fails { Error } {
+    ConnectId { raw: query_u64(e.handle, "connect_any", OP_CONNECT_ANY, texts_input(addrs))? }
+}
+
+/// Gives up on a dial. It settles as [[DialOutcome.Cancelled]], and [[Event.ConnectSettled]] says that it
+/// failed. Does nothing to a dial that has settled, whose connection stays.
+pub fn Endpoint.cancel_connect(mut e: Endpoint, id: ConnectId) needs { Native } fails { Error } {
+    let input = std.bytes.Bytes.new()
+    input.push_u64_le(id.raw)
+    command(e.handle, "cancel_connect", OP_CANCEL_CONNECT, input)?
+}
+
+/// Measures a round trip to a connected peer: one [[ControlEvent.Pong]] or [[ControlEvent.PingFailed]]
+/// answers, unless the connection ends first.
+pub fn Endpoint.ping(mut e: Endpoint, peer: str) needs { Native } fails { Error } {
+    command(e.handle, "ping", OP_PING, text_input(peer))?
+}
+
+/// One connection, as it is now.
+@derive(Eq, Show)
+pub struct ConnInfo {
+    pub peer: str,
+    pub remote_addr: str,
+    pub path: Path,
+    /// What the peer speaks. `.None` until its [[ControlEvent.PeerReady]].
+    pub protocols: Option<Vec<str>>,
+}
+
+/// Describes `conn`. Fails with [[Reason.Gone]] when it has ended or never existed.
+pub fn Endpoint.conn_info(e: Endpoint, conn: u64) -> ConnInfo needs { Native } fails { Error } {
+    let input = std.bytes.Bytes.new()
+    input.push_u64_le(conn)
+    let data = query(e.handle, "conn_info", OP_CONNECTION, input)?
+    let at = 0u64
+    let .Some(info) = take_conn_info(data, mut at) else { fail .MalformedBatch }
+    if at != data.len() { fail .MalformedBatch }
+    info
+}
+
+priv fn take_conn_info(data: [u8], mut at: u64) -> Option<ConnInfo> {
+    let peer = std.text.from_utf8_lossy(take_bytes(data, mut at)?)
+    let remote_addr = std.text.from_utf8_lossy(take_bytes(data, mut at)?)
+    let path = take_path(data, mut at)?.to_path()
+    let protocols: Option<Vec<str>> = if take_bool(data, mut at)? { .Some(texts_of(take_texts(data, mut at)?)) } else { .None }
+    .Some(ConnInfo { peer, remote_addr, path, protocols })
+}
+
+/// The connection that `peer` is reached over now.
+pub fn Endpoint.conn_of(e: Endpoint, peer: str) -> Option<u64> needs { Native } fails { Error } {
+    let data = query(e.handle, "conn_of", OP_CONNECTION_OF, text_input(peer))?
+    let at = 0u64
+    let .Some(conn) = take_optional_u64(data, mut at) else { fail .MalformedBatch }
+    conn
+}
+
+priv fn take_optional_u64(data: [u8], mut at: u64) -> Option<Option<u64>> {
+    if !take_bool(data, mut at)? { return .Some(.None) }
+    .Some(.Some(take_u64(data, mut at)?))
+}
+
+/// Every connected peer.
+pub fn Endpoint.peers(e: Endpoint) -> Vec<str> needs { Native } fails { Error } {
+    owned_texts(query(e.handle, "peers", OP_PEERS, b"")?)?
+}
+
+/// What is known about a peer. [[PeerInfo.identity]] reads the rest of it.
+pub struct PeerInfo {
+    /// Its connection, if it has identified itself on the current one.
+    pub ready: Option<u64>,
+    priv data: std.bytes.Bytes,
+    priv at: u64,
+}
+
+/// Looks up what a peer last said about itself.
+pub fn Endpoint.peer_info(e: Endpoint, peer: str) -> PeerInfo needs { Native } fails { Error } {
+    let data = query(e.handle, "peer_info", OP_PEER, text_input(peer))?
+    let at = 0u64
+    let .Some(ready) = take_optional_u64(data, mut at) else { fail .MalformedBatch }
+    let end = at
+    let .Some(known) = take_bool(data, mut end) else { fail .MalformedBatch }
+    if known && take_identity(data, mut end).is_none() { fail .MalformedBatch }
+    PeerInfo { ready, data, at }
+}
+
+/// `.None` for a peer that hasn't identified itself. It borrows the [[PeerInfo]].
+pub fn PeerInfo.identity(p: PeerInfo) -> Option<Identity> {
+    let at = p.at
+    if !take_bool(p.data, mut at)? { return .None }
+    take_identity(p.data, mut at)
+}
+
+@derive(Eq, Show)
+pub struct Stats {
+    pub connected_peers: u64,
+    /// Those that have identified themselves.
+    pub ready_peers: u64,
+    /// The addresses of this endpoint's sockets, without its peer id: see [[Endpoint.listen_addrs]].
+    pub bound_addrs: Vec<str>,
+}
+
+pub fn Endpoint.stats(e: Endpoint) -> Stats needs { Native } fails { Error } {
+    let data = query(e.handle, "stats", OP_STATS, b"")?
+    let at = 0u64
+    let .Some(connected_peers) = take_u64(data, mut at) else { fail .MalformedBatch }
+    let .Some(ready_peers) = take_u64(data, mut at) else { fail .MalformedBatch }
+    let .Some(addrs) = take_texts(data, mut at) else { fail .MalformedBatch }
+    Stats { connected_peers, ready_peers, bound_addrs: texts_of(addrs) }
+}
+
+/// Tells peers that this endpoint can be dialed at `addrs` too, such as a router's forwarded port. They
+/// replace the last ones given. Not checked: a wrong address costs others failed dials.
+pub fn Endpoint.set_external_addrs(mut e: Endpoint, addrs: [str]) needs { Native } fails { Error } {
+    command(e.handle, "set_external_addrs", OP_SET_EXTERNAL_ADDRS, texts_input(addrs))?
+}
+
+/// What [[Endpoint.send_queued]] did with the data.
+@derive(Copy, Eq, Show)
+pub enum Queued {
+    /// All of it is sent or held.
+    Taken,
+    /// None of it: only `available` bytes of the write budget are free now. Try again after a
+    /// [[ControlEvent.WriteAccepted]].
+    OverBudget { available: u64 },
+    /// None of it, ever: it is more than the whole write budget.
+    TooLarge { budget: u64 },
+    /// None of it: [[Endpoint.finish]] is waiting behind held bytes.
+    Finishing,
+}
+
+/// Sends all of `data`, holding what the stream has no room for yet, or takes nothing.
+///
+/// The endpoint sends held bytes on by itself while it is polled. [[ControlEvent.WriteAccepted]] tells
+/// when the stream has taken them all, [[ControlEvent.WriteAborted]] that it ended first. A stream that
+/// had room for everything gets neither. While bytes are held, [[Endpoint.send]] takes none.
+/// [[Config.with_write_budget]] limits them.
+pub fn Endpoint.send_queued(mut e: Endpoint, key: StreamKey, data: [u8]) -> Queued needs { Native } fails { Error } {
+    let input = key_input(key)
+    input.push_bytes(data)
+    let answer = query(e.handle, "send_queued", OP_SEND_QUEUED, input)?
+    let at = 0u64
+    let .Some(outcome) = take_u8(answer, mut at) else { fail .MalformedBatch }
+    let .Some(limit) = take_u64(answer, mut at) else { fail .MalformedBatch }
+    match outcome {
+        0 => .Taken,
+        1 => .OverBudget { available: limit },
+        2 => .TooLarge { budget: limit },
+        3 => .Finishing,
+        _ => fail .MalformedBatch,
+    }
+}
+
+/// What [[Endpoint.send_queued]] still holds for one stream.
+@derive(Copy, Eq, Show)
+pub struct WriteState {
+    /// Bytes, or a [[Endpoint.finish]] behind them.
+    pub pending: bool,
+    /// Whether [[Endpoint.finish]] is waiting, so that the stream takes no more.
+    pub finishing: bool,
+}
+
+pub fn Endpoint.write_state(e: Endpoint, key: StreamKey) -> WriteState needs { Native } fails { Error } {
+    let data = query(e.handle, "write_state", OP_WRITE_STATE, key_input(key))?
+    let at = 0u64
+    let .Some(pending) = take_bool(data, mut at) else { fail .MalformedBatch }
+    let .Some(finishing) = take_bool(data, mut at) else { fail .MalformedBatch }
+    WriteState { pending, finishing }
+}
+
+/// How many bytes [[Endpoint.send_queued]] holds on all streams.
+pub fn Endpoint.queued_bytes(e: Endpoint) -> u64 needs { Native } fails { Error } {
+    query_u64(e.handle, "queued_bytes", OP_QUEUED_BYTES, b"")?
+}
+
+/// An endpoint after [[Endpoint.close_within]], with only its last events left to read. Spend it with
+/// [[Closing.close]].
+pub linear struct Closing { priv handle: u64 }
+
+/// What `Endpoint.close_within` commonly waits: half a second.
+pub const DEFAULT_CLOSE_TIMEOUT_MS: u64 = 500
+
+/// Closes the endpoint in an orderly way: sends what it still holds, tells every peer, and waits for
+/// that, blocking for at most `ms`. Deregister it from any poller first: its descriptor closes too.
+///
+/// [[Closing.poll]] then returns the events that were left, ending with [[ControlEvent.Closed]]. As with
+/// [[Endpoint.finish]], sent is not read: let the peer answer first if every byte matters. The peers
+/// have to be polled meanwhile for the close to finish early.
+pub fn Endpoint.close_within(move e: Endpoint, ms: u64) -> Closing needs { Native } {
+    let Endpoint { handle } = move e
+    let input = std.bytes.Bytes.new()
+    input.push_u64_le(ms)
+    let none = std.bytes.Bytes.zeroed(1)
+    // The handle is only good for polling whatever the answer, and a poll reports a failure too.
+    let _ = Native.call(handle, OP_CLOSE_WITHIN, input, mut none.slice_mut(0, 0))
+    Closing { handle }
+}
+
+/// As [[Endpoint.poll]]: `false` once every event has been returned. Bytes in them owe no
+/// [[Endpoint.consumed]].
+pub fn Closing.poll(mut c: Closing, mut batch: Batch) -> bool needs { Native } fails { Error } {
+    poll_handle(c.handle, mut batch)?
+}
+
+pub fn Closing.close(move c: Closing) needs { Native } {
+    let Closing { handle } = move c
+    // The handle is gone whatever the answer, so there is nothing for a caller to do about it.
+    let _ = Native.close(handle)
+}
+
+/// Why the last call on this endpoint that failed did, in words. [[Endpoint.last_driver_error]] has it as
+/// a value.
+pub fn Endpoint.last_error(e: Endpoint) -> str needs { Native } fails { Error } {
+    std.text.from_utf8_lossy(query(e.handle, "last_error", OP_LAST_ERROR, b"")?)
+}
+
+/// The buffer that the next event needs.
+priv fn next_record_size(handle: u64) -> u64 needs { Native } fails { Error } {
+    query_u64(handle, "mp_poll_batch", OP_NEXT_RECORD, b"")?
+}
+
+priv fn key_input(key: StreamKey) -> std.bytes.Bytes {
+    let input = std.bytes.Bytes.new()
+    input.push_u64_le(key.conn)
+    input.push_u64_le(key.stream)
+    input
+}

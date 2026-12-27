@@ -973,6 +973,166 @@ fn a_buffered_second_inbound_punch_is_punched() {
     ));
 }
 
+/// The source closes the circuit as soon as its punch lands, and that close
+/// can reach us before the punched connection does. The punch still counts,
+/// once, while its window is open.
+#[test]
+fn a_punch_landing_after_the_source_closed_the_circuit_reports_the_upgrade() {
+    for (t, outbound, reported) in [
+        (30, false, true),
+        (PASSIVE_DEADLINE - 1, false, true),
+        (PASSIVE_DEADLINE, false, false),
+        (30, true, false),
+    ] {
+        let mut h = inbound_harness(passive_budget());
+        let circuit = complete_a_round(&mut h);
+        drain_events(&mut h.agent);
+        let (a, b) = (ConnectionId::new(70), ConnectionId::new(71));
+
+        close_target(&mut h, circuit, 30);
+        assert_eq!(upgrade_count(&drain_events(&mut h.agent)), 0);
+        establish(&mut h, a, outbound, t);
+        assert_eq!(h.agent.is_punched(a), reported);
+        let events = drain_events(&mut h.agent);
+        assert_eq!(upgrade_count(&events), usize::from(reported), "{events:?}");
+        if reported {
+            assert!(matches!(
+                events.as_slice(),
+                [NatEvent::InboundDirectUpgrade { peer, old_conn_id, new_conn_id }]
+                    if *peer == h.target && *old_conn_id == circuit && *new_conn_id == a
+            ));
+        }
+
+        close_target(&mut h, a, t);
+        establish(&mut h, b, false, t);
+        assert_eq!(upgrade_count(&drain_events(&mut h.agent)), 0);
+    }
+}
+
+/// A second circuit replaces the first and closes before a round of its own.
+/// The first one's punch still upgrades the peer, off the second circuit.
+#[test]
+fn a_punch_upgrades_a_later_circuit_that_closed_without_a_round() {
+    let mut h = inbound_harness(passive_budget());
+    let first = complete_a_round(&mut h);
+    let second = replace_with_new_circuit(&mut h, first, 22);
+    drain_events(&mut h.agent);
+
+    close_target(&mut h, second, 30);
+    let punch = ConnectionId::new(70);
+    establish(&mut h, punch, false, 31);
+    let events = drain_events(&mut h.agent);
+    assert!(
+        matches!(
+            events.as_slice(),
+            [NatEvent::InboundDirectUpgrade { old_conn_id, new_conn_id, .. }]
+                if *old_conn_id == second && *new_conn_id == punch
+        ),
+        "{events:?}"
+    );
+}
+
+/// Once the peer is back on another circuit, the closed one is history: the
+/// punch upgrades the current circuit, and only that is reported.
+#[test]
+fn a_closed_circuit_is_forgotten_once_the_peer_reconnects() {
+    let mut h = inbound_harness(passive_budget());
+    let first = complete_a_round(&mut h);
+    close_target(&mut h, first, 22);
+    let second = promote_new_circuit(&mut h, 23);
+    h.agent.handle_event(
+        &SwarmEvent::ConnectionEstablished {
+            peer_id: h.target,
+            conn_id: second,
+            outbound: false,
+        },
+        true,
+        at(24),
+    );
+    drain_events(&mut h.agent);
+
+    let (a, b) = (ConnectionId::new(70), ConnectionId::new(71));
+    replace(&mut h, second, a, false, 30);
+    let events = drain_events(&mut h.agent);
+    assert!(
+        matches!(
+            events.as_slice(),
+            [NatEvent::InboundDirectUpgrade { old_conn_id, new_conn_id, .. }]
+                if *old_conn_id == second && *new_conn_id == a
+        ),
+        "{events:?}"
+    );
+    close_target(&mut h, a, 40);
+    establish(&mut h, b, false, 41);
+    assert_eq!(upgrade_count(&drain_events(&mut h.agent)), 0);
+}
+
+/// An attempt of ours to the same peer settles on the punch too, without
+/// hiding the inbound circuit's upgrade.
+#[test]
+fn an_attempt_taking_the_punch_does_not_hide_the_inbound_upgrade() {
+    let mut h = inbound_harness(passive_budget());
+    let circuit = complete_a_round(&mut h);
+    close_target(&mut h, circuit, 30);
+    let id = h.start(NO_RELAY, at(30));
+    drain_events(&mut h.agent);
+
+    establish(&mut h, ConnectionId::new(70), false, 31);
+    let events = drain_events(&mut h.agent);
+    assert!(
+        matches!(
+            events.as_slice(),
+            [
+                NatEvent::PathEstablished { connect_id, path: Path::Punched, .. },
+                NatEvent::InboundDirectUpgrade { old_conn_id, .. },
+            ] if *connect_id == id && *old_conn_id == circuit
+        ),
+        "{events:?}"
+    );
+}
+
+/// The relay bridges the target to us once more; returns the new circuit,
+/// not established yet.
+fn promote_new_circuit(h: &mut Harness, t: u64) -> ConnectionId {
+    let stop = StreamId::new(STOP_STREAM + 1);
+    inbound_stop_stream(h, stop, t);
+    h.stream_data(stop, stop_connect(&h.target.clone()), at(t));
+    promoted_circuit(&drain_actions(&mut h.agent))
+}
+
+/// A new circuit from the target replaces `old`.
+fn replace_with_new_circuit(h: &mut Harness, old: ConnectionId, t: u64) -> ConnectionId {
+    let new = promote_new_circuit(h, t);
+    replace(h, old, new, true, t);
+    new
+}
+
+/// The target's current connection closes, leaving it disconnected.
+fn close_target(h: &mut Harness, conn_id: ConnectionId, t: u64) {
+    h.agent.handle_event(
+        &SwarmEvent::ConnectionClosed {
+            peer_id: h.target,
+            conn_id,
+            reason: ConnectionCloseReason::Local,
+        },
+        conn_id.is_circuit(),
+        at(t),
+    );
+}
+
+/// A direct connection to the disconnected target establishes.
+fn establish(h: &mut Harness, conn_id: ConnectionId, outbound: bool, t: u64) {
+    h.agent.handle_event(
+        &SwarmEvent::ConnectionEstablished {
+            peer_id: h.target,
+            conn_id,
+            outbound,
+        },
+        false,
+        at(t),
+    );
+}
+
 /// Attribution ends at the upgrade deadline, which the agent schedules; the
 /// surviving punch keeps its path.
 #[test]

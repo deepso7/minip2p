@@ -1,0 +1,220 @@
+/// Relayed and hole-punched connections, through a relay in the same process.
+namespace echo
+
+priv fn relayed(relay: str, policy: minip2p.ReservationPolicy) -> minip2p.Config {
+    minip2p.Config.new().with_listen(LOOPBACK).with_protocol(PROTOCOL).with_relay(relay).with_nat(.Reserve { policy })
+}
+
+/// What one endpoint has seen: of its relay and its peer, or as the relay.
+priv struct Paths {
+    pub batch: minip2p.Batch,
+    /// Who the relay took in, and whether that was a renewal.
+    pub accepted: Vec<str>,
+    pub settled: Option<u64>,
+    pub reservations: u64,
+    pub started: str,
+    pub first: Option<minip2p.Path>,
+    pub inbound: Option<u64>,
+    pub upgrade: Option<(u64, u64)>,
+    pub closed: Vec<u64>,
+    pub key: Option<minip2p.StreamKey>,
+    pub text: std.bytes.Bytes,
+}
+
+priv fn Paths.new() -> Paths {
+    Paths {
+        batch: minip2p.Batch.with_capacity(65_536),
+        accepted: [],
+        settled: .None,
+        reservations: 0,
+        started: "",
+        first: .None,
+        inbound: .None,
+        upgrade: .None,
+        closed: [],
+        key: .None,
+        text: std.bytes.Bytes.new(),
+    }
+}
+
+priv fn Paths.step(mut p: Paths, mut e: minip2p.Endpoint) needs { minip2p.Native } fails { minip2p.Error, Fault } {
+    while e.poll(mut p.batch)? {
+        let events = p.batch.all_events()
+        while events.next()? is .Some(event) {
+            match event {
+                .StreamReady { key, .. } => { p.key = .Some(key) }
+                .Core { event: .ConnectSettled { conn, message, .. } } => {
+                    if conn.is_none() { fail Fault.Failed { message: std.text.from_utf8_lossy(message) } }
+                    p.settled = conn
+                }
+                .Core { event: .ConnClosed { conn } } => { p.closed.push(conn) }
+                .Core { event: .Data { key, payload } } => {
+                    p.text.push_bytes(payload)
+                    e.consumed(key, payload.len())?
+                }
+                .RelayServer { event: .ReservationAccepted { peer, renewed, .. } } => { p.accepted.push("${std.text.from_utf8_lossy(peer)} $renewed") }
+                .Nat { event: .RelayReserved { .. } } => { p.reservations += 1 }
+                .Nat { event: .RelayStarted { relay, .. } } => { p.started = std.text.from_utf8_lossy(relay) }
+                .Nat { event: .PathEstablished { path, .. } } => { p.first = .Some(path.to_path()) }
+                .Nat { event: .InboundPathEstablished { conn, .. } } => { p.inbound = .Some(conn) }
+                .Nat { event: .PathUpgraded { old_conn, new_conn, .. } } => { p.upgrade = .Some((old_conn, new_conn)) }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Drives `relay` too until `e` has made or renewed its reservation.
+priv fn reserve(mut relay: minip2p.Endpoint, mut r: Paths, mut e: minip2p.Endpoint, mut p: Paths) needs { minip2p.Native, std.sys.Clock } fails { minip2p.Error, Fault } {
+    let before = p.reservations
+    let end = std.sys.Clock.now() + LIMIT_NS
+    while p.reservations == before {
+        if std.sys.Clock.now() >= end { fail Fault.Stalled }
+        r.step(mut relay)?
+        p.step(mut e)?
+    }
+}
+
+/// Dials `holder` by its id alone and sends it `hello` and back, on the connection the dial settled on.
+priv fn echo_by_id(mut relay: minip2p.Endpoint, mut r: Paths, mut dialer: minip2p.Endpoint, mut d: Paths, mut holder: minip2p.Endpoint, mut h: Paths) -> u64 needs { minip2p.Native, std.sys.Clock } fails { minip2p.Error, Fault, std.NotFound } {
+    let _ = dialer.connect_peer(own_id(holder)?)?
+    let end = std.sys.Clock.now() + LIMIT_NS
+    let opened = false
+    let sent = false
+    let answered = false
+    while d.text.len() < 5 {
+        if std.sys.Clock.now() >= end { fail Fault.Stalled }
+        r.step(mut relay)?
+        d.step(mut dialer)?
+        h.step(mut holder)?
+        if !opened && d.settled is .Some(conn) {
+            let _ = dialer.open_stream(conn)?
+            opened = true
+        }
+        if !sent && d.key is .Some(key) { sent = dialer.send(key, b"hello")? == 5 }
+        if !answered && h.text.len() == 5 && h.key is .Some(key) { answered = holder.send(key, h.text)? == 5 }
+    }
+    let .Some(conn) = d.settled else { fail Fault.Closed }
+    conn
+}
+
+test "a peer that holds a place on a relay echoes through it" {
+    provide { std.sys.Host, minip2p.Native } {
+        let relay = minip2p.Endpoint.open_config(relay_config())?
+        defer relay.close()
+        let relay_addr = relay.addr()?
+        let relay_id = own_id(relay)?
+        let holder = minip2p.Endpoint.open_config(relayed(relay_addr, .Always).with_nat(.ForceRelay { on: true }))?
+        defer holder.close()
+        let dialer = minip2p.Endpoint.open_config(relayed(relay_addr, .Never).with_nat(.ForceRelay { on: true }))?
+        defer dialer.close()
+        assert holder.active_reservation()?.is_none()
+        assert holder.reachability()? == .Unknown
+        let r = Paths.new()
+        let h = Paths.new()
+        let d = Paths.new()
+        reserve(mut relay, mut r, mut holder, mut h)?
+        let .Some(held) = holder.active_reservation()? else { fail Fault.Closed }
+        assert r.accepted == ["${own_id(holder)?} false"]
+        assert held.relay == relay_id && held.expires_unix_secs.is_some()
+        assert dialer.path_to(own_id(holder)?)?.is_none()
+
+        let conn = echo_by_id(mut relay, mut r, mut dialer, mut d, mut holder, mut h)?
+        let through: minip2p.Path = .Relayed { relay: relay_id.clone() }
+        assert std.bytes.eq(d.text.view_of(), b"hello")
+        assert d.started == relay_addr
+        assert d.first is .Some(first) && first == through
+        assert dialer.path(conn)? == through
+        assert dialer.path_to(own_id(holder)?)? is .Some(path) && path == through
+        assert h.inbound is .Some(inbound) && holder.path(inbound)? == through
+
+        holder.resume()?
+        reserve(mut relay, mut r, mut holder, mut h)?
+        assert r.accepted == ["${own_id(holder)?} false", "${own_id(holder)?} true"]
+    }
+}
+
+test "hole punching replaces the relayed connection" {
+    provide { std.sys.Host, minip2p.Native } {
+        let relay = minip2p.Endpoint.open_config(relay_config())?
+        defer relay.close()
+        let relay_addr = relay.addr()?
+        let holder = minip2p.Endpoint.open_config(relayed(relay_addr, .Always).with_nat(.AllowPrivatePunchTargets { on: true }))?
+        defer holder.close()
+        let dialer = minip2p.Endpoint.open_config(relayed(relay_addr, .Never).with_nat(.AllowPrivatePunchTargets { on: true }))?
+        defer dialer.close()
+        let r = Paths.new()
+        let h = Paths.new()
+        let d = Paths.new()
+        reserve(mut relay, mut r, mut holder, mut h)?
+        let conn = echo_by_id(mut relay, mut r, mut dialer, mut d, mut holder, mut h)?
+        let .Some((old, new)) = d.upgrade else { fail Fault.Closed }
+        assert new == conn && d.closed.contains(old)
+        assert dialer.path(new)? == .Punched
+        let gone: Option<minip2p.Error> = try { let _ = dialer.path(old)?; .None } catch { e => .Some(e) }
+        assert gone == .Some(.Native { op: "path", reason: .Gone })
+    }
+}
+
+priv fn nat_refusal(config: minip2p.Config) -> str needs { minip2p.Native } {
+    try { minip2p.Endpoint.open_config(config)?.close(); "" } catch { e => e.message.clone() }
+}
+
+test "every NAT setting is accepted beside the others, and only once" {
+    provide { std.sys.Host, minip2p.Native } {
+        let other = minip2p.Endpoint.open_config(two_protocols())?
+        defer other.close()
+        let relay = other.addr()?
+        let nat: Vec<minip2p.NatSetting> = [
+            .ForceRelay { on: false },
+            .HolePunching { on: true },
+            .Reserve { policy: .Never },
+            .AllowPrivatePunchTargets { on: false },
+            .ConfidenceThreshold { servers: 1 },
+            .ConfidenceWindow { servers: 1 },
+            .RelayStagger { ms: 100 },
+            .CircuitHandshakeTimeout { ms: 1_000 },
+            .RelayTimeout { ms: 1_000 },
+            .PunchDeadline { ms: 1_000 },
+            .PunchStartTimeout { ms: 1_000 },
+            .PunchExchangeTimeout { ms: 1_000 },
+            .UpgradeTimeout { ms: 1_000 },
+            .BlastInterval { ms: 100 },
+            .BlastPayload { bytes: 32 },
+            .ProbeIntervalSettled { ms: 1_000 },
+            .ProbeIntervalUnsettled { ms: 1_000 },
+            .ProbeDeadline { ms: 1_000 },
+            .ReservationLifetime { seconds: 60 },
+            .ReservationRetryBackoff { ms: 100 },
+            .ReservationKeepAlive { ms: 1_000 },
+            .MaxCircuits { count: 1 },
+        ]
+        let limits: Vec<minip2p.CircuitLimit> = [
+            .ReceiveWindow { bytes: 262_144 },
+            .MaxFrame { bytes: 16_384 },
+            .MaxStreams { count: 16 },
+            .MaxBufferedSend { bytes: 262_144 },
+            .MaxTotalBufferedSend { bytes: 1_048_576 },
+            .ControlStreamReserve { bytes: 65_536 },
+            .MaxPendingControl { frames: 64 },
+            .KeyExchange { policy: .Prefer },
+            .Authentication { policy: .Prefer },
+        ]
+        let config = two_protocols().with_relay(relay).with_autonat_server(relay)
+        for setting in nat { config = move config.with_nat(setting) }
+        for limit in limits { config = move config.with_circuit_limit(limit) }
+        minip2p.Endpoint.open_config(config)?.close()
+        for setting in nat {
+            let twice = two_protocols().with_nat(setting).with_nat(setting)
+            assert nat_refusal(twice).ends_with(": given twice")
+        }
+        for limit in limits {
+            let twice = two_protocols().with_circuit_limit(limit).with_circuit_limit(limit)
+            assert nat_refusal(twice).ends_with(": given twice")
+        }
+        assert nat_refusal(two_protocols().with_nat(.ForceRelay { on: true })).contains("force_relay requires")
+        assert nat_refusal(two_protocols().with_circuit_limit(.ReceiveWindow { bytes: 1 })).contains("CircuitLimits")
+        assert nat_refusal(two_protocols().with_relay("/ip4/127.0.0.1/udp/1/quic-v1")).starts_with("setting 0x0301: ")
+        assert nat_refusal(two_protocols().with_autonat_server("nonsense")).starts_with("setting 0x0302: ")
+    }
+}

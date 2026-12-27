@@ -1,0 +1,190 @@
+/// TCP and QUIC in one endpoint, limits, certificates and listeners, through [[minip2p.Config]].
+namespace echo
+
+priv const WEBTRANSPORT_LISTEN: str = "/ip4/127.0.0.1/udp/0/quic-v1/webtransport"
+
+/// Public test certificates for `localhost`, from `transports/quic/tests/fixtures/ca`.
+priv const TEST_CHAIN: str = "-----BEGIN CERTIFICATE-----\nMIIByjCCAW+gAwIBAgIUHcCuncXZC9bGylAZ47e5oMGWhxUwCgYIKoZIzj0EAwIw\nJDEiMCAGA1UEAwwZbWluaXAycCB0ZXN0IGludGVybWVkaWF0ZTAgFw0yNjAxMDEw\nMDAwMDBaGA8yMTI1MTIzMTAwMDAwMFowFDESMBAGA1UEAwwJbG9jYWxob3N0MFkw\nEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEixcjCsV2WG0vyo1bka2EmKexoOkZxGcz\nLHnhXyH9YTiatDj5eUq1MQ0LqDX0VWQOaYXWTJ2kk0KG6w4uzcdkeaOBjDCBiTAM\nBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcD\nATAUBgNVHREEDTALgglsb2NhbGhvc3QwHQYDVR0OBBYEFCskrRDw9qEhhbv/Gxtd\n+e8DEBrmMB8GA1UdIwQYMBaAFKAf1mlaATR9PeZy+3tGznuwlnQKMAoGCCqGSM49\nBAMCA0kAMEYCIQD+h1Ih4NQbC3PHuhusHlwWfcJIReq8XtN1EY+IDH+wDgIhAPmk\n1aC/d9vqE31VVN3giyR68eVF0xu1XgYUJwVg2aP7\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nMIIBqTCCAU6gAwIBAgIUcLh1LqOIpVUzsCyI8L7wA7c1Y5kwCgYIKoZIzj0EAwIw\nGjEYMBYGA1UEAwwPbWluaXAycCB0ZXN0IGNhMCAXDTI2MDEwMTAwMDAwMFoYDzIx\nMjUxMjMxMDAwMDAwWjAkMSIwIAYDVQQDDBltaW5pcDJwIHRlc3QgaW50ZXJtZWRp\nYXRlMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUgG3Zu2vlOEoESMlx9D6rP0X\nBUTaodYnfFxfIBUG2XYBJdpfrQ0QQE8o701CC4J70iLsY/AIRnDW8IwnsCxJdKNm\nMGQwEgYDVR0TAQH/BAgwBgEB/wIBADAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYE\nFKAf1mlaATR9PeZy+3tGznuwlnQKMB8GA1UdIwQYMBaAFGDPCo2uWHrua7lZmSSX\nxncMOcxAMAoGCCqGSM49BAMCA0kAMEYCIQDwywBI0oRPTGUliXBUnHctQkQkyhNj\n+ZueuV3Xr/OvbwIhAO4Xz3IWeVYcC1Dv5Jk5G5pkLFVKwW9p6+DhTBM2pPYI\n-----END CERTIFICATE-----\n"
+priv const TEST_CHAIN_KEY: str = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgFHh9prRCJCg7kWUE\nVHpDYrDw4JIEcfdKbCdQq4iVGqKhRANCAASLFyMKxXZYbS/KjVuRrYSYp7Gg6RnE\nZzMseeFfIf1hOJq0OPl5SrUxDQuoNfRVZA5phdZMnaSTQobrDi7Nx2R5\n-----END PRIVATE KEY-----\n"
+priv const TEST_LEAF: str = "-----BEGIN CERTIFICATE-----\nMIIBvzCCAWWgAwIBAgIUG0kE692VFtLS6T7lXzRUZK4KTr8wCgYIKoZIzj0EAwIw\nGjEYMBYGA1UEAwwPbWluaXAycCB0ZXN0IGNhMCAXDTI2MDEwMTAwMDAwMFoYDzIx\nMjUxMjMxMDAwMDAwWjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIB\nBggqhkjOPQMBBwNCAARIa9QGT7CEfOClEzM43Z/vjIhKTuEAqJLcmZFO9XVXXk0x\niUO/Q/dvFGC81T46nSGmRNBU6Fy3ttgsjJmRngqUo4GMMIGJMAwGA1UdEwEB/wQC\nMAAwDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMBQGA1UdEQQN\nMAuCCWxvY2FsaG9zdDAdBgNVHQ4EFgQUO4D45e97j9GASSd/jhMS3DFozjwwHwYD\nVR0jBBgwFoAUYM8Kja5Yeu5ruVmZJJfGdww5zEAwCgYIKoZIzj0EAwIDSAAwRQIg\nMMiu/jDHvWGbgQsttuTk8VrkG5DAokuom/4DJ3Qk9k8CIQCh71PZLMTqBdcvdOKc\nT/bcWfwT1AnWJJp5wsapziJ4OA==\n-----END CERTIFICATE-----\n"
+priv const TEST_LEAF_KEY: str = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQguegRXEjrDSNCUvBj\nnNRtBDykqqBU9cCu5S7Y060nEmahRANCAARIa9QGT7CEfOClEzM43Z/vjIhKTuEA\nqJLcmZFO9XVXXk0xiUO/Q/dvFGC81T46nSGmRNBU6Fy3ttgsjJmRngqU\n-----END PRIVATE KEY-----\n"
+
+priv fn transport_config(address: str) -> minip2p.Config {
+    minip2p.Config.new().with_listen(address).with_protocol(PROTOCOL)
+}
+
+priv fn transport_refusal(config: minip2p.Config) -> Option<minip2p.ConfigError> needs { minip2p.Native } {
+    try { minip2p.Endpoint.open_config(config)?.close(); .None } catch { e => .Some(e) }
+}
+
+/// One end of a stream, and what it has received.
+priv struct TransportEnd { pub batch: minip2p.Batch, pub conn: Option<u64>, pub key: Option<minip2p.StreamKey>, pub text: std.bytes.Bytes }
+
+priv fn TransportEnd.new() -> TransportEnd {
+    TransportEnd { batch: minip2p.Batch.with_capacity(65_536), conn: .None, key: .None, text: std.bytes.Bytes.new() }
+}
+
+priv fn TransportEnd.step(mut s: TransportEnd, mut e: minip2p.Endpoint) needs { minip2p.Native } fails { minip2p.Error, Fault } {
+    while e.poll(mut s.batch)? {
+        let events = s.batch.all_events()
+        while events.next()? is .Some(event) {
+            match event {
+                .StreamReady { key, .. } => { s.key = .Some(key) }
+                .Core { event: .ConnectSettled { conn, message, .. } } => {
+                    if conn.is_none() { fail Fault.Failed { message: std.text.from_utf8_lossy(message) } }
+                    s.conn = conn
+                }
+                .Core { event: .Data { key, payload } } => {
+                    s.text.push_bytes(payload)
+                    e.consumed(key, payload.len())?
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Echoes `text` over one address of `server`, sleeping on the descriptors whenever neither side has
+/// work. Returns how often a descriptor ended the sleep.
+priv fn echo_over(mut server: minip2p.Endpoint, address: str, listen: str, text: [u8]) -> u64 needs { minip2p.Native, std.sys.Clock, std.sys.Poll } fails { minip2p.Error, minip2p.ConfigError, Fault, std.sys.IoError } {
+    let client = minip2p.Endpoint.open_config(transport_config(listen))?
+    defer client.close()
+    let poller = std.sys.Poll.open()?
+    let ready: Vec<std.sys.PollEvent> = []
+    defer close_poller(mut poller)
+    client.register(mut poller, std.sys.Token { raw: 1 })?
+    server.register(mut poller, std.sys.Token { raw: 2 })?
+    let _ = client.connect(address)?
+    let c = TransportEnd.new()
+    let s = TransportEnd.new()
+    let opening = false
+    let sent = 0u64
+    let returned = 0u64
+    let woken = 0u64
+    let end = std.sys.Clock.now() + LIMIT_NS
+    while c.text.len() < text.len() {
+        if std.sys.Clock.now() >= end { fail Fault.Stalled }
+        let before = sent + returned + c.text.len() + s.text.len()
+        c.step(mut client)?
+        s.step(mut server)?
+        if !opening && c.conn is .Some(conn) {
+            let _ = client.open_stream(conn)?
+            opening = true
+            continue
+        }
+        if c.key is .Some(key) && sent < text.len() { sent = sent + client.send(key, text[sent..])? }
+        if s.key is .Some(key) && returned < s.text.len() { returned = returned + server.send(key, s.text.view_range(returned, s.text.len()))? }
+        if sent + returned + c.text.len() + s.text.len() != before { continue }
+        let limit = minip2p.sooner(client.timeout_ns()?, server.timeout_ns()?)
+        if limit == .Some(0) { continue }
+        if std.sys.Poll.wait(mut poller, mut ready, limit)? > 0 { woken += 1 }
+    }
+    assert std.bytes.eq(c.text.view_of(), text)
+    server.deregister(mut poller)?
+    client.deregister(mut poller)?
+    woken
+}
+
+priv fn transport_text() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for i in 0u64..600_000 { out.push_byte((i % 251).to_u8()) }
+    out
+}
+
+test "one server echoes over TCP and QUIC, woken by its descriptor" {
+    provide { std.sys.Host, minip2p.Native } {
+        let text = transport_text()
+        let server = minip2p.Endpoint.open_config(transport_config(QUIC).with_listen(TCP))?
+        defer server.close()
+        let addrs = server.listen_addrs()?
+        assert addrs.len() == 2 && addrs[0].contains("/quic-v1/") && addrs[1].contains("/tcp/")
+        assert echo_over(mut server, addrs[1], TCP, text)? > 0
+        assert echo_over(mut server, addrs[0], QUIC, text)? > 0
+    }
+}
+
+test "every limit reaches the native library in its own place" {
+    provide { std.sys.Host, minip2p.Native } {
+        let quic = minip2p.QuicLimits {
+            max_connections: .Some(8),
+            max_streams_per_connection: .Some(16),
+            max_pending_bytes_per_stream: .Some(65_536),
+            max_pending_connection_bytes: .Some(262_144),
+            control_stream_reserve_bytes: .Some(65_536),
+            max_pending_datagrams: .Some(64),
+            idle_timeout_ms: .Some(20_000),
+            require_address_validation: .Some(false),
+            stream_receive_window: .Some(65_536),
+            connection_receive_window: .Some(.AtMost(1_048_576)),
+            send_window: .Some(1_048_576),
+            webtransport_handshake_timeout_ms: .Some(5_000),
+            congestion_controller: .Some(.Bbr),
+            packet_threshold: .Some(50),
+            time_threshold: .Some(2.0),
+        }
+        let tcp = minip2p.TcpConfig {
+            max_connections: .Some(8),
+            handshake_timeout_ms: .Some(.AtMost(20_000)),
+            max_buffered_send: .Some(65_536),
+            send_stall_timeout_ms: .Some(.Unlimited),
+            yamux: minip2p.YamuxConfig {
+                receive_window: .Some(262_144),
+                max_frame_len: .Some(8_192),
+                max_streams: .Some(32),
+                max_buffered_send: .Some(65_536),
+                max_total_buffered_send: .Some(262_144),
+                control_stream_reserve: .Some(65_536),
+                max_pending_control: .Some(64),
+            },
+        }
+        let text = transport_text()
+        let server = minip2p.Endpoint.open_config(transport_config(QUIC).with_listen(TCP).with_quic_limits(quic).with_tcp_config(tcp))?
+        defer server.close()
+        let addrs = server.listen_addrs()?
+        assert echo_over(mut server, addrs[0], QUIC, text)? > 0
+        assert echo_over(mut server, addrs[1], TCP, text)? > 0
+
+        let wrong = [
+            (transport_config(QUIC).with_quic_limits(minip2p.QuicLimits { idle_timeout_ms: .Some(0) }), "QuicLimits::idle_timeout_ms"),
+            (transport_config(QUIC).with_quic_limits(minip2p.QuicLimits { connection_receive_window: .Some(.AtMost(0)) }), "QuicLimits::connection_receive_window"),
+            (transport_config(QUIC).with_quic_limits(minip2p.QuicLimits { packet_threshold: .Some(2) }), "QuicLimits::packet_threshold"),
+            (transport_config(QUIC).with_quic_limits(minip2p.QuicLimits { time_threshold: .Some(0.5) }), "QuicLimits::time_threshold"),
+            (transport_config(TCP).with_tcp_config(minip2p.TcpConfig { yamux: minip2p.YamuxConfig { receive_window: .Some(1) } }), "receive_window"),
+            (transport_config(TCP).with_tcp_config(minip2p.TcpConfig { yamux: minip2p.YamuxConfig { max_frame_len: .Some(0) } }), "max_frame_len"),
+            (transport_config(TCP).with_tcp_config(tcp).with_tcp_config(tcp), "given twice"),
+        ]
+        for w in wrong {
+            assert transport_refusal(w.0) is .Some(e) && e.reason == .InvalidArgument && e.message.contains(w.1)
+        }
+    }
+}
+
+test "the default listener takes a port on both address families" {
+    provide { std.sys.Host, minip2p.Native } {
+        let e = minip2p.Endpoint.open_config(minip2p.Config.new().with_listen_default())?
+        defer e.close()
+        let bound = e.bound_addrs()?
+        assert bound.len() == 2 && bound[0].starts_with("/ip4/0.0.0.0/udp/") && bound[1].starts_with("/ip6/::/udp/")
+        assert e.addr()?.starts_with("${bound[0]}/p2p/")
+    }
+}
+
+test "a WebTransport certificate is replaced only by one that works" {
+    provide { std.sys.Host, minip2p.Native } {
+        let e = minip2p.Endpoint.open_config(transport_config(WEBTRANSPORT_LISTEN).with_webtransport_certificate(TEST_LEAF, TEST_LEAF_KEY))?
+        defer e.close()
+        let addr = e.addr()?
+        assert !addr.contains("/certhash/")
+        e.set_webtransport_certificate(TEST_CHAIN, TEST_CHAIN_KEY)?
+        let bad: Option<minip2p.Error> = try { e.set_webtransport_certificate(TEST_LEAF, TEST_CHAIN_KEY)?; .None } catch { x => .Some(x) }
+        assert bad == .Some(.Native { op: "set_webtransport_certificate", reason: .InvalidArgument })
+        assert e.last_error()?.contains("does not match") && e.addr()? == addr
+
+        let own = minip2p.Endpoint.open_config(transport_config(WEBTRANSPORT_LISTEN))?
+        defer own.close()
+        assert own.addr()?.contains("/certhash/")
+        let none: Option<minip2p.Error> = try { own.set_webtransport_certificate(TEST_LEAF, TEST_LEAF_KEY)?; .None } catch { x => .Some(x) }
+        assert none == .Some(.Native { op: "set_webtransport_certificate", reason: .Refused })
+        assert transport_refusal(transport_config(QUIC).with_webtransport_certificate(TEST_LEAF, TEST_LEAF_KEY)) is .Some(x) && x.reason == .InvalidArgument
+    }
+}
