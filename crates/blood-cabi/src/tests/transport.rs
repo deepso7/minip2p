@@ -454,7 +454,17 @@ fn a_changed_listen_set_is_reported_whole() {
 
 const IN_CHILD: &str = "MINIP2P_BLOOD_CABI_NO_DESCRIPTORS";
 
+/// Whether an `accept` that finds no free descriptor drops the connection it
+/// was for. Linux takes the descriptor first and leaves the connection queued
+/// for the retry; XNU dequeues the connection first and then aborts it, so
+/// that peer has to dial again.
+const FAILED_ACCEPT_DROPS_THE_PEER: bool = cfg!(target_vendor = "apple");
+
 /// Runs alone in a child process, since it takes every descriptor there is.
+///
+/// Only an accepted connection proves the listener recovered. The client dials
+/// again just when its dial failed, so where the connection stays queued the
+/// listener's own retry has to find it.
 #[test]
 fn a_listener_out_of_descriptors_says_so_and_recovers() {
     let name = "tests::transport::a_listener_out_of_descriptors_says_so_and_recovers";
@@ -474,16 +484,32 @@ fn a_listener_out_of_descriptors_says_so_and_recovers() {
     let client = on(TCP).open().expect("open");
     let mut outer = Outer::over(&[&client, &server]);
     server.drain(4096);
-    client.dial(&server.address());
+    let mut dial = client.dial(&server.address());
     client.drain(4096);
     let taken: Vec<File> = std::iter::from_fn(|| File::open("/dev/null").ok()).collect();
     let bound = texts(&server, BOUND_ADDRS).remove(0);
     let mut taken = Some(taken);
     let mut seen = Vec::new();
+    let mut failed_dials = 0;
+    let mut connected = false;
     let started = Instant::now();
-    while !seen.contains(&LISTENER_RECOVERED.0) {
-        assert!(started.elapsed() < GIVE_UP, "saw only {seen:?}");
-        client.drain(4096);
+    while !connected || !seen.contains(&LISTENER_RECOVERED.0) {
+        assert!(
+            started.elapsed() < GIVE_UP,
+            "saw only {seen:?}, {failed_dials} failed dials, connected: {connected}"
+        );
+        for event in client.drain(4096) {
+            if Kind(event.kind) != Kind(8) {
+                continue;
+            }
+            assert_eq!(event.stream, dial, "the latest dial settled");
+            connected = event.conn != 0;
+            if !connected {
+                assert_eq!(seen, [LISTENER_FAILED.0], "{event:?}");
+                failed_dials += 1;
+                dial = client.dial(&server.address());
+            }
+        }
         for event in server.drain(4096) {
             if ![LISTENER_FAILED.0, LISTENER_RECOVERED.0].contains(&event.kind) {
                 continue;
@@ -505,4 +531,5 @@ fn a_listener_out_of_descriptors_says_so_and_recovers() {
     }
     assert!(taken.is_none());
     assert_eq!(seen, [LISTENER_FAILED.0, LISTENER_RECOVERED.0]);
+    assert_eq!(failed_dials, usize::from(FAILED_ACCEPT_DROPS_THE_PEER));
 }
