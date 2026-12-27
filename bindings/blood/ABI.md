@@ -419,18 +419,20 @@ These events have `conn` 0 and `stream` 2^64-1. `source` is a `u8`: 0 for a sign
 | 98 | a peer left the book: unheard for too long, or pushed out | `peer: str` |
 | 99 | a dial that discovery started failed; it has no kind 8 | `peer: str, reason: str` |
 | 100 | something invalid was received | `source`, optional `str`: the claimed peer; `reason: str, suppressed: u32`: how many more there were |
-| 101 | mDNS failed. It tries again by itself, and only a different failure is reported again | `message: str, error: u32`, and more for errors 5 and 7 |
+| 101 | mDNS failed. It tries again by itself, and only a different failure is reported again | `message: str, error: u32`, and more as below |
 | 102 | mDNS works again | empty |
 
 | Error | Meaning |
 | --- | --- |
 | 1 | multicast is unsupported here |
-| 2 | an interface has no usable address |
-| 3 | the interface is gone |
-| 4 | the interface has no room for a packet now |
-| 5 | the packet can never fit. Then `len: u64, capacity: u64` |
+| 2 | an interface has no usable address. Then `interface: u32` |
+| 3 | the interface is gone. Then `interface: u32` |
+| 4 | the interface has no room for a packet now. Then `interface: u32` |
+| 5 | the packet can never fit. Then `interface: u32, len: u64, capacity: u64` |
 | 6 | out of interface ids |
-| 7 | the system refused an operation. Then `operation: u32, kind: str`, the operation being 1 list interfaces, 2 open, 3 configure, 4 bind, 5 join the group, 6 register, 7 send, 8 receive, 9 poll, 0 any other |
+| 7 | the system refused an operation. Then `operation: u32, kind: str, interface`: optional `u32`, absent for what is about no single one; `detail: str`, the system's own words. The operation is 1 list interfaces, 2 open, 3 configure, 4 bind, 5 join the group, 6 register, 7 send, 8 receive, 9 poll, 0 any other |
+
+`interface` is the library's own number for one network interface and address family. It stays the same while the interface is up and is never used for another. It isn't necessarily the system's interface index.
 
 ### Portable endpoints
 

@@ -327,10 +327,10 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `EndpointEvent::MdnsRecovered` | `DiscoveryEvent.MdnsRecovered` | covered |  |
 | `MDNS_FAILURE_RETRY` | `MDNS_FAILURE_RETRY_MS` | covered |  |
 | `MdnsError`, `MdnsError::{Unsupported, InterfaceIdsExhausted}` | `MdnsError`, `MdnsError.{Unsupported, InterfaceIdsExhausted, Other, Other.code}` | covered |  |
-| `MdnsError::{NoInterfaceAddress, UnknownInterface, Congested, Oversized, Io}` | `MdnsError.{NoInterfaceAddress, UnknownInterface, Congested, Oversized, Io}` | partial | The interface is only in the message |
-| `MdnsError::{NoInterfaceAddress.interface, UnknownInterface.interface, Congested.interface, Oversized.interface, Io.interface, Io.detail}` | `DiscoveryEvent.MdnsFailed.message` | equivalent | In words |
+| `MdnsError::{NoInterfaceAddress, UnknownInterface, Congested, Oversized, Io}` | `MdnsError.{NoInterfaceAddress, UnknownInterface, Congested, Oversized, Io}` | covered |  |
+| `MdnsError::{NoInterfaceAddress.interface, UnknownInterface.interface, Congested.interface, Oversized.interface, Io.interface}` | `MdnsError.{NoInterfaceAddress.interface, UnknownInterface.interface, Congested.interface, Oversized.interface, Io.interface}` | covered | The number of the `InterfaceId` |
 | `MdnsError::Oversized.{len, capacity}` | `MdnsError.Oversized.{len, capacity}` | covered |  |
-| `MdnsError::Io.{operation, kind}` | `MdnsError.Io.{operation, kind}` | covered | `kind` is text |
+| `MdnsError::Io.{operation, kind, detail}` | `MdnsError.Io.{operation, kind, detail}` | covered | `kind` is text |
 | `MdnsIoOperation`, `MdnsIoOperation::{EnumerateInterfaces, OpenSocket, ConfigureSocket, Bind, JoinGroup, Register, Send, Receive, Poll}` | `MdnsIoOperation`, `MdnsIoOperation.{EnumerateInterfaces, OpenSocket, ConfigureSocket, Bind, JoinGroup, Register, Send, Receive, Poll, Other, Other.code}` | covered |  |
 
 ## Portable endpoints
