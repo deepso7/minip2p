@@ -308,6 +308,8 @@ fn mdns_finds_a_peer_without_an_address_and_its_shutdown_says_goodbye() {
     assert!(known.beacon_addrs.is_empty() && known.beacon_last_seen_ms.is_none());
     assert!(known.mdns_last_seen_ms.is_some_and(|at| at <= lan.now_ms));
 
+    // Meeting can leave packets of the connection on their way.
+    lan.deliver();
     let leaving = &lan.nodes[1];
     let trailing = leaving.call(SHUTDOWN_MDNS, &[0], 0);
     assert_eq!(trailing, Err(Status::InvalidArgument.code().into()));
