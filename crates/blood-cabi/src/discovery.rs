@@ -19,7 +19,7 @@ pub(crate) const BEACON: u16 = 0x0601;
 /// [`PeerDiscoveryConfig`] in order, each an optional `u64` or `bool`.
 pub(crate) const PEERS: u16 = 0x0602;
 /// Turns mDNS on: the fields of [`MdnsConfig`] in order, each an optional
-/// `bool` or `u64`.
+/// `bool` or `u64`, and the last an optional `[str]`.
 pub(crate) const MDNS: u16 = 0x0603;
 
 /// Returns the peer book, as a list of [`put_known_peer`] entries.
@@ -43,7 +43,8 @@ pub(crate) const DIAL_FAILED: Kind = Kind(99);
 pub(crate) const PROTOCOL_VIOLATION: Kind = Kind(100);
 /// `message: str, error: u32`, then the error's fields: `interface: u32` if it
 /// always has one, and after it `len: u64, capacity: u64` for
-/// [`MdnsError::Oversized`]. For [`MdnsError::Io`], `operation: u32, kind: str,
+/// [`MdnsError::Oversized`]. For [`MdnsError::SelectedAddressUnavailable`],
+/// `address: str`. For [`MdnsError::Io`], `operation: u32, kind: str,
 /// interface: optional u32, detail: str`.
 pub(crate) const MDNS_FAILED: Kind = Kind(101);
 /// No payload.
@@ -116,6 +117,14 @@ impl Lane for Discovery {
                 number(value, &mut config.max_packet_bytes)?;
                 number(value, &mut config.max_announced_addrs)?;
                 number(value, &mut config.interface_refresh_ms)?;
+                if value.bool()? {
+                    config.interfaces = Some(value.list(|address| {
+                        let text = address.str()?;
+                        text.parse().map_err(|_error| {
+                            Failure::invalid(format!("not an IP address: {text}"))
+                        })
+                    })?);
+                }
                 once(&mut self.mdns, config)
             }
             _ => Err(Failure::invalid("unknown setting")),
@@ -285,6 +294,9 @@ pub(crate) fn push_mdns_failed(error: &MdnsError, queue: &mut Queue) {
                 out.u32(interface.get());
             })
             .str(detail),
+        MdnsError::SelectedAddressUnavailable { address } => {
+            fields.u32(8).str(&address.to_string())
+        }
     };
     queue.push_back(Record::of_event(MDNS_FAILED, None, fields));
 }

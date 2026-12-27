@@ -1000,7 +1000,9 @@ fn convert_mdns_failure(error: &minip2p::MdnsError) -> P2pEvent {
 
     let kind = match error {
         MdnsError::Unsupported => MdnsFailureKind::Unsupported,
-        MdnsError::NoInterfaceAddress { .. } => MdnsFailureKind::NoInterfaceAddress,
+        MdnsError::NoInterfaceAddress { .. } | MdnsError::SelectedAddressUnavailable { .. } => {
+            MdnsFailureKind::NoInterfaceAddress
+        }
         MdnsError::UnknownInterface { .. } => MdnsFailureKind::UnknownInterface,
         MdnsError::Congested { .. } => MdnsFailureKind::Congested,
         MdnsError::Oversized { .. } => MdnsFailureKind::Oversized,

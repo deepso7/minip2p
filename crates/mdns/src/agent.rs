@@ -157,6 +157,9 @@ impl MdnsAgent {
     }
 
     /// Replaces interface snapshots and restarts startup probing on a real change.
+    ///
+    /// Interfaces that [`MdnsConfig`] doesn't allow are left out, and so are
+    /// the unselected addresses of the others.
     pub fn set_interfaces(&mut self, ifaces: &[InterfaceSnapshot], now_ms: u64) {
         if self.closed {
             return;
@@ -165,6 +168,7 @@ impl MdnsAgent {
             .iter()
             .filter(|iface| self.config.enable_ipv6 || iface.family == IpFamily::V4)
             .cloned()
+            .filter_map(|mut iface| self.config.select(&mut iface.addrs).then_some(iface))
             .collect();
         if !self.links.iter().map(|link| &link.snapshot).eq(&filtered) {
             self.scheduled.clear();
@@ -201,7 +205,7 @@ impl MdnsAgent {
         payload: &[u8],
         now_ms: u64,
     ) {
-        if self.closed || !self.links.iter().any(|link| link.snapshot.id == iface) {
+        if self.closed || self.interface(iface).is_none() {
             return;
         }
         let message = match DnsMessage::decode(payload) {
@@ -323,6 +327,21 @@ impl MdnsAgent {
         let responses = self.scheduled.iter().map(|scheduled| scheduled.due_at_ms);
         let queries = self.links.iter().map(|link| link.next_query_at_ms);
         responses.chain(queries).min().map(Deadline::from_millis)
+    }
+
+    /// The interface `iface` as the agent uses it, or `None` if it doesn't.
+    pub(crate) fn interface(&self, iface: InterfaceId) -> Option<&InterfaceSnapshot> {
+        let mut snapshots = self.links.iter().map(|link| &link.snapshot);
+        snapshots.find(|snapshot| snapshot.id == iface)
+    }
+
+    /// The selected addresses that no interface in use holds.
+    pub(crate) fn unavailable_addresses(&self) -> impl Iterator<Item = IpAddr> {
+        let selected = self.config.interfaces.iter().flatten().copied();
+        selected.filter(|address| {
+            let mut held = self.links.iter().flat_map(|link| &link.snapshot.addrs);
+            !held.any(|net| net.ip() == *address)
+        })
     }
 
     /// Whether [`poll_action`](Self::poll_action) has more to give.
@@ -527,10 +546,10 @@ impl MdnsAgent {
     }
 
     fn advertised_txt_values(&self, iface: InterfaceId) -> Vec<Vec<u8>> {
-        let Some(link) = self.links.iter().find(|link| link.snapshot.id == iface) else {
+        let Some(snapshot) = self.interface(iface) else {
             return Vec::new();
         };
-        let expanded = expand_addresses(&self.local_addrs, &link.snapshot, self.config.enable_ipv6);
+        let expanded = expand_addresses(&self.local_addrs, snapshot, self.config.enable_ipv6);
         let mut values = Vec::new();
         for mut addr in expanded {
             if values.len() == self.config.max_announced_addrs {
@@ -590,6 +609,8 @@ fn is_supported_transport(addr: &Multiaddr) -> bool {
     addr.is_relay_circuit_transport()
 }
 
+/// What to announce on `iface`: a wildcard as the interface's own addresses,
+/// and any other address as it is, also when another interface holds it.
 fn expand_addresses(
     local_addrs: &[Multiaddr],
     iface: &InterfaceSnapshot,

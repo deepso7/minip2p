@@ -291,6 +291,7 @@ impl P2pEndpoint {
                 max_packet_bytes: mdns.max_packet_bytes as usize,
                 max_announced_addrs: mdns.max_announced_addrs as usize,
                 interface_refresh_ms: mdns.interface_refresh_ms,
+                interfaces: None,
             };
             builder = builder.mdns_config(mdns_config);
             if signed_auto_dial.is_none() {

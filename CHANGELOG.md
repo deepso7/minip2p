@@ -18,6 +18,14 @@ An interface that is down but still has an address used to stop mDNS everywhere 
 
 If you implement `MdnsIo`, name the interface in `MdnsError::Io` for a failed `send` or `receive`, or the failure still stops them all. After a `receive` error the driver calls `receive` again in the same tick. The new `setup_errors` method has a default. If you drive `MdnsAgent` yourself, `next_deadline` is now `None` while it has no interfaces, so keep a timer of your own for looking for them.
 
+### Choose the network interfaces mDNS uses
+
+mDNS runs on every network interface, whatever addresses you listen on. To limit it, set the new `MdnsConfig::interfaces` to local IP addresses, such as `Some(vec!["192.168.1.5".parse()?])`. mDNS then sends and listens only on interfaces that hold one of them. That also covers goodbyes and interfaces that appear later. The Blood `MdnsConfig` has the same field, as a list of strings. An empty list, or an address that can't belong to one interface, is an error when the endpoint opens.
+
+mDNS never falls back to another interface. If no interface has a selected address, you get an `MdnsFailed` with the new `MdnsError::SelectedAddressUnavailable`, and mDNS starts there when the address is back. So if DHCP gives the machine a different address, mDNS is silent on that interface until the selected address returns.
+
+`None` is the default and works as before. If you build `MdnsConfig` without `..Default::default()`, add `interfaces: None`. A `match` on every `MdnsError` or `MdnsConfigError` needs the new variants. The TypeScript SDKs don't have this setting.
+
 ### Blood endpoints with TCP, Gossipsub, discovery, relays, hole punching or no sockets
 
 `Endpoint.open_config(Config)` in the Blood binding opens an endpoint with any number of listen addresses and protocols, over QUIC, WebTransport and TCP, and with limits for each. `Config` also turns on Gossipsub, signed discovery beacons, mDNS, relays with hole punching, AutoNAT, and a relay server that can join a mesh. Read the new events with `Batch.all_events()`; `Batch.events()` skips them. When settings can't work, `ConfigError` says why.

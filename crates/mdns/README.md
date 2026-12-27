@@ -14,6 +14,30 @@ MdnsDriver          budgets, interface refresh, the on-link check
 
 Time is the host's. `tick` and `shutdown` take a `minip2p_core::platform::Now`, and `next_deadline(now)` on the driver, the agent, and `MdnsIo` returns an absolute `minip2p_core::platform::Deadline` on that same monotonic timeline, so it folds directly with the host's other deadlines. Nothing in this crate keeps a clock or an epoch of its own: the first interface refresh is armed one interval after the first tick. Work a tick's budget left over is due now, an overdue timer reports its past due time, and a driver that has been shut down reports `None`.
 
+## Choosing interfaces
+
+By default mDNS runs on every interface, whatever the host listens on. `MdnsConfig::interfaces` limits it to those that hold one of the given local addresses:
+
+```rust
+use minip2p_mdns::MdnsConfig;
+
+let config = MdnsConfig {
+    interfaces: Some(vec!["192.168.1.5".parse()?]),
+    ..MdnsConfig::default()
+};
+config.validate()?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+- Everywhere else mDNS sends and accepts nothing: no queries, answers or goodbyes, at startup, on a refresh or at shutdown. `MdnsSockets` opens no socket there. The agent and driver apply the selection too, so it holds for every `MdnsIo`.
+- It is per address family: an interface selected by its IPv4 address stays silent over IPv6 unless one of its IPv6 addresses is selected too.
+- Of a selected interface only the selected addresses count. A wildcard listen address is announced as those, and peers are heard from their subnets and, over IPv6, from link-local addresses. A concrete listen address is still announced on every interface in use, also when another interface holds it, as it is without a selection.
+- It never falls back. An address that no interface holds is reported once as `MdnsError::SelectedAddressUnavailable`, and every refresh looks for it again. If DHCP gives the interface another address, mDNS is silent there until the selected one returns.
+- Address changes count from the next refresh. Until then an interface that has just lost its selected address is still in use, but no other is.
+- `SmoltcpMdnsIo` has one interface and joins the mDNS groups on it whatever is selected, so its stack may send IGMP or MLD membership reports. They carry no mDNS data.
+- `validate` refuses an empty list, addresses that are unspecified, multicast, broadcast, IPv4-mapped or IPv6 link-local, and any IPv6 address without `enable_ipv6`.
+- `127.0.0.1` selects loopback. On Linux `::1` is always reported as unavailable, because `MdnsSockets` doesn't use IPv6 there.
+
 ## Failure
 
 A hard I/O failure does not end mDNS, and a failure on one interface does not stop the others. `tick` returns nothing; the driver queues `MdnsEvent::Failed { error }` and retries, first after `MDNS_FAILURE_RETRY` (100 ms) and then at doubling intervals up to `interface_refresh_ms`, so an interface that stays down barely wakes the host. `is_active` stays true throughout.
@@ -21,6 +45,7 @@ A hard I/O failure does not end mDNS, and a failure on one interface does not st
 - **Sending fails on an interface:** everything for it is dropped until a retry, which sends a fresh query there. Once one goes out, startup probing restarts on that interface, so discovery resumes without waiting out a steady query interval.
 - **Receiving fails on an interface:** the others are still read, and probing restarts once it works again.
 - **An interface cannot be set up:** it is reported, and every interface refresh tries again.
+- **No interface holds a selected address:** nothing is sent for it, and every refresh looks again. An interface that has the address but cannot be set up is reported for both.
 - **The refresh itself fails:** the interfaces already known keep running.
 - **The carrier fails** (`poll`, or a send or receive error that names no interface): nothing can run, so ticks before the retry do nothing and `next_deadline` reports exactly the retry time, however overdue the rest is.
 
