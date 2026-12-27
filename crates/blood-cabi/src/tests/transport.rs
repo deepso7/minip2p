@@ -7,8 +7,8 @@ use minip2p::{Multiaddr, PeerAddr};
 
 use super::configured::Config;
 use super::*;
-use crate::batch::{Queue, Writer};
-use crate::control::PROTOCOL as PROTOCOL_KEY;
+use crate::batch::{Kind, Queue, Writer};
+use crate::control::{DIAL_OUTCOME, IDENTIFIED, PEER_READY, PROTOCOL as PROTOCOL_KEY};
 use crate::portable::ADDRESS;
 use crate::transport::{
     self, BOUND_ADDRS, LISTEN, LISTEN_ADDRS, LISTEN_ADDRS_CHANGED, LISTEN_DEFAULT, LISTENER_FAILED,
@@ -74,25 +74,28 @@ impl Link {
         let mut outer = Outer::over(&[&client, server]);
         client.dial(address.as_bytes());
         let (mut ours, mut theirs) = (None, None);
+        let mut outcome = None;
         let started = Instant::now();
         while ours.is_none() || theirs.is_none() {
             assert!(started.elapsed() < GIVE_UP, "never opened over {address}");
             for event in client.drain(4096) {
-                match event.kind {
-                    8 => {
+                match Kind(event.kind) {
+                    DIAL_OUTCOME => outcome = Some(event.conn),
+                    Kind(8) => {
                         assert_ne!(event.conn, 0, "{:?}", event.payload);
+                        assert_eq!(outcome, Some(event.conn), "the outcome comes first");
                         client.open_stream(event.conn);
                     }
-                    2 => ours = Some((event.conn, event.stream)),
-                    1 | 16 => {}
-                    other => panic!("client got kind {other}"),
+                    Kind(2) => ours = Some((event.conn, event.stream)),
+                    Kind(1) | IDENTIFIED | PEER_READY => {}
+                    _ => panic!("client got {event:?}"),
                 }
             }
             for event in server.drain(4096) {
-                match event.kind {
-                    2 => theirs = Some((event.conn, event.stream)),
-                    1 | 16 => {}
-                    other => panic!("server got kind {other}"),
+                match Kind(event.kind) {
+                    Kind(2) => theirs = Some((event.conn, event.stream)),
+                    Kind(1) | IDENTIFIED | PEER_READY => {}
+                    _ => panic!("server got {event:?}"),
                 }
             }
             let opening = ours.is_none() || theirs.is_none();
@@ -137,14 +140,14 @@ fn echo(server: &Node, links: &[Link], size: u32) -> usize {
             }
             push(&link.client, link.ours, &mut unsent[index]);
             for event in link.client.drain(64 * 1024) {
-                match event.kind {
-                    3 => {
+                match Kind(event.kind) {
+                    Kind(3) => {
                         link.client.consume(&event);
                         echoed[index].extend(event.payload);
                         due[index] = true;
                     }
-                    6 => due[index] = true,
-                    16 => {}
+                    Kind(6) => due[index] = true,
+                    IDENTIFIED | PEER_READY => {}
                     _ => panic!("client got {event:?}"),
                 }
             }

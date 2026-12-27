@@ -12,7 +12,7 @@ use minip2p::{
 use super::configured::Config;
 use super::*;
 use crate::batch::{Kind, Queue, Writer};
-use crate::control::{PEER_READY, PROTOCOL as PROTOCOL_KEY};
+use crate::control::{DIAL_FAILED, DIAL_OUTCOME, PEER_READY, PROTOCOL as PROTOCOL_KEY};
 use crate::nat::*;
 use crate::portable::{ADDRESS, SET_CLOCK};
 use crate::transport::LISTEN;
@@ -526,6 +526,17 @@ fn a_portable_endpoint_gives_up_on_a_silent_relay_by_its_own_clock() {
                 assert_eq!((fields.u64(), fields.u64()), (Ok(now), Ok(50)));
                 assert_eq!(fields.end(), Ok(()));
             }
+            if Kind(event.kind) == DIAL_OUTCOME {
+                let mut fields = Reader::new(&event.payload);
+                assert_eq!((event.conn, fields.u64()), (0, Ok(id)));
+                assert_eq!(fields.str(), Ok(peer.as_str()));
+                assert_eq!(fields.u8(), Ok(2), "every route failed");
+            }
+            if Kind(event.kind) == DIAL_FAILED {
+                let mut fields = Reader::new(&event.payload);
+                fields.u64().expect("the relay's connection");
+                assert_eq!(fields.str(), Ok(relay.as_str()));
+            }
             assert!(event.kind != 8 || (event.conn, event.stream) == (0, id));
             kinds.push(event.kind);
         }
@@ -533,7 +544,9 @@ fn a_portable_endpoint_gives_up_on_a_silent_relay_by_its_own_clock() {
             break;
         }
     }
-    assert_eq!(kinds, [RELAY_STARTED.0, RELAY_FAILED.0, 8]);
+    let relay_gave_up = [RELAY_STARTED.0, RELAY_FAILED.0];
+    let settled = [DIAL_OUTCOME.0, 8, DIAL_FAILED.0];
+    assert_eq!(kinds, [&relay_gave_up[..], &settled[..]].concat());
     assert_eq!(node.query(PEER_PATH, &text(&peer)), [0]);
     assert_eq!(node.query(REACHABILITY, &[]), [0]);
     assert_eq!(node.query(RESUME, &[]), []);
