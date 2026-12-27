@@ -16,7 +16,7 @@ A [Blood](https://github.com/anomalyco/blood) 0.0.22 binding for minip2p, and a 
 Each minip2p release from 0.17.0 on publishes the package, with the Rust library prebuilt, to [deepso7/minip2p-blood](https://github.com/deepso7/minip2p-blood):
 
 ```sh
-blood pkg add github:deepso7/minip2p-blood@v0.17.1 --name minip2p --allow-ffi
+blood pkg add github:deepso7/minip2p-blood@v0.18.0 --name minip2p --allow-ffi
 ```
 
 It is experimental. Releases after 0.17.0 run on Linux x86-64 with glibc and on macOS 15 or later on Apple silicon; 0.17.0 is Linux only and has only `open()`: loopback and `/echo/1`. 0.17.1 adds `open_with()`. `open_config()`, its features and `PortableEndpoint` come in the release after 0.17.1; before it, use them [from this repository](#run-it-from-this-repository). [Releasing](../../scripts/README.md#blood-package) describes how it is built and published.
