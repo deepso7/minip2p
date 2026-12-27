@@ -98,6 +98,18 @@ impl MdnsError {
         }
     }
 
+    /// The interface this is about, or `None` if it is about the carrier.
+    pub(crate) fn interface(&self) -> Option<InterfaceId> {
+        match self {
+            Self::NoInterfaceAddress { interface }
+            | Self::UnknownInterface { interface }
+            | Self::Congested { interface }
+            | Self::Oversized { interface, .. } => Some(*interface),
+            Self::Io { interface, .. } => *interface,
+            Self::Unsupported | Self::InterfaceIdsExhausted => None,
+        }
+    }
+
     /// Builds an [`MdnsError::Io`] from a `std::io::Error`, keeping its kind.
     #[cfg(feature = "std")]
     pub fn std_io(
@@ -234,14 +246,19 @@ pub struct MdnsDatagram {
 ///
 /// # Failing
 ///
-/// Any other error, from any operation, is a hard failure: the driver
-/// reports it as [`MdnsEvent::Failed`](crate::MdnsEvent::Failed), stops that
-/// turn there, and retries after
-/// [`MDNS_FAILURE_RETRY`](crate::MDNS_FAILURE_RETRY). Leave the carrier as it
-/// was before the failed operation where that is possible -- a `refresh` that
-/// cannot build a socket for a new interface keeps the old ones serving -- so
-/// the retry starts from something that works. Name the interface in
-/// [`MdnsError::Io`] for anything done on one.
+/// Any other error is a hard failure, which the driver reports as
+/// [`MdnsEvent::Failed`](crate::MdnsEvent::Failed) and retries, first after
+/// [`MDNS_FAILURE_RETRY`](crate::MDNS_FAILURE_RETRY) and then less and less
+/// often. Name the interface in [`MdnsError::Io`] for anything done on one:
+/// that keeps the failure to that interface, while a `send`, `receive` or
+/// `poll` error that names none stops mDNS on all of them until the retry.
+///
+/// After a `receive` error the driver asks again, for the other interfaces'
+/// datagrams, so move the rotation on before returning one. A `refresh` that
+/// cannot set one interface up should carry on with the rest, leave that one
+/// out of [`interfaces`](Self::interfaces), and list it in
+/// [`setup_errors`](Self::setup_errors); its error is for when the interfaces
+/// could not be read at all, and leaves the known ones running.
 pub trait MdnsIo {
     /// The interfaces mDNS is currently running on.
     fn interfaces(&self) -> &[InterfaceSnapshot];
@@ -252,6 +269,16 @@ pub trait MdnsIo {
     /// the same addresses; the driver re-arms the agent when this says the
     /// snapshot moved.
     fn refresh(&mut self) -> Result<bool, MdnsError>;
+
+    /// Why each interface missing from [`interfaces`](Self::interfaces) could
+    /// not be set up, as of the last [`refresh`](Self::refresh) or, before the
+    /// first, of construction.
+    ///
+    /// The driver reports each as a failure, until a refresh no longer lists
+    /// it. Retrying is the refresh's business. The default is none.
+    fn setup_errors(&self) -> &[MdnsError] {
+        &[]
+    }
 
     /// Takes one waiting datagram into `buffer`, or `None` if none is waiting.
     fn receive(&mut self, buffer: &mut [u8]) -> Result<Option<MdnsDatagram>, MdnsError>;
@@ -296,9 +323,9 @@ pub trait MdnsIo {
 /// A boxed carrier is a carrier, so a host can hold one behind
 /// `Box<dyn MdnsIo>` without naming its type.
 ///
-/// Every method forwards, `poll` and `next_deadline` included: inheriting
-/// their do-nothing defaults would leave an embedded stack undriven while it
-/// looked like any other carrier.
+/// Every method forwards, those with defaults included: inheriting a
+/// do-nothing `poll` or `next_deadline` would leave an embedded stack undriven
+/// while it looked like any other carrier.
 impl<I: MdnsIo + ?Sized> MdnsIo for alloc::boxed::Box<I> {
     fn interfaces(&self) -> &[InterfaceSnapshot] {
         (**self).interfaces()
@@ -306,6 +333,10 @@ impl<I: MdnsIo + ?Sized> MdnsIo for alloc::boxed::Box<I> {
 
     fn refresh(&mut self) -> Result<bool, MdnsError> {
         (**self).refresh()
+    }
+
+    fn setup_errors(&self) -> &[MdnsError] {
+        (**self).setup_errors()
     }
 
     fn receive(&mut self, buffer: &mut [u8]) -> Result<Option<MdnsDatagram>, MdnsError> {
@@ -413,6 +444,9 @@ mod tests {
         fn refresh(&mut self) -> Result<bool, MdnsError> {
             Ok(false)
         }
+        fn setup_errors(&self) -> &[MdnsError] {
+            &[MdnsError::InterfaceIdsExhausted]
+        }
         fn receive(&mut self, _: &mut [u8]) -> Result<Option<MdnsDatagram>, MdnsError> {
             Ok(None)
         }
@@ -429,7 +463,7 @@ mod tests {
     }
 
     #[test]
-    fn a_boxed_carrier_forwards_poll_and_next_deadline() {
+    fn a_boxed_carrier_forwards_what_has_a_default() {
         let mut boxed: alloc::boxed::Box<dyn MdnsIo> =
             alloc::boxed::Box::new(TimedCarrier::default());
         boxed.poll(42).expect("poll");
@@ -437,6 +471,7 @@ mod tests {
             boxed.next_deadline(Now::from_millis(10)),
             Some(Deadline::from_millis(17))
         );
+        assert_eq!(boxed.setup_errors().len(), 1);
 
         let mut boxed = alloc::boxed::Box::new(TimedCarrier::default());
         MdnsIo::poll(&mut boxed, 5).expect("poll");

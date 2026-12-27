@@ -126,20 +126,22 @@ pub enum MdnsEvent {
         /// Human-readable rejection cause.
         reason: String,
     },
-    /// mDNS hit a hard failure, or a different one from the failure already
-    /// reported.
+    /// Something in mDNS started failing, or fails differently than reported
+    /// before.
     ///
-    /// The driver keeps running and retries after
-    /// [`MDNS_FAILURE_RETRY`](crate::MDNS_FAILURE_RETRY); a repeat of the same
-    /// failure is not reported again. A goodbye that failed at shutdown is
-    /// reported this way too, and is terminal: no
+    /// Each interface fails on its own: the others keep working, and one that
+    /// also fails is reported too. The driver retries, first after
+    /// [`MDNS_FAILURE_RETRY`](crate::MDNS_FAILURE_RETRY) and then less often; a
+    /// repeat of the same failure is not reported again. A goodbye that failed
+    /// at shutdown is reported this way too, and is terminal: no
     /// [`Recovered`](Self::Recovered) follows it.
     Failed {
         /// What failed.
         error: MdnsError,
     },
-    /// A retried turn completed without a hard failure, ending the failure
-    /// last reported by [`Failed`](Self::Failed).
+    /// Nothing is failing any more: every failure reported by
+    /// [`Failed`](Self::Failed) has ended, by working again or because its
+    /// interface went away.
     Recovered,
 }
 

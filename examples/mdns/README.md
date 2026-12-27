@@ -33,7 +33,7 @@ $ cargo run -p minip2p-mdns-demo
 
 Ctrl-C skips the goodbyes.
 
-If the mDNS socket fails while running (no multicast route, a VPN capturing UDP 5353), the run prints `mdns-failed`, and `mdns-recovered` if a retry succeeds, so a broken network looks different from an empty one.
+If the mDNS socket fails while running (no multicast route, a VPN capturing UDP 5353), the run prints `mdns-failed`, and `mdns-recovered` once nothing is failing, so a broken network looks different from an empty one.
 
 ## Trust
 

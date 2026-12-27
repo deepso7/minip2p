@@ -8,7 +8,7 @@ MdnsDriver          budgets, interface refresh, the on-link check
   -> MdnsIo         interfaces, datagrams in, datagrams out
 ```
 
-`MdnsAgent` is the deterministic core: it decides what to say and when, and callers hand it time, interface snapshots, and incoming datagrams, then drain outgoing actions and observations.
+`MdnsAgent` is the deterministic core: it decides what to say and when, and callers hand it time, interface snapshots, and incoming datagrams, then drain outgoing actions and observations. Each interface is queried on its own schedule, so a peer answering on one does not slow the search on another.
 
 `MdnsDriver` runs that agent against an `MdnsIo`. It owns the decisions about _how much_: how many datagrams to read and send per turn, when to re-enumerate interfaces, what to do when the I/O fails, and which datagrams to drop before the agent ever sees them. None of that is platform work, so it is the same code wherever the datagrams come from.
 
@@ -16,19 +16,25 @@ Time is the host's. `tick` and `shutdown` take a `minip2p_core::platform::Now`, 
 
 ## Failure
 
-A hard I/O failure does not end mDNS. `tick` returns nothing; the turn stops at the first hard failure, the driver queues `MdnsEvent::Failed { error }`, and it retries after `MDNS_FAILURE_RETRY` (100 ms). Ticks before then do nothing, and while failed `next_deadline` reports exactly the retry time, however overdue the agent, carrier, refresh, or backlog are, so a host's wait never spins. Failed work is retried rather than lost: a failed interface refresh stays due, and a datagram whose send failed is parked (as a congested one would be) and goes first on the retry. The first retried turn that completes cleanly queues `MdnsEvent::Recovered`. `is_active` stays true throughout.
+A hard I/O failure does not end mDNS, and a failure on one interface does not stop the others. `tick` returns nothing; the driver queues `MdnsEvent::Failed { error }` and retries, first after `MDNS_FAILURE_RETRY` (100 ms) and then at doubling intervals up to `interface_refresh_ms`, so an interface that stays down barely wakes the host. `is_active` stays true throughout.
 
-There is one failure state for the whole carrier. `Failed` is queued on entering it and whenever the failure changes; the same failure again — same variant, `MdnsIoOperation`, and interface, whatever the platform's `kind` or `detail` — is not reported twice.
+- **Sending fails on an interface:** everything for it is dropped until a retry, which sends a fresh query there. Once one goes out, startup probing restarts on that interface, so discovery resumes without waiting out a steady query interval.
+- **Receiving fails on an interface:** the others are still read, and probing restarts once it works again.
+- **An interface cannot be set up:** it is reported, and every interface refresh tries again.
+- **The refresh itself fails:** the interfaces already known keep running.
+- **The carrier fails** (`poll`, or a send or receive error that names no interface): nothing can run, so ticks before the retry do nothing and `next_deadline` reports exactly the retry time, however overdue the rest is.
+
+`Failed` is queued when one of these starts and when it changes; the same failure again — same variant, `MdnsIoOperation`, and interface, whatever the platform's `kind` or `detail` — is not reported twice. `MdnsEvent::Recovered` is queued once, when nothing is failing any more. A failure whose interface went away has ended too.
 
 `MdnsError::Io` is typed: the `operation` that failed, a portable `minip2p_core::platform::IoErrorKind`, the `interface` it was for (`None` for carrier-wide work such as enumerating interfaces), and the platform's `detail` text.
 
-`shutdown` still returns its error. A goodbye that could not be sent — a hard I/O failure, or a carrier still `Congested` after a bounded drain — is returned and also queued as a final `Failed`, even if it repeats the active failure; no `Recovered` follows. A second `shutdown` returns `Ok` and queues nothing, and dropping the driver still attempts the goodbyes silently.
+`shutdown` still returns its error. Every goodbye is attempted, whichever interfaces are failing. One that could not be sent — a hard I/O failure, or a carrier still `Congested` after a bounded drain — is returned and also queued as a final `Failed`, even if it repeats an active failure; no `Recovered` follows. A second `shutdown` returns `Ok` and queues nothing, and dropping the driver still attempts the goodbyes silently.
 
-Three errors are not failures at all: `UnknownInterface` (the packet is dropped with its interface), `Oversized` (dropped, since it will never fit), and `Congested` (parked until the next turn).
+Three errors are not failures at all: `UnknownInterface` (the packet is dropped with its interface), `Oversized` (dropped, since it will never fit), and `Congested` (one datagram per interface is parked for a later turn; what follows it there is dropped until it has gone, and no other interface waits).
 
 ## Implementations
 
-`MdnsSockets` is the hosted one: per-interface multicast sockets over `socket2`, with interface enumeration. It needs the `std` feature, on by default. It is a `PollSource`: a std host attaches it to its shared readiness poll (the `Endpoint` does, as a swarm host source), so a datagram wakes the host, which then ticks the driver; each receive socket is registered under a token derived from its stable interface id, so an interface refresh registers only the sockets it adds. A refresh is all or nothing: if any new socket cannot be built or registered, the previous sockets, snapshots, ids, and registrations stay exactly as they were, the error goes to the driver, and the driver retries the refresh. There is no socket-polling cadence, so `next_deadline` reports only real timers: the next interface refresh, the agent's next word, and the carrier's deadlines.
+`MdnsSockets` is the hosted one: per-interface multicast sockets over `socket2`, with interface enumeration. It needs the `std` feature, on by default. It is a `PollSource`: a std host attaches it to its shared readiness poll (the `Endpoint` does, as a swarm host source), so a datagram wakes the host, which then ticks the driver; each receive socket is registered under a token derived from its stable interface id, so an interface refresh registers only the sockets it adds. An interface whose sockets cannot be built or registered is left out and listed in `setup_errors`, at construction as on a refresh, and keeps its id while each refresh tries it again. `MdnsSockets::new` fails only if the interfaces cannot be listed or the target is unsupported. With `enable_ipv6` on Linux, IPv6 on the loopback interface `lo` is left out, because it has no multicast route by default and every send would fail; endpoints on one host still find each other over IPv6 through another interface, or over IPv4 loopback. There is no socket-polling cadence, so `next_deadline` reports only real timers: the next interface refresh, the agent's next word, and the carrier's deadlines.
 
 On Linux it opens one socket per interface and address family, bound to the mDNS group on that interface, and both receives and sends with it. Other programs on the host keep the unicast sent to their own port 5353 sockets. Unicast sent to port 5353 for minip2p is not received, and its queries never ask for a unicast response. Over IPv6 its packets come from the interface's link-local address. Other systems use two sockets: one bound to the wildcard address to receive, and one bound to the interface's address to send.
 
@@ -44,18 +50,18 @@ Hosts with neither implement `MdnsIo` over their own stack. Nothing above the se
 
 ## Writing an `MdnsIo`
 
-Six operations, of which two have defaults: which interfaces exist and what addresses they hold (`interfaces`), a re-read of them that says whether they moved (`refresh` — the path an address arriving by DHCP or SLAAC takes), one waiting datagram (`receive`), one datagram out of a chosen interface (`send`), and — for a stack that runs in this process — `poll` and `next_deadline`.
+Seven operations, of which three have defaults: which interfaces exist and what addresses they hold (`interfaces`), a re-read of them that says whether they moved (`refresh` — the path an address arriving by DHCP or SLAAC takes), why any of them could not be set up (`setup_errors`, none by default), one waiting datagram (`receive`), one datagram out of a chosen interface (`send`), and — for a stack that runs in this process — `poll` and `next_deadline`.
 
 Four details matter:
 
 - **`InterfaceId`s must be stable** while an interface is up, and must never be reused for a different one: the agent tracks per-interface state against them.
 - **`receive` never blocks.** Returning `None` means nothing is waiting, so an implementation with several sockets should rotate between them rather than drain one first, or a busy interface will spend the whole budget while a quiet one waits.
 - **Report what you wrote, never more.** The driver's buffer is one byte longer than the largest datagram mDNS will act on, so filling it is how truncation is recognised; capping a read at some smaller length of your own would hand over a truncated claim wearing a plausible length.
-- **A full send buffer is `Congested`, not a failure.** The driver sends up to 128 datagrams a turn, so a burst can outrun a queue that drains only when the stack is driven. Saying so parks the datagram until the next turn; reporting a general failure instead puts mDNS into its failure state over a moment's backpressure. A datagram the buffer could never hold is `Oversized` rather than `Congested`, and the driver drops it: draining cannot make room that does not exist, so parking it would retry the same impossible send forever.
+- **A full send buffer is `Congested`, not a failure.** The driver sends up to 128 datagrams a turn, so a burst can outrun a queue that drains only when the stack is driven. Saying so parks the datagram for a later turn; reporting a general failure instead puts the interface into its failure state over a moment's backpressure. A datagram the buffer could never hold is `Oversized` rather than `Congested`, and the driver drops it: draining cannot make room that does not exist, so parking it would retry the same impossible send forever.
 
-Any other error is a hard failure the driver backs off from and retries. Name the `MdnsIoOperation` and, for work on one interface, the interface in `MdnsError::Io`; where possible leave the carrier as it was before the failed operation, as `MdnsSockets` does on a failed refresh, so the retry starts from something that works.
+Any other error is a hard failure the driver backs off from and retries. Name the `MdnsIoOperation` and, for work on one interface, the interface in `MdnsError::Io`: without it, a failed `send` or `receive` stops every interface until the retry. After a `receive` error the driver asks again for the others' datagrams, so move the rotation on before returning one. A `refresh` that cannot set one interface up carries on with the rest and lists that one in `setup_errors`.
 
-A `Box<I>` of any carrier (`Box<dyn MdnsIo>` included) is itself an `MdnsIo` that forwards all six operations, so a host can store a carrier without naming its type and an embedded stack behind the box is still driven.
+A `Box<I>` of any carrier (`Box<dyn MdnsIo>` included) is itself an `MdnsIo` that forwards all seven operations, so a host can store a carrier without naming its type and an embedded stack behind the box is still driven.
 
 `poll` defaults to doing nothing, which is right for a socket an operating system services. A stack running in this process needs it: the driver calls it before reading, after writing, and once more before releasing the carrier at shutdown — that last one is what gets the goodbyes onto the wire. `next_deadline` defaults to `None`; a carrier with timers of its own reports when it next needs `poll` as an absolute `Deadline` on the host's timeline (a relative delay goes through `Now::deadline_after`, which saturates), and a datagram it already holds as a deadline of now.
 

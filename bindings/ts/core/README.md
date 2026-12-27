@@ -79,7 +79,7 @@ const endpoint = Minip2p.create({
 
 `create` throws `InvalidConfigError` when native rejects the configuration. Its `capability` (`Gossipsub`, `Mdns`, `Discovery`, `Transport`, or `Options`, from `ConfigCapability`) names the part to change, and `detail` carries the native diagnostic. A malformed listen address and a socket the platform refused are not config errors; they keep their native error codes.
 
-With mDNS enabled, `mdnsFailed` (`{ kind, detail }`, `kind` from `MdnsFailureKind`) reports a hard mDNS failure once per change in failure state. mDNS keeps running and retries, and `mdnsRecovered` follows once a retry succeeds; a goodbye that failed during shutdown is final.
+With mDNS enabled, `mdnsFailed` (`{ kind, detail }`, `kind` from `MdnsFailureKind`) reports a hard mDNS failure when it starts or changes. mDNS keeps running and retries, a failure on one network interface leaves the others working, and `mdnsRecovered` follows once nothing is failing; a goodbye that failed during shutdown is final.
 
 `listenerError` (`{ addr, detail }`) reports a listener that cannot take inbound connections (out of file descriptors, say), once per change in failure state. The listener stays open and retries, and `listenerRecovered` (`{ addr }`) follows once it accepts again.
 

@@ -601,12 +601,13 @@ export interface Minip2pNamedEventMap {
   peerExpired: { readonly peerId: string };
   discoveryDialFailed: { readonly peerId: string; readonly reason: string };
   /**
-   * mDNS hit a hard failure. It keeps running and retries; this fires once
-   * per change in failure state, and `mdnsRecovered` follows once a retry
-   * succeeds. A goodbye that failed during shutdown is final.
+   * mDNS hit a hard failure. It keeps running and retries, and a failure on
+   * one network interface leaves the others working. This fires when each
+   * failure starts or changes, and `mdnsRecovered` follows once nothing is
+   * failing. A goodbye that failed during shutdown is final.
    */
   mdnsFailed: { readonly kind: MdnsFailureKind; readonly detail: string };
-  /** mDNS recovered from its last `mdnsFailed`. Carries no fields. */
+  /** mDNS recovered from every `mdnsFailed`: no interface is failing. Carries no fields. */
   mdnsRecovered: Readonly<Record<never, never>>;
   discoveryProtocolViolation: {
     readonly peerId?: string;

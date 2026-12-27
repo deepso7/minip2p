@@ -7,8 +7,9 @@ use alloc::vec::Vec;
 use minip2p_core::Multiaddr;
 use minip2p_core::platform::{Deadline, Now};
 
+use crate::dns::encode_query;
 use crate::io::{MAX_DATAGRAM_BYTES, MdnsError, MdnsIo, source_is_on_link};
-use crate::{MdnsAction, MdnsAgent, MdnsConfig, MdnsEvent};
+use crate::{InterfaceId, MdnsAction, MdnsAgent, MdnsConfig, MdnsEvent, MdnsTarget};
 
 /// Datagrams read in one [`tick`](MdnsDriver::tick).
 ///
@@ -20,13 +21,22 @@ pub(crate) const MAX_DATAGRAMS_PER_TICK: usize = 128;
 /// Datagrams sent in one [`tick`](MdnsDriver::tick), for the same reason.
 pub(crate) const MAX_ACTIONS_PER_TICK: usize = 128;
 
-/// How long, in milliseconds, [`MdnsDriver`] waits after a hard failure before
-/// retrying.
+/// How long, in milliseconds, [`MdnsDriver`] first waits after a hard failure
+/// before retrying.
 ///
-/// Long enough that a carrier failing on every call costs a host ten ticks a
-/// second rather than a spin, short enough that a transient fault -- an
-/// interface flapping, a socket briefly refused -- is over before peers notice.
+/// Short enough that a transient fault -- an interface flapping, a socket
+/// briefly refused -- is over before peers notice. Each retry that fails
+/// doubles the wait, up to [`MdnsConfig::interface_refresh_ms`], so an
+/// interface that stays down costs a host no more wake-ups than the interface
+/// refresh already does.
 pub const MDNS_FAILURE_RETRY: u64 = 100;
+
+/// How long after a recovery startup probing resumes.
+///
+/// A link that only just came up may lose the query that showed it works, so
+/// the next one is spaced rather than sent on its heels. It also keeps an
+/// interface that fails and recovers every turn from querying as often.
+const RECOVERY_PROBE_GAP_MS: u64 = 1_000;
 
 /// How many times a shutdown drains the carrier for a goodbye that did not
 /// fit.
@@ -58,44 +68,55 @@ const SHUTDOWN_DRAIN_ATTEMPTS: usize = 4;
 ///
 /// # Failure
 ///
-/// A hard I/O failure does not end mDNS. The turn stops at the first one, the
-/// driver reports it as [`MdnsEvent::Failed`], and it waits
-/// [`MDNS_FAILURE_RETRY`] before trying again: ticks before then do nothing,
-/// and [`next_deadline`](Self::next_deadline) reports exactly the retry time,
-/// whatever else is overdue, so a host's wait never spins on a carrier that
-/// keeps failing. What failed is retried, not lost: an interface refresh stays
-/// due, and a datagram whose send failed is parked like a congested one and
-/// goes first on the retry (unless the interfaces or listen addresses move
-/// first, which makes it stale). The first retried turn that completes
-/// cleanly reports [`MdnsEvent::Recovered`].
+/// A hard I/O failure does not end mDNS, and a failure on one interface does
+/// not stop the others. Each is retried after [`MDNS_FAILURE_RETRY`], then at
+/// doubling intervals up to [`MdnsConfig::interface_refresh_ms`]:
 ///
-/// There is one failure state, not one per interface. `Failed` is reported
-/// when it is entered and whenever the failure changes; the same failure
-/// again -- same variant, operation, and interface, whatever the platform's
-/// kind or text -- is not reported twice. A goodbye that fails at
-/// [`shutdown`](Self::shutdown) is reported as a final `Failed`, even if it
-/// repeats the failure already reported, and nothing follows it.
+/// - **Sending on an interface.** Everything for that interface is dropped
+///   until a retry, which sends a fresh query there. Once one goes out,
+///   startup probing restarts there, so discovery resumes without waiting out a
+///   steady query interval.
+/// - **Receiving on an interface.** The others are still read. Probing
+///   restarts once it reads cleanly.
+/// - **Setting an interface up** ([`MdnsIo::setup_errors`]). The carrier tries
+///   again on each interface refresh.
+/// - **Refreshing the interfaces.** The ones already known keep running.
+/// - **The carrier itself**: [`MdnsIo::poll`], or a send or receive error that
+///   names no interface. Nothing can run without it, so ticks before the retry
+///   do nothing and [`next_deadline`](Self::next_deadline) reports exactly the
+///   retry time, whatever else is overdue.
+///
+/// [`MdnsEvent::Failed`] is reported when one of these starts or changes. The
+/// same failure again -- same variant, operation, and interface, whatever the
+/// platform's kind or text -- is not reported twice. A failure also ends when
+/// its interface goes away. [`MdnsEvent::Recovered`] is reported once no
+/// failure is left. A goodbye that fails at [`shutdown`](Self::shutdown) is
+/// reported as a final `Failed`, even if it repeats a failure already
+/// reported, and nothing follows it.
 ///
 /// Three things are not failures. A vanished interface takes its packet with
 /// it, because there is nowhere left to send it. A datagram the carrier can
 /// never hold ([`MdnsError::Oversized`]) goes the same way, because waiting
 /// does not shrink it. A full send buffer ([`MdnsError::Congested`]) parks the
-/// packet instead, because the carrier will have drained by the next turn -- a
+/// packet instead, because the carrier will have drained by a later turn -- a
 /// device that spoke faster than its link could carry has a backlog, not a
-/// fault.
+/// fault. One packet is parked per interface; what follows it there is dropped
+/// until it has gone, and no other interface waits for it.
 pub struct MdnsDriver<I: MdnsIo> {
     agent: MdnsAgent,
     /// `None` once shut down.
-    running: Option<Running<I>>,
+    io: Option<I>,
     /// When the interfaces are next re-read. `None` until the first tick
     /// arms it: construction just read them, and has no reading to date that
     /// by.
     next_interface_refresh_ms: Option<u64>,
     interface_refresh_ms: u64,
-    /// An action the previous tick could not send -- its budget ran out, the
-    /// carrier was full, or the send failed. Held rather than dropped so a
-    /// burst is delayed instead of lost.
-    pending_action: Option<MdnsAction>,
+    /// Whether the last turn's budget left work over.
+    backlog: bool,
+    /// Actions their interface had no room for, at most one per interface.
+    parked: Vec<MdnsAction>,
+    /// Every failure that has not ended.
+    failures: Vec<Failure>,
     /// The last reading a caller gave, so a drop can date its goodbye.
     last_now: Now,
     /// Reused across ticks: one datagram's worth of buffer is too much to put
@@ -104,25 +125,26 @@ pub struct MdnsDriver<I: MdnsIo> {
     events: VecDeque<MdnsEvent>,
 }
 
-/// A driver that has not been shut down: its carrier, and how the last turn
-/// went.
-struct Running<I> {
-    io: I,
-    health: Health,
+/// What a failure is keeping from working.
+///
+/// Sending and receiving are apart so that an interface failing at both does
+/// not look like one failure changing every turn.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Scope {
+    Carrier,
+    Refresh,
+    Setup,
+    Send(InterfaceId),
+    Receive(InterfaceId),
 }
 
-/// How the last turn ended.
-enum Health {
-    /// It completed; `backlog` says whether its budget left work over.
-    Clear { backlog: bool },
-    /// It hit a hard failure, which the driver is backing off from.
-    BackingOff(Failure),
-}
-
-/// The failure state: what failed last, and when to try again.
+/// What failed last in a scope, and when to try again.
 struct Failure {
+    scope: Scope,
     error: MdnsError,
+    /// [`Deadline::NEVER`] for a setup failure, which the refresh retries.
     retry_at: Deadline,
+    delay_ms: u64,
 }
 
 impl<I: MdnsIo> MdnsDriver<I> {
@@ -131,13 +153,12 @@ impl<I: MdnsIo> MdnsDriver<I> {
         agent.set_interfaces(io.interfaces(), 0);
         Self {
             agent,
-            running: Some(Running {
-                io,
-                health: Health::Clear { backlog: false },
-            }),
+            io: Some(io),
             next_interface_refresh_ms: None,
             interface_refresh_ms: config.interface_refresh_ms,
-            pending_action: None,
+            backlog: false,
+            parked: Vec::new(),
+            failures: Vec::new(),
             last_now: Now::from_millis(0),
             buffer: vec![0; MAX_DATAGRAM_BYTES + 1],
             events: VecDeque::new(),
@@ -151,7 +172,7 @@ impl<I: MdnsIo> MdnsDriver<I> {
 
     /// The carrier this driver runs on, or `None` once shut down.
     pub fn io(&self) -> Option<&I> {
-        self.running.as_ref().map(|running| &running.io)
+        self.io.as_ref()
     }
 
     /// The carrier this driver runs on, mutably.
@@ -160,7 +181,7 @@ impl<I: MdnsIo> MdnsDriver<I> {
     /// interface whose addresses arrive by DHCP, say -- reaches it here, since
     /// handing it over is what put it out of reach.
     pub fn io_mut(&mut self) -> Option<&mut I> {
-        self.running.as_mut().map(|running| &mut running.io)
+        self.io.as_mut()
     }
 
     /// Takes the next observation, if any.
@@ -170,10 +191,10 @@ impl<I: MdnsIo> MdnsDriver<I> {
 
     /// Whether mDNS is still running.
     ///
-    /// True while backing off from a failure; false once shut down, after
+    /// True while anything is failing; false once shut down, after
     /// which [`tick`](Self::tick) does nothing.
     pub fn is_active(&self) -> bool {
-        self.running.is_some()
+        self.io.is_some()
     }
 
     /// Does one turn: refresh, receive, tick the agent, send.
@@ -184,131 +205,158 @@ impl<I: MdnsIo> MdnsDriver<I> {
     /// returned; see [Failure](Self#failure).
     pub fn tick(&mut self, now: Now, local_addrs: &[Multiaddr]) {
         self.last_now = now;
-        let Some(mut running) = self.running.take() else {
-            return;
-        };
-        if let Health::BackingOff(failure) = &running.health
-            && !failure.retry_at.is_expired_at(now)
-        {
-            self.running = Some(running);
+        let carrier_waits = self
+            .failure(Scope::Carrier)
+            .is_some_and(|failure| !failure.retry_at.is_expired_at(now));
+        if carrier_waits {
             return;
         }
-        let result = self.turn(&mut running.io, now.monotonic_ms, local_addrs);
-        self.drain_events();
-        running.health = match (result, running.health) {
-            (Ok(backlog), previous) => {
-                if matches!(previous, Health::BackingOff(_)) {
-                    self.events.push_back(MdnsEvent::Recovered);
-                }
-                Health::Clear { backlog }
-            }
-            (Err(error), previous) => {
-                let repeated = matches!(
-                    &previous,
-                    Health::BackingOff(failure) if same_failure(&failure.error, &error)
-                );
-                if !repeated {
-                    self.events.push_back(MdnsEvent::Failed {
-                        error: error.clone(),
-                    });
-                }
-                Health::BackingOff(Failure {
-                    error,
-                    retry_at: now.deadline_after(MDNS_FAILURE_RETRY),
-                })
-            }
+        let Some(mut io) = self.io.take() else {
+            return;
         };
-        self.running = Some(running);
+        let was_failing = !self.failures.is_empty();
+        match self.turn(&mut io, now, local_addrs) {
+            Ok(()) => {
+                self.clear(Scope::Carrier);
+            }
+            Err(error) => {
+                self.fail(Scope::Carrier, error, now);
+            }
+        }
+        self.drain_events();
+        if was_failing && self.failures.is_empty() {
+            self.events.push_back(MdnsEvent::Recovered);
+        }
+        self.io = Some(io);
     }
 
-    /// The body of a tick, stopping at the first hard failure. Reports
-    /// whether this turn's budget left work over.
-    fn turn(
-        &mut self,
-        io: &mut I,
-        now_ms: u64,
-        local_addrs: &[Multiaddr],
-    ) -> Result<bool, MdnsError> {
+    /// The body of a tick. An error is the carrier's own; what fails on one
+    /// interface is recorded and the turn goes on.
+    fn turn(&mut self, io: &mut I, now: Now, local_addrs: &[Multiaddr]) -> Result<(), MdnsError> {
+        let now_ms = now.monotonic_ms;
         io.poll(now_ms)?;
-        let next_refresh = now_ms.saturating_add(self.interface_refresh_ms);
-        let refresh_due = match self.next_interface_refresh_ms {
-            Some(due) => now_ms >= due,
-            None => {
-                self.next_interface_refresh_ms = Some(next_refresh);
-                false
-            }
-        };
-        if refresh_due {
-            if io.refresh()? {
-                self.agent.set_interfaces(io.interfaces(), now_ms);
-                self.pending_action = None;
-            }
-            self.next_interface_refresh_ms = Some(next_refresh);
+        if self.failure(Scope::Carrier).is_some() {
+            self.restart_probing(None, now);
         }
+        self.refresh_if_due(io, now);
         if self.agent.set_local_addrs(local_addrs, now_ms) {
-            self.pending_action = None;
+            self.parked.clear();
         }
 
-        let mut sent = 0usize;
-        let mut congested = false;
-        if let Some(action) = self.pending_action.take() {
-            match io.send(&action) {
-                Ok(()) => sent = 1,
-                Err(MdnsError::UnknownInterface { .. } | MdnsError::Oversized { .. }) => {}
-                Err(MdnsError::Congested { .. }) => {
-                    self.pending_action = Some(action);
-                    congested = true;
+        let receive_backlog = self.receive_batch(io, now)?;
+        self.retry_sends(io, now)?;
+        self.agent.handle_tick(now_ms);
+        for _ in 0..MAX_ACTIONS_PER_TICK {
+            let Some(action) = self.agent.poll_action() else {
+                break;
+            };
+            self.send(io, action, now)?;
+        }
+        self.backlog = receive_backlog || self.agent.has_actions();
+        io.poll(now_ms)
+    }
+
+    /// Re-reads the interfaces when that is due, and takes in which of them
+    /// could not be set up. The first call only does the latter.
+    fn refresh_if_due(&mut self, io: &mut I, now: Now) {
+        let now_ms = now.monotonic_ms;
+        let next_refresh = now_ms.saturating_add(self.interface_refresh_ms);
+        if let Some(due) = self.next_interface_refresh_ms {
+            if now_ms < due {
+                return;
+            }
+            match io.refresh() {
+                Ok(changed) => {
+                    self.clear(Scope::Refresh);
+                    if changed {
+                        self.agent.set_interfaces(io.interfaces(), now_ms);
+                        self.parked.clear();
+                    }
                 }
                 Err(error) => {
-                    self.pending_action = Some(action);
-                    return Err(error);
+                    let retry_at = self.fail(Scope::Refresh, error, now);
+                    self.next_interface_refresh_ms = Some(retry_at.as_millis());
+                    return;
                 }
             }
         }
+        self.next_interface_refresh_ms = Some(next_refresh);
 
-        let receive_backlog = self.receive_batch(io, now_ms)?;
-        self.agent.handle_tick(now_ms);
-        let action_backlog =
-            congested || self.send_batch(io, MAX_ACTIONS_PER_TICK.saturating_sub(sent))?;
-
-        io.poll(now_ms)?;
-        Ok(receive_backlog || action_backlog)
+        let interfaces = io.interfaces();
+        let errors = io.setup_errors();
+        self.failures.retain(|failure| match failure.scope {
+            Scope::Send(id) | Scope::Receive(id) => {
+                interfaces.iter().any(|snapshot| snapshot.id == id)
+            }
+            Scope::Setup => errors
+                .iter()
+                .any(|error| same_failure(error, &failure.error)),
+            Scope::Carrier | Scope::Refresh => true,
+        });
+        for error in errors {
+            let known = self.failures.iter().any(|failure| {
+                failure.scope == Scope::Setup && same_failure(error, &failure.error)
+            });
+            if !known {
+                self.report(error);
+                self.failures.push(Failure {
+                    scope: Scope::Setup,
+                    error: error.clone(),
+                    retry_at: Deadline::NEVER,
+                    delay_ms: 0,
+                });
+            }
+        }
     }
 
     /// When this next needs a tick, as an absolute deadline on the host's
     /// monotonic timeline.
     ///
     /// Covers timers only: the next interface refresh, the agent's next word,
-    /// and the carrier's own deadlines. A datagram arriving is not a timer --
-    /// a hosted carrier's sockets wake the host through its readiness poll,
-    /// and an in-process stack reports a datagram it holds as a carrier
-    /// deadline of now -- so an idle mDNS host sleeps until something is due.
-    /// Work the last tick's budget left over is due now. An overdue timer
-    /// reports its past due time.
+    /// the carrier's own deadlines, and the retry of whatever is failing or
+    /// parked. A datagram arriving is not a timer -- a hosted carrier's
+    /// sockets wake the host through its readiness poll, and an in-process
+    /// stack reports a datagram it holds as a carrier deadline of now -- so an
+    /// idle mDNS host sleeps until something is due. Work the last tick's
+    /// budget left over is due now. An overdue timer reports its past due
+    /// time, and before the first tick this is due immediately.
     ///
-    /// While backing off from a failure this is the retry time and nothing
+    /// While the carrier itself is failing this is its retry time and nothing
     /// else, however overdue the rest is: those timers are what the retry
     /// serves, and honouring them early would only spin the host. `None` once
     /// shut down, so a host can drop it from its timeline rather than wake for
     /// something that will do nothing.
     pub fn next_deadline(&self, now: Now) -> Option<Deadline> {
-        let Running { io, health } = self.running.as_ref()?;
-        match health {
-            Health::BackingOff(failure) => return Some(failure.retry_at),
-            Health::Clear { backlog: true } => return Some(now.as_deadline()),
-            Health::Clear { backlog: false } => {}
+        let io = self.io.as_ref()?;
+        if let Some(failure) = self.failure(Scope::Carrier) {
+            return Some(failure.retry_at);
         }
-        let refresh = self.next_interface_refresh_ms.map(Deadline::from_millis);
-        Deadline::earliest_opt(
-            Deadline::earliest_opt(refresh, self.agent.next_deadline(now)),
+        if self.backlog {
+            return Some(now.as_deadline());
+        }
+        let refresh = self
+            .next_interface_refresh_ms
+            .map_or(Deadline::IMMEDIATE, Deadline::from_millis);
+        let parked =
+            (!self.parked.is_empty()).then(|| self.last_now.deadline_after(MDNS_FAILURE_RETRY));
+        let retry = self.failures.iter().map(|failure| failure.retry_at).min();
+        [
+            Some(refresh),
+            parked,
+            retry,
+            self.agent.next_deadline(now),
             io.next_deadline(now),
-        )
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Says goodbye and stops.
     ///
     /// Peers are told to drop this host's records now rather than wait out a
-    /// TTL. A goodbye that could not be sent -- a hard I/O failure, or a
+    /// TTL. Every interface's goodbye is attempted, whichever of them are
+    /// failing. The first that could not be sent -- a hard I/O failure, or a
     /// carrier still full after a bounded drain ([`MdnsError::Congested`]) --
     /// is returned and also reported as a final [`MdnsEvent::Failed`].
     /// Idempotent: a second call returns `Ok` and reports nothing. The drop
@@ -317,10 +365,11 @@ impl<I: MdnsIo> MdnsDriver<I> {
     pub fn shutdown(&mut self, now: Now) -> Result<(), MdnsError> {
         self.last_now = now;
         let now_ms = now.monotonic_ms;
-        let Some(Running { mut io, .. }) = self.running.take() else {
+        let Some(mut io) = self.io.take() else {
             return Ok(());
         };
-        self.pending_action = None;
+        self.parked.clear();
+        self.failures.clear();
         self.agent.shutdown(now_ms);
 
         let mut first_error = None;
@@ -365,13 +414,38 @@ impl<I: MdnsIo> MdnsDriver<I> {
 
     /// Reads up to one tick's worth of datagrams, reporting whether the cap
     /// was reached.
-    fn receive_batch(&mut self, io: &mut I, now_ms: u64) -> Result<bool, MdnsError> {
+    ///
+    /// The carrier rotates between interfaces, so more errors in a row than
+    /// there are interfaces means every one of them has been asked and only
+    /// failing ones have anything to say.
+    fn receive_batch(&mut self, io: &mut I, now: Now) -> Result<bool, MdnsError> {
+        let now_ms = now.monotonic_ms;
+        let mut failed = Vec::new();
+        let mut errors_in_a_row = 0;
         let mut processed = 0usize;
         while processed < MAX_DATAGRAMS_PER_TICK {
-            let Some(datagram) = io.receive(&mut self.buffer)? else {
-                return Ok(false);
-            };
             processed += 1;
+            let datagram = match io.receive(&mut self.buffer) {
+                Ok(Some(datagram)) => datagram,
+                Ok(None) => {
+                    self.end_receive_failures(&failed, now);
+                    return Ok(false);
+                }
+                Err(error) => {
+                    let Some(interface) = error.interface() else {
+                        return Err(error);
+                    };
+                    self.fail(Scope::Receive(interface), error, now);
+                    failed.push(interface);
+                    errors_in_a_row += 1;
+                    if errors_in_a_row > io.interfaces().len() {
+                        self.end_receive_failures(&failed, now);
+                        return Ok(false);
+                    }
+                    continue;
+                }
+            };
+            errors_in_a_row = 0;
             if datagram.len > MAX_DATAGRAM_BYTES {
                 continue;
             }
@@ -394,27 +468,141 @@ impl<I: MdnsIo> MdnsDriver<I> {
         Ok(true)
     }
 
-    /// Sends up to `limit` actions, parking the next one if the budget runs
-    /// out, and reporting whether anything was left over.
-    fn send_batch(&mut self, io: &mut I, limit: usize) -> Result<bool, MdnsError> {
-        for _ in 0..limit {
-            let Some(action) = self.agent.poll_action() else {
-                return Ok(false);
+    /// Ends every receive failure but those of the interfaces in `failed`,
+    /// once all of them have been asked.
+    fn end_receive_failures(&mut self, failed: &[InterfaceId], now: Now) {
+        let ended = |failure: &Failure| match failure.scope {
+            Scope::Receive(interface) if !failed.contains(&interface) => Some(interface),
+            _ => None,
+        };
+        let recovered: Vec<_> = self.failures.iter().filter_map(ended).collect();
+        self.failures.retain(|failure| ended(failure).is_none());
+        for interface in recovered {
+            self.restart_probing(Some(interface), now);
+        }
+    }
+
+    /// Sends what is parked, and a query on each interface whose send failure
+    /// is due a retry.
+    ///
+    /// A query rather than what failed: that may be a reply its asker has
+    /// given up on, or one that can never be sent.
+    fn retry_sends(&mut self, io: &mut I, now: Now) -> Result<(), MdnsError> {
+        for action in core::mem::take(&mut self.parked) {
+            self.send(io, action, now)?;
+        }
+        let due: Vec<InterfaceId> = self
+            .failures
+            .iter()
+            .filter(|failure| failure.retry_at.is_expired_at(now))
+            .filter_map(|failure| match failure.scope {
+                Scope::Send(interface) => Some(interface),
+                _ => None,
+            })
+            .collect();
+        for interface in due {
+            let query = MdnsAction::Send {
+                interface,
+                target: MdnsTarget::Multicast,
+                payload: encode_query(),
             };
-            match io.send(&action) {
-                Ok(()) | Err(MdnsError::UnknownInterface { .. } | MdnsError::Oversized { .. }) => {}
-                Err(MdnsError::Congested { .. }) => {
-                    self.pending_action = Some(action);
-                    return Ok(true);
+            self.send(io, query, now)?;
+        }
+        Ok(())
+    }
+
+    /// Sends one action, or drops it if its interface is backing off or
+    /// already has one parked. An error is the carrier's own.
+    fn send(&mut self, io: &mut I, action: MdnsAction, now: Now) -> Result<(), MdnsError> {
+        let MdnsAction::Send { interface, .. } = &action;
+        let interface = *interface;
+        let scope = Scope::Send(interface);
+        let backing_off = self
+            .failure(scope)
+            .is_some_and(|failure| !failure.retry_at.is_expired_at(now));
+        let congested = self.parked.iter().any(|parked| {
+            let MdnsAction::Send { interface: id, .. } = parked;
+            *id == interface
+        });
+        if backing_off || congested {
+            return Ok(());
+        }
+        match io.send(&action) {
+            Ok(()) | Err(MdnsError::UnknownInterface { .. } | MdnsError::Oversized { .. }) => {}
+            Err(MdnsError::Congested { .. }) => {
+                match self.failures.iter_mut().find(|known| known.scope == scope) {
+                    Some(known) => known.retry_at = now.deadline_after(known.delay_ms),
+                    None => self.parked.push(action),
                 }
-                Err(error) => {
-                    self.pending_action = Some(action);
-                    return Err(error);
-                }
+                return Ok(());
+            }
+            Err(error) if error.interface().is_none() => return Err(error),
+            Err(error) => {
+                self.fail(scope, error, now);
+                return Ok(());
             }
         }
-        self.pending_action = self.agent.poll_action();
-        Ok(self.pending_action.is_some())
+        if self.clear(scope) {
+            self.restart_probing(Some(interface), now);
+        }
+        Ok(())
+    }
+
+    fn restart_probing(&mut self, interface: Option<InterfaceId>, now: Now) {
+        let at_ms = now.monotonic_ms.saturating_add(RECOVERY_PROBE_GAP_MS);
+        self.agent.restart_probing(interface, at_ms);
+    }
+
+    fn failure(&self, scope: Scope) -> Option<&Failure> {
+        self.failures.iter().find(|failure| failure.scope == scope)
+    }
+
+    /// Records a failure, reporting it if it is new or has changed, and
+    /// returns when to retry. The wait grows only once it has been served.
+    fn fail(&mut self, scope: Scope, error: MdnsError, now: Now) -> Deadline {
+        let cap = self.interface_refresh_ms;
+        let known = self
+            .failures
+            .iter()
+            .position(|failure| failure.scope == scope)
+            .map(|index| self.failures.swap_remove(index));
+        if !known
+            .as_ref()
+            .is_some_and(|known| same_failure(&known.error, &error))
+        {
+            self.report(&error);
+        }
+        let (retry_at, delay_ms) = match known {
+            Some(known) if !known.retry_at.is_expired_at(now) => (known.retry_at, known.delay_ms),
+            known => {
+                let delay_ms = known
+                    .map_or(MDNS_FAILURE_RETRY, |known| known.delay_ms.saturating_mul(2))
+                    .min(cap);
+                (now.deadline_after(delay_ms), delay_ms)
+            }
+        };
+        self.failures.push(Failure {
+            scope,
+            error,
+            retry_at,
+            delay_ms,
+        });
+        retry_at
+    }
+
+    /// Ends the failure in `scope`, returning whether there was one.
+    fn clear(&mut self, scope: Scope) -> bool {
+        let failing = self.failures.len();
+        self.failures.retain(|failure| failure.scope != scope);
+        self.failures.len() < failing
+    }
+
+    /// Queues a failure behind whatever the agent observed before it.
+    fn report(&mut self, error: &MdnsError) {
+        self.drain_events();
+        self.events.push_back(MdnsEvent::Failed {
+            error: error.clone(),
+        });
     }
 
     fn drain_events(&mut self) {
@@ -481,8 +669,10 @@ mod tests {
         sent: Sent,
         /// Interfaces whose sends report having gone away.
         vanished: Vec<InterfaceId>,
-        /// Whether sending fails outright.
-        send_fails: bool,
+        /// Interfaces whose sends fail outright.
+        send_fails: Vec<InterfaceId>,
+        /// Interfaces with no room for a datagram.
+        full: Vec<InterfaceId>,
         /// How many more datagrams the carrier has room for.
         room: Option<usize>,
         /// The largest datagram this carrier could ever hold, if it is smaller
@@ -491,8 +681,13 @@ mod tests {
         /// How much room a `poll` frees up. Zero is a carrier that will not
         /// drain at all.
         room_per_poll: usize,
-        receive_fails: bool,
+        /// Interfaces whose reads fail.
+        receive_fails: Vec<InterfaceId>,
+        /// The interface the next read starts at.
+        next_receive: usize,
         refresh_fails: bool,
+        poll_fails: bool,
+        setup_errors: Vec<MdnsError>,
         /// How many times `refresh` was asked, and what it reports.
         refreshes: usize,
         refresh_changes: bool,
@@ -544,6 +739,9 @@ mod tests {
             if let Some(room) = self.room.as_mut() {
                 *room += self.room_per_poll;
             }
+            if self.poll_fails {
+                return Err(io_failure(MdnsIoOperation::Poll, None));
+            }
             Ok(())
         }
 
@@ -559,15 +757,29 @@ mod tests {
             Ok(self.refresh_changes)
         }
 
+        fn setup_errors(&self) -> &[MdnsError] {
+            &self.setup_errors
+        }
+
         fn receive(&mut self, buffer: &mut [u8]) -> Result<Option<MdnsDatagram>, MdnsError> {
             self.ops.borrow_mut().push("receive");
-            if self.receive_fails {
-                return Err(io_failure(
-                    MdnsIoOperation::Receive,
-                    Some(InterfaceId::new(1)),
-                ));
+            let count = self.interfaces.len();
+            let mut taken = None;
+            for index in (0..count).map(|step| (self.next_receive + step) % count) {
+                let id = self.interfaces[index].id;
+                if self.receive_fails.contains(&id) {
+                    self.next_receive = index + 1;
+                    return Err(io_failure(MdnsIoOperation::Receive, Some(id)));
+                }
+                taken = self.inbound.iter().position(|(on, ..)| *on == id);
+                if taken.is_some() {
+                    self.next_receive = index + 1;
+                    break;
+                }
             }
-            let Some((interface, from, payload, len)) = self.inbound.pop_front() else {
+            let Some((interface, from, payload, len)) =
+                taken.and_then(|index| self.inbound.remove(index))
+            else {
                 return Ok(None);
             };
             let copied = payload.len().min(buffer.len());
@@ -598,7 +810,12 @@ mod tests {
                     capacity,
                 });
             }
-            if self.send_fails {
+            if self.full.contains(interface) {
+                return Err(MdnsError::Congested {
+                    interface: *interface,
+                });
+            }
+            if self.send_fails.contains(interface) {
                 return Err(io_failure(MdnsIoOperation::Send, Some(*interface)));
             }
             if let Some(room) = self.room.as_mut() {
@@ -741,8 +958,8 @@ mod tests {
         driver.tick(Now::from_millis(0), &[]);
         assert_eq!(sent.borrow().len(), MAX_ACTIONS_PER_TICK);
         assert!(
-            driver.pending_action.is_some(),
-            "the next one is held, not dropped: a burst is delayed, never lost"
+            driver.agent.has_actions(),
+            "the rest is held, not dropped: a burst is delayed, never lost"
         );
         assert_eq!(
             driver.next_deadline(Now::from_millis(0)),
@@ -751,7 +968,7 @@ mod tests {
 
         driver.tick(Now::from_millis(1), &[]);
         assert_eq!(sent.borrow().len(), MAX_ACTIONS_PER_TICK + 2);
-        assert!(driver.pending_action.is_none());
+        assert!(!driver.agent.has_actions());
     }
 
     #[test]
@@ -767,21 +984,18 @@ mod tests {
             "mDNS must not end because a device spoke faster than its link could carry"
         );
         assert_eq!(sent.borrow().len(), 1, "what fit went out");
-        let parked = driver
-            .pending_action
-            .clone()
-            .expect("what did not fit is held, not dropped");
+        let parked = driver.parked.clone();
+        assert_eq!(parked.len(), 2, "what did not fit is held, not dropped");
         assert_eq!(
             driver.next_deadline(Now::from_millis(0)),
-            Some(Deadline::IMMEDIATE),
-            "and it is due as soon as the carrier can take it"
+            Some(Deadline::from_millis(MDNS_FAILURE_RETRY)),
+            "and tried again shortly, without spinning on a full carrier"
         );
 
         driver.io_mut().expect("still running").room = None;
         driver.tick(Now::from_millis(1), &[]);
-        assert_eq!(sent.borrow().get(1), Some(&parked));
-        assert_eq!(sent.borrow().len(), 3, "and the rest follow it");
-        assert!(driver.pending_action.is_none());
+        assert_eq!(sent.borrow()[1..], parked[..]);
+        assert!(driver.parked.is_empty());
     }
 
     #[test]
@@ -792,20 +1006,13 @@ mod tests {
         let mut driver = driver(io);
 
         driver.tick(Now::from_millis(0), &[]);
-        let parked = driver.pending_action.clone().expect("nothing fit");
+        let parked = driver.parked.clone();
+        assert_eq!(parked.len(), 2, "nothing fit");
         driver.tick(Now::from_millis(1), &[]);
 
         assert!(driver.is_active());
         assert!(sent.borrow().is_empty(), "nothing got through");
-        assert_eq!(
-            driver.pending_action.as_ref(),
-            Some(&parked),
-            "the same datagram is still first in line"
-        );
-        assert_eq!(
-            driver.next_deadline(Now::from_millis(1)),
-            Some(Deadline::from_millis(1))
-        );
+        assert_eq!(driver.parked, parked, "the same datagrams are still held");
     }
 
     #[test]
@@ -819,7 +1026,7 @@ mod tests {
         assert!(driver.is_active());
         assert!(sent.borrow().is_empty(), "nothing could go");
         assert!(
-            driver.pending_action.is_none(),
+            driver.parked.is_empty(),
             "an impossible send is dropped, not queued for a drain that cannot help"
         );
         let now = Now::from_millis(0);
@@ -864,7 +1071,7 @@ mod tests {
     fn a_hard_failure_is_reported_once_until_it_changes() {
         let mut io = FakeIo::with_interfaces(1);
         io.queue(1, CLAIM);
-        io.send_fails = true;
+        io.send_fails.push(InterfaceId::new(1));
         let mut driver = driver(io);
 
         driver.tick(Now::from_millis(0), &[]);
@@ -887,9 +1094,9 @@ mod tests {
         assert_eq!(failure_states(&mut driver), vec![]);
 
         let io = driver.io_mut().expect("running");
-        io.send_fails = false;
-        io.receive_fails = true;
-        driver.tick(Now::from_millis(2 * MDNS_FAILURE_RETRY), &[]);
+        io.send_fails.clear();
+        io.receive_fails.push(InterfaceId::new(1));
+        driver.tick(Now::from_millis(3 * MDNS_FAILURE_RETRY), &[]);
         assert_eq!(
             failure_states(&mut driver),
             vec![MdnsEvent::Failed {
@@ -917,80 +1124,228 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_retried_before_the_retry_deadline() {
+    fn a_failing_interface_leaves_the_others_running() {
+        let mut io = FakeIo::with_interfaces(3);
+        io.send_fails.push(InterfaceId::new(1));
+        io.receive_fails.push(InterfaceId::new(1));
+        io.full.push(InterfaceId::new(2));
+        io.queue(3, CLAIM);
+        io.queue(3, CLAIM);
+        let sent = io.sent.clone();
+        let mut driver = driver(io);
+
+        driver.tick(Now::from_millis(0), &[]);
+        assert!(
+            driver.io().expect("running").inbound.is_empty(),
+            "both datagrams behind the failing socket were read"
+        );
+        assert_eq!(
+            sent.borrow()
+                .iter()
+                .map(|MdnsAction::Send { interface, .. }| interface.get())
+                .collect::<Vec<_>>(),
+            [3]
+        );
+        assert_eq!(
+            failure_states(&mut driver),
+            [MdnsIoOperation::Receive, MdnsIoOperation::Send].map(|operation| {
+                MdnsEvent::Failed {
+                    error: io_failure(operation, Some(InterfaceId::new(1))),
+                }
+            })
+        );
+
+        driver.tick(Now::from_millis(MDNS_FAILURE_RETRY), &[]);
+        assert_eq!(
+            failure_states(&mut driver),
+            [],
+            "failing at two things is not a failure that keeps changing"
+        );
+    }
+
+    #[test]
+    fn an_interface_that_stays_down_is_retried_ever_less_often() {
+        let mut io = FakeIo::with_interfaces(2);
+        io.send_fails.push(InterfaceId::new(1));
+        let mut driver = driver(io);
+        let cap = MdnsConfig::default().interface_refresh_ms;
+
+        let mut now = Now::from_millis(0);
+        let mut ticks = 0;
+        while now.monotonic_ms < 10 * cap {
+            driver.tick(now, &[]);
+            ticks += 1;
+            let next = driver.next_deadline(now).expect("running");
+            assert!(!next.is_expired_at(now), "a wait at {now:?} would spin");
+            now = Now::from_millis(next.as_millis());
+        }
+        assert!(ticks < 50, "{ticks} wake-ups in ten refresh intervals");
+        let failure = driver
+            .failure(Scope::Send(InterfaceId::new(1)))
+            .expect("still down");
+        assert_eq!(failure.delay_ms, cap);
+        assert_eq!(failure_states(&mut driver).len(), 1);
+    }
+
+    #[test]
+    fn nothing_is_sent_on_a_failing_interface_before_its_retry() {
         let mut io = FakeIo::with_interfaces(1);
-        io.send_fails = true;
+        io.send_fails.push(InterfaceId::new(1));
+        let ops = io.ops.clone();
+        let mut driver = driver(io);
+        driver.tick(Now::from_millis(0), &[]);
+        assert_eq!(
+            driver.next_deadline(Now::from_millis(0)),
+            Some(Deadline::from_millis(MDNS_FAILURE_RETRY))
+        );
+        ops.borrow_mut().clear();
+
+        let addr: Multiaddr = "/ip4/192.168.1.1/udp/4001/quic-v1"
+            .parse()
+            .expect("test address");
+        driver.tick(Now::from_millis(MDNS_FAILURE_RETRY - 1), &[addr]);
+        assert!(!ops.borrow().contains(&"send"), "{:?}", ops.borrow());
+    }
+
+    #[test]
+    fn a_recovered_interface_is_probed_again() {
+        let mut io = FakeIo::with_interfaces(2);
+        io.send_fails.push(InterfaceId::new(1));
+        let sent = io.sent.clone();
+        let mut driver = driver(io);
+        driver.tick(Now::from_millis(0), &[]);
+        for interface in [1, 2] {
+            driver.agent.settle(InterfaceId::new(interface), 0);
+        }
+        sent.borrow_mut().clear();
+
+        driver.io_mut().expect("running").send_fails.clear();
+        let recovered_at = MDNS_FAILURE_RETRY;
+        driver.tick(Now::from_millis(recovered_at), &[]);
+        assert_eq!(
+            failure_states(&mut driver).last(),
+            Some(&MdnsEvent::Recovered)
+        );
+        assert_eq!(sent.borrow().len(), 1, "the retry is itself a query");
+
+        driver.agent.settle(InterfaceId::new(2), recovered_at);
+        let next = recovered_at + RECOVERY_PROBE_GAP_MS;
+        assert_eq!(
+            driver.next_deadline(Now::from_millis(recovered_at)),
+            Some(Deadline::from_millis(next)),
+            "neither a steady interval nor an answer on another interface delays it"
+        );
+        driver.tick(Now::from_millis(next), &[]);
+        assert_eq!(sent.borrow().len(), 2);
+        assert_eq!(failure_states(&mut driver), []);
+    }
+
+    #[test]
+    fn a_retry_there_is_no_room_for_leaves_the_interface_failing() {
+        let mut io = FakeIo::with_interfaces(1);
+        io.send_fails.push(InterfaceId::new(1));
+        let mut driver = driver(io);
+        driver.tick(Now::from_millis(0), &[]);
+        assert_eq!(failure_states(&mut driver).len(), 1);
+
+        driver.io_mut().expect("running").full = vec![InterfaceId::new(1)];
+        let retry = Now::from_millis(MDNS_FAILURE_RETRY);
+        driver.tick(retry, &[]);
+        assert_eq!(failure_states(&mut driver), [], "nothing went out yet");
+        assert_eq!(
+            driver.next_deadline(retry),
+            Some(retry.deadline_after(MDNS_FAILURE_RETRY))
+        );
+    }
+
+    #[test]
+    fn a_driver_with_no_interfaces_still_looks_for_them() {
+        let mut driver = driver(FakeIo::default());
+        let now = Now::from_millis(5);
+        assert_eq!(driver.next_deadline(now), Some(Deadline::IMMEDIATE));
+        driver.tick(now, &[]);
+        let refresh_ms = MdnsConfig::default().interface_refresh_ms;
+        assert_eq!(
+            driver.next_deadline(now),
+            Some(now.deadline_after(refresh_ms))
+        );
+    }
+
+    #[test]
+    fn recovery_is_reported_once_no_interface_is_failing() {
+        let mut io = FakeIo::with_interfaces(3);
+        io.send_fails = vec![InterfaceId::new(1), InterfaceId::new(2)];
+        let mut driver = driver(io);
+        driver.tick(Now::from_millis(0), &[]);
+        assert_eq!(failure_states(&mut driver).len(), 2, "one per interface");
+
+        let io = driver.io_mut().expect("running");
+        io.send_fails.retain(|id| *id == InterfaceId::new(2));
+        driver.tick(Now::from_millis(MDNS_FAILURE_RETRY), &[]);
+        assert_eq!(failure_states(&mut driver), [], "one is still down");
+
+        let io = driver.io_mut().expect("running");
+        io.interfaces
+            .retain(|snapshot| snapshot.id != InterfaceId::new(2));
+        io.refresh_changes = true;
+        let refresh_at = MdnsConfig::default().interface_refresh_ms;
+        driver.tick(Now::from_millis(refresh_at), &[]);
+        assert_eq!(
+            failure_states(&mut driver),
+            [MdnsEvent::Recovered],
+            "an interface that went away is no longer failing"
+        );
+    }
+
+    #[test]
+    fn an_interface_that_cannot_be_set_up_fails_until_a_refresh_sets_it_up() {
+        let error = io_failure(MdnsIoOperation::Bind, Some(InterfaceId::new(2)));
+        let mut io = FakeIo::with_interfaces(1);
+        io.setup_errors.push(error.clone());
+        let mut driver = driver(io);
+        driver.tick(Now::from_millis(0), &[]);
+        assert_eq!(
+            failure_states(&mut driver),
+            [MdnsEvent::Failed { error }],
+            "reported from the first tick"
+        );
+
+        let refresh_ms = MdnsConfig::default().interface_refresh_ms;
+        driver.tick(Now::from_millis(refresh_ms), &[]);
+        assert_eq!(failure_states(&mut driver), []);
+
+        let io = driver.io_mut().expect("running");
+        io.setup_errors.clear();
+        io.interfaces.push(snapshot(2));
+        io.refresh_changes = true;
+        driver.tick(Now::from_millis(2 * refresh_ms), &[]);
+        assert_eq!(failure_states(&mut driver), [MdnsEvent::Recovered]);
+    }
+
+    #[test]
+    fn a_failed_carrier_is_left_alone_until_its_retry_whatever_else_is_overdue() {
+        let mut io = FakeIo::with_interfaces(1);
+        io.poll_fails = true;
+        io.carrier_deadline = Some(Deadline::IMMEDIATE);
         let ops = io.ops.clone();
         let mut driver = driver(io);
         driver.tick(Now::from_millis(0), &[]);
         assert_eq!(failure_states(&mut driver).len(), 1);
         ops.borrow_mut().clear();
 
-        driver.tick(Now::from_millis(1), &[]);
-        driver.tick(Now::from_millis(MDNS_FAILURE_RETRY - 1), &[]);
-        assert!(
-            ops.borrow().is_empty(),
-            "a backing-off driver leaves the carrier alone: {:?}",
-            ops.borrow()
-        );
-        assert_eq!(driver.poll_event(), None);
-    }
-
-    #[test]
-    fn a_clean_retry_reports_recovery_once() {
-        let mut io = FakeIo::with_interfaces(1);
-        io.send_fails = true;
-        let sent = io.sent.clone();
-        let mut driver = driver(io);
-        driver.tick(Now::from_millis(0), &[]);
-        assert_eq!(failure_states(&mut driver).len(), 1);
-        assert!(
-            driver.pending_action.is_some(),
-            "the datagram that failed is held for the retry"
+        let late = Now::from_millis(MDNS_FAILURE_RETRY - 1);
+        driver.tick(late, &[]);
+        assert!(ops.borrow().is_empty(), "{:?}", ops.borrow());
+        assert_eq!(
+            driver.next_deadline(late),
+            Some(Deadline::from_millis(MDNS_FAILURE_RETRY)),
+            "honouring an overdue timer while failed would spin the host"
         );
 
-        driver.io_mut().expect("running").send_fails = false;
+        driver.io_mut().expect("running").poll_fails = false;
         driver.tick(Now::from_millis(MDNS_FAILURE_RETRY), &[]);
-        assert_eq!(failure_states(&mut driver), vec![MdnsEvent::Recovered]);
-        assert_eq!(sent.borrow().len(), 1, "and goes out once it can");
-
-        driver.tick(Now::from_millis(MDNS_FAILURE_RETRY + 1), &[]);
-        assert_eq!(failure_states(&mut driver), vec![]);
-    }
-
-    #[test]
-    fn a_failed_driver_sleeps_until_its_retry_whatever_else_is_overdue() {
-        let io = FakeIo::with_interfaces(u32::try_from(MAX_ACTIONS_PER_TICK).expect("fits") + 2);
-        let mut driver = driver(io);
-        driver.tick(Now::from_millis(0), &[]);
-        assert!(driver.pending_action.is_some(), "a send backlog");
-
-        let agent_due = driver
-            .agent
-            .next_deadline(Now::from_millis(0))
-            .expect("armed");
-        let failed_at = Now::from_millis(agent_due.as_millis() + 1);
-        let io = driver.io_mut().expect("running");
-        io.send_fails = true;
-        io.carrier_deadline = Some(Deadline::IMMEDIATE);
-        driver.tick(failed_at, &[]);
-        assert_eq!(failure_states(&mut driver).len(), 1);
-        assert!(
-            driver
-                .agent
-                .next_deadline(failed_at)
-                .is_some_and(|deadline| deadline.is_expired_at(failed_at))
-        );
-
-        let retry = failed_at.deadline_after(MDNS_FAILURE_RETRY);
-        let late = Now::from_millis(retry.as_millis() - 1);
-        for now in [failed_at, late] {
-            assert_eq!(
-                driver.next_deadline(now),
-                Some(retry),
-                "honouring an overdue timer while failed would spin the host"
-            );
-        }
+        assert_eq!(failure_states(&mut driver), [MdnsEvent::Recovered]);
+        assert!(ops.borrow().contains(&"send"), "and discovery starts over");
     }
 
     #[test]
@@ -1022,7 +1377,7 @@ mod tests {
     #[test]
     fn a_goodbye_that_fails_is_a_final_failure() {
         let mut io = FakeIo::with_interfaces(1);
-        io.send_fails = true;
+        io.send_fails.push(InterfaceId::new(1));
         let mut driver = driver(io);
         driver.tick(Now::from_millis(0), &[]);
         assert_eq!(failure_states(&mut driver).len(), 1);
@@ -1044,12 +1399,24 @@ mod tests {
     }
 
     #[test]
+    fn a_goodbye_that_fails_does_not_keep_the_others_from_going_out() {
+        let mut io = FakeIo::with_interfaces(3);
+        io.send_fails.push(InterfaceId::new(1));
+        let sent = io.sent.clone();
+        let mut driver = driver(io);
+        driver
+            .shutdown(Now::from_millis(0))
+            .expect_err("one goodbye failed");
+        assert_eq!(sent.borrow().len(), 2);
+    }
+
+    #[test]
     fn a_changed_interface_set_is_given_to_the_agent_and_drops_stale_work() {
         let io = FakeIo::with_interfaces(u32::try_from(MAX_ACTIONS_PER_TICK).expect("fits") + 2);
         let sent = io.sent.clone();
         let mut driver = driver(io);
         driver.tick(Now::from_millis(0), &[]);
-        assert!(driver.pending_action.is_some());
+        assert!(driver.agent.has_actions());
 
         let announced = sent.borrow().len();
         let refresh_at = MdnsConfig::default().interface_refresh_ms;
@@ -1059,7 +1426,7 @@ mod tests {
         driver.tick(Now::from_millis(refresh_at), &[]);
 
         assert!(
-            driver.pending_action.is_none(),
+            !driver.agent.has_actions(),
             "work encoded against the old snapshot is dropped, not held"
         );
         assert_eq!(sent.borrow().len(), announced, "and not sent either");
@@ -1072,19 +1439,17 @@ mod tests {
         let sent = io.sent.clone();
         let mut driver = driver(io);
         driver.tick(Now::from_millis(0), &[]);
-        let stale = driver
-            .pending_action
-            .clone()
-            .expect("the budget parked one");
+        assert!(driver.agent.has_actions());
         let announced = sent.borrow().len();
 
         let addr: Multiaddr = "/ip4/192.168.1.1/udp/4001/quic-v1"
             .parse()
             .expect("test address");
         driver.tick(Now::from_millis(1), &[addr]);
-        assert_ne!(
-            sent.borrow().get(announced),
-            Some(&stale),
+        let MdnsAction::Send { interface, .. } = sent.borrow()[announced];
+        assert_eq!(
+            interface,
+            InterfaceId::new(1),
             "work encoded against the old listen addresses must not be sent after they change"
         );
     }
