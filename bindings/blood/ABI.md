@@ -14,15 +14,15 @@ All functions are `extern "C"`. Handles, connection ids and stream ids are `u64`
 | `mp_call(h, op: u32, input, input_len, out, cap) -> i64` | byte count of operation `op`'s result. See [Operations](#operations) |
 | `mp_fd(h) -> i32` | borrowed epoll (Linux) or kqueue (macOS) fd, level-triggered readable when there is socket work. Do not close or read it |
 | `mp_deadline_ms(h) -> i32` | ms until the next drive; -1 infinite, 0 now, -2 error |
-| `mp_addr(h, out, cap) -> i32` | byte count of the dialable UTF-8 address (with `/p2p/<id>`, no NUL) |
+| `mp_addr(h, out, cap) -> i32` | byte count of the dialable UTF-8 address (with `/p2p/<id>`, no NUL). The first one, if there are several. Follows a new certificate |
 | `mp_peer_id(h, conn: u64, out, cap) -> i32` | byte count of the connection's verified peer id, as in `mp_addr`, no NUL |
 | `mp_connect(h, ptr, len) -> i64` | connect id (at least 1) of the started dial; event kind 8 answers it |
 | `mp_open_stream(h, conn: u64) -> i64` | stream id (0 is valid) of the started open; usable from event kind 2 on, which may never come |
 | `mp_send(h, conn: u64, stream: u64, ptr, len) -> i32` | accepted bytes, may be short; 0 = backpressure |
-| `mp_consumed(h, conn: u64, stream: u64, n) -> i32` | 0; returns receive credit for n bytes that kind-3 records have returned |
+| `mp_consumed(h, conn: u64, stream: u64, n) -> i32` | 0; returns receive credit for n bytes that kind-3 records have returned. -5 on an `auto_ack` stream (setting `0x010c`) |
 | `mp_finish(h, conn: u64, stream: u64) -> i32` | 0; ends this side's writing behind every accepted byte. Once per stream |
 | `mp_reset(h, conn: u64, stream: u64) -> i32` | 0; gives the stream up in both directions |
-| `mp_disconnect(h, conn: u64) -> i32` | 0; closes the connection |
+| `mp_disconnect(h, conn: u64) -> i32` | 0; closes the connection. `conn` 0 is none, so nothing happens |
 | `mp_pending(h) -> i32` | 1 while accepted bytes or finishes are on their way, on any connection, else 0 |
 | `mp_poll_batch(h, out, cap) -> i32` | bytes written; 0 = drained |
 | `mp_close(h) -> i32` | 0; the handle is dead afterwards |
@@ -31,7 +31,7 @@ Negative results are errors:
 
 | Code | Meaning |
 | --- | --- |
-| -1 | unknown or closed handle |
+| -1 | unknown or closed handle, or one that operation `0x0113` closed |
 | -2 | internal panic; the handle is good only for `mp_close`. Also every `mp_deadline_ms` failure |
 | -3 | invalid argument: null pointer, bad UTF-8, address, seed or protocol |
 | -4 | output buffer too small |
@@ -60,7 +60,7 @@ Negative results are errors:
 Skip any unknown kind by its `payload_len`. Connection ids are never 0; stream ids can be.
 
 - **Every successful `mp_connect` gets exactly one kind 8.** Kind 1 is separate: it announces a new connection once, before the kind 8 of the dial that made it. Dialing an already connected peer gives a kind 8 with the existing connection and no kind 1. The connection may have closed again by the time its kind 8 is read; its kind 4 then comes first, and opening a stream on it returns -6.
-- **An open can wait without limit, with no event, for its stream to start.** The stream first needs a free slot on this side (unsettled streams hold theirs, see `mp_consumed`) and stream credit from the peer. Only that wait is unlimited, and `mp_deadline_ms` does not account for it. Once the stream has both, it has 30 s to agree on the protocol. The open then ends in one kind 2, or in a kind 5 with its stream id. If its connection closes first, that ends it instead.
+- **An open can wait without limit, with no event, for its stream to start.** The stream first needs a free slot on this side (unsettled streams hold theirs, see `mp_consumed`) and stream credit from the peer. Only that wait is unlimited, and `mp_deadline_ms` does not account for it. Once the stream has both, it has 30 s (setting `0x0108`) to agree on the protocol. The open then ends in one kind 2, or in a kind 5 with its stream id. If its connection closes first, that ends it instead.
 - **Set your own deadline for every open**, and give up with `mp_reset`. Without it the open goes on: its kind 2 or kind 5 can still arrive later, including a kind 5 for a negotiation that started after you gave up and then timed out.
 - **A kind 4 for a stream or its connection without a kind 7 for the stream means it was cut off:** bytes may be missing. A kind 5 for the stream can come first, saying that the peer stopped reading.
 - Both sides may open at once: match kind 2 by the pair (`conn`, `stream`), as stream ids repeat across connections.
@@ -95,13 +95,23 @@ Skip any unknown kind by its `payload_len`. Connection ids are never 0; stream i
 
 `mp_open_config` opens an endpoint with any settings. All the functions above work on it too. Its settings, the inputs and results of `mp_call` and its own events share one encoding: integers are little endian; `str` and bytes are a `u32` length and the bytes; a list is a `u32` count and its items; `bool` is a `u8`, 0 or 1; an optional field is a `bool`, then the value if it is 1. An empty buffer may be null. Buffers of one call must not overlap.
 
-`config` is any number of `key: u16, len: u32, value[len]`. An unknown key or malformed value is -3, so no setting is ever ignored. On failure `error` holds a `str`, cut to fit.
+`config` is any number of `key: u16, len: u32, value[len]`. An unknown key or malformed value is -3, and so is a second `0x01xx` key other than `0x0102` and `0x010c`, so no setting is ever ignored. On failure `error` holds a `str`, cut to fit.
 
 | Key | Value |
 | --- | --- |
-| `0x0101` | 32 bytes, an Ed25519 secret key; a fresh one without it |
-| `0x0102` | UTF-8, a protocol, as for `mp_open_with`. Repeatable; `mp_open_stream` opens the first |
-| `0x0201` | UTF-8, a listen address: `/quic-v1`, `/quic-v1/webtransport` or `/tcp`, with an IP. Repeatable |
+| `0x0101` | 32 bytes, an Ed25519 secret key. Only one of `0x0101`, `0x0103` and `0x0104`; a fresh key without any |
+| `0x0102` | UTF-8, a protocol, as for `mp_open_with`. Repeatable, but each protocol only once, `0x010c` included; `mp_open_stream` opens the first |
+| `0x0103` | 64 bytes, the seed of a post-quantum hybrid key: ML-DSA-65's half, then Ed25519's |
+| `0x0104` | a libp2p `PrivateKey` protobuf of either key type |
+| `0x0105` | `u8`: 0 prefers a post-quantum key exchange (default), 1 requires one, 2 never uses one |
+| `0x0106` | `u8`: 0 takes peers with any identity (default), 1 only those with a post-quantum one. 1 needs `0x0105` = 1 and such a key here: without any key a fresh one is made, but a portable endpoint has to be given one |
+| `0x0107` | UTF-8, the agent version that Identify sends |
+| `0x0108` | `negotiation_ms: u64, identify_ms: u64, ping_ms: u64`, none of them 0. 30,000, 30,000 and 10,000 without it |
+| `0x0109` | `ms: u64`: how long a dial may take. 30,000 without it |
+| `0x010a` | `ms: u64`: how long a peer's new connection can lose against its current one. 5000 without it |
+| `0x010b` | `u64`: how many bytes operation `0x0110` may hold. 8 MiB without it |
+| `0x010c` | `protocol: str, auto_ack: bool, inbound_limit`: optional `u32`, at least 1. As `0x0102`, with settings of its own. With `auto_ack`, polling data also acknowledges it. More streams from peers than the limit wait for an earlier one to end |
+| `0x0201` | UTF-8, a listen address: `/quic-v1`, `/quic-v1/webtransport` or `/tcp`, with an IP. Repeatable. Only a portable endpoint can do without this and `0x0202` |
 | `0x0202` | empty: listens for QUIC on every IPv4 and IPv6 interface, on free ports |
 | `0x0203` | QUIC limits, each an optional field: `max_connections: u64`, `max_streams_per_connection: u64`, `max_pending_bytes_per_stream: u64`, `max_pending_connection_bytes: u64`, `control_stream_reserve_bytes: u64`, `max_pending_datagrams: u64`, `idle_timeout_ms: u64`, `require_address_validation: bool`, `stream_receive_window: u64`, `connection_receive_window: u64` (2^64-1 is unlimited), `send_window: u64`, `webtransport_handshake_timeout_ms: u64`, `congestion_controller: u8` (0 CUBIC, 1 NewReno, 2 BBR), `packet_threshold: u32`, `time_threshold: u32` (the bits of an `f32`) |
 | `0x0204` | TCP limits, each an optional field: `max_connections: u64`, `handshake_timeout_ms: u64`, `max_buffered_send: u64`, `send_stall_timeout_ms: u64` (2^64-1 is no timeout, for both), then Yamux's `receive_window: u32`, `max_frame_len: u32`, `max_streams: u64`, `max_buffered_send: u64`, `max_total_buffered_send: u64`, `control_stream_reserve: u64`, `max_pending_control: u64` |
@@ -110,6 +120,11 @@ Skip any unknown kind by its `payload_len`. Connection ids are never 0; stream i
 | `0x0702` | `mtu: u32, packets: u32`: the longest IP packet, 1500 without this key, and how many may wait in each direction, 256 without it. The MTU is 576 (1280 with an IPv6 address) to 65535 |
 | `0x0703` | `rx_buffer: u32, tx_buffer: u32, backlog: u32, max_sockets: u32, connect_timeout_ms`: optional `u64`, `first_port: u16, last_port: u16`: the TCP sockets. `SmoltcpConfig` in `transports/tcp` describes them |
 | `0x0704` | `rx_payload_bytes: u32, tx_payload_bytes: u32, packet_slots: u32`: mDNS's buffers. -3 unless `0x0603` turns mDNS on |
+
+Two more types:
+
+- `path`: a `u8`: 0 direct, 1 direct by hole punching, 2 relayed, and then `relay: str`, the relay's peer id, 255 any other. Only the side that dialed has 1; the other has 0.
+- `identity`: `protocol_version`: optional `str`, `agent_version`: optional `str`, `public_key`: optional bytes, `observed_addr`: optional `str`, `listen_addrs`: list of `str`, `protocols`: list of `str`. All of it is what the peer claims, without addresses that don't parse.
 
 ### Operations
 
@@ -120,6 +135,20 @@ After an error other than -4, operation `0x0101` returns the reason. After -4 no
 | `0x0101` | none | why the handle's last failed `mp_call` failed: UTF-8, no length before it |
 | `0x0102` | none | `u64`: the `cap` that `mp_poll_batch` needs for the next queued record, 0 without one |
 | `0x0103` | `conn: u64, protocol: str` | `u64`: stream id, as `mp_open_stream` for any registered protocol |
+| `0x0105` | list of `str`: addresses of one peer | `u64`: connect id, as `mp_connect`. Dials all of them at once. -3 for none, or for several peers |
+| `0x0106` | `connect id: u64` | none; cancels the dial, whose kind 8 then says `Cancelled`. Does nothing to one that has settled |
+| `0x0107` | `peer: str` | none; one kind 22 or 23 answers, unless the connection ends first. -6 if the peer isn't connected |
+| `0x0109` | `conn: u64` | `peer: str, remote_addr: str`, `path`, `protocols`: optional list of `str`, absent until kind 16. -6 for an unknown connection |
+| `0x010a` | `peer: str` | optional `u64`: its current connection |
+| `0x010b` | none | list of `str`: the connected peers |
+| `0x010c` | `peer: str` | `ready`: optional `u64`, the current connection if the peer has identified itself on it; then its latest `identity`, optional |
+| `0x010d` | none | `connected_peers: u64, ready_peers: u64, bound_addrs`: list of `str` |
+| `0x010e` | list of `str` | none; replaces the external addresses that Identify advertises |
+| `0x010f` | `protocol: str, auto_ack: bool` | none; adds a protocol. Peers that identified this endpoint earlier don't learn of it |
+| `0x0110` | `conn: u64, stream: u64`, then the bytes, no length before them | `outcome: u8, limit: u64`. 0: all sent or held. Otherwise nothing was taken: 1 over the write budget, of which `limit` bytes are free; 2 larger than the whole budget, `limit`; 3 `mp_finish` waits behind held bytes |
+| `0x0111` | `conn: u64, stream: u64` | `pending: bool, finishing: bool`: whether `0x0110` holds something for the stream, and whether an `mp_finish` waits |
+| `0x0112` | none | `u64`: bytes that `0x0110` holds on all streams |
+| `0x0113` | `ms: u64` | none; closes the endpoint in an orderly way, blocking for at most `ms`. A portable endpoint doesn't wait. See below |
 | `0x0201` | none | list of `str`: every dialable address |
 | `0x0202` | none | list of `str`: every address the sockets are bound to, without the peer id |
 | `0x0203` | `chain: bytes, key: bytes` | none; replaces the certificate of setting `0x0205`. -5 without one, -3 for one that can't be used; both keep the old one |
@@ -128,16 +157,51 @@ After an error other than -4, operation `0x0101` returns the reason. After -4 no
 | `0x0703` | none | portable only: the next IP packet to deliver, or empty. Needs room for that packet, for which the MTU is always enough |
 | `0x0704` | UTF-8, a `/tcp` address | portable only: listens on it too, and returns the dialable address, UTF-8, no length before it. Needs `cap >= 512` |
 
+**After `0x0113` the handle only has its last events left, ending with kind 29.** Call `mp_poll_batch` until it returns 0, then `mp_close`. `mp_fd` closes with the endpoint, so remove it from any poller first. Until `mp_close`:
+
+- `mp_poll_batch`, `mp_addr`, `mp_peer_id` and operations `0x0101`, `0x0102` and `0x0703` still work.
+- `mp_consumed` returns 0 and does nothing. `mp_deadline_ms` is 0 while events are left, then -1.
+- Everything else is -1.
+
 ### Events
 
-A configured endpoint has more kinds, and its kind 2 has the protocol's UTF-8 after the first byte. **If the next record is larger than `cap`, `mp_poll_batch` returns -4 and keeps it**: ask `0x0102` for the size. `mp_open` and `mp_open_with` endpoints have only kinds 1 to 8, as above.
+A configured endpoint has more kinds, and its kind 2 has the protocol's UTF-8 after the first byte. **If the next record is larger than `cap`, `mp_poll_batch` returns -4 and keeps it**: ask `0x0102` for the size. `mp_open` and `mp_open_with` endpoints have only kinds 1 to 8, as above, and 29 after operation `0x0113`.
+
+**Kinds 17, 18, 19, 26 and 28 come right before the kind 1 to 8 record about the same thing**, and say more about it.
 
 | Kind | Event | `conn` | `stream` | Payload |
 | --- | --- | --- | --- | --- |
 | 16 | the peer has identified itself | id | 2^64-1 | `peer: str`, list of `str`: its protocols |
+| 17 | why the connection ended; its kind 4 is next. None after `mp_disconnect` | id | 2^64-1 | `u8`: 0 this side closed it; 1 the peer did, then `code: u64`; 2 the peer went silent; 3 it stopped reading; 4 other, then `message: str` |
+| 18 | how a dial ended; its kind 8 is next | id, or 0 when the dial failed | 2^64-1 | `connect id: u64, peer: str, outcome: u8`, and more as below |
+| 19 | one connection to a peer replaced another; the old one's kind 4 and the new one's kind 1 are next | new id | 2^64-1 | `old: u64`, `path` before, `path` now |
+| 20 | what the peer says about itself | id | 2^64-1 | `peer: str`, `identity` |
+| 21 | the peer did not identify itself | id | 2^64-1 | `peer: str, cause: u8`: 0 timed out, 1 could not open a stream, 2 rejected, 3 closed early, 4 malformed |
+| 22 | a ping was answered | id | 2^64-1 | `peer: str, rtt_ms: u64` |
+| 23 | a ping failed | id | 2^64-1 | `peer: str, cause: u8`: 0 timed out, 1 could not open a stream, 2 rejected, 3 the stream closed |
+| 24 | the stream has taken everything `0x0110` held | id | id | empty |
+| 25 | the stream ended with bytes still held | id | id | `unsent: u64` |
+| 26 | the peer stopped reading; a kind 5 is next | id | id | `code: u64` |
+| 27 | a dial that the endpoint started by itself failed | 0 | 2^64-1 | `conn: u64, address: str, reason: str` |
+| 28 | the cause of the kind 5 right after it | as that one | as that one | `kind: u8`: 0 transport, 1 negotiation, 2 Identify, 3 ping, 4 Identify rejected, 5 stream not opened, 6 protocol not supported, 7 other; `peer`: optional `str` |
+| 29 | the endpoint has closed, after `0x0113` | 0 | 2^64-1 | `outcome: u8`: 0 every connection finished, 1 time ran out, 2 the network failed; unfinished connections, a list of `conn: u64, peer`: optional `str`; errors, a list of `str` |
 | 32 | the listen addresses have changed | 0 | 2^64-1 | list of `str`: all of them, as from `0x0201` |
 | 33 | a listener can't accept connections; it keeps trying | 0 | 2^64-1 | `address: str, message: str` |
 | 34 | that listener accepts connections again | 0 | 2^64-1 | `address: str` |
+
+The `outcome` of kind 18:
+
+| Outcome | Meaning |
+| --- | --- |
+| 0 | connected. Then `conn: u64`, `path` |
+| 1 | no usable route. Then `failures` |
+| 2 | every route failed. Then `failures` |
+| 3 | timed out. Then `elapsed_ms: u64`, `failures` |
+| 4 | cancelled with `0x0106` |
+| 5 | connected, but `mp_disconnect` ended the connection before this was read |
+| 6 | any other |
+
+`failures` is two lists, the failed addresses and then the failed relays, both of `address`: optional `str`, `reason: str`.
 
 The high byte of a key or operation names its feature, and so does a kind's block of 16: control `0x01xx` and 16, transport `0x02xx` and 32, NAT and relays `0x03xx` and 48, relay server `0x04xx` and 64, pubsub `0x05xx` and 80, discovery `0x06xx` and 96, portable `0x07xx`.
 
@@ -160,11 +224,9 @@ The high byte of a key or operation names its feature, and so does a kind's bloc
 
 - `u32`: `0x0320` `receive_window`, `0x0321` `max_frame_len`.
 - `u64`: `0x0322` `max_streams`, `0x0323` `max_buffered_send`, `0x0324` `max_total_buffered_send`, `0x0325` `control_stream_reserve`, `0x0326` `max_pending_control`.
-- `u8`: `0x0327` `pq_kex` (0 prefer, 1 require, 2 classical), `0x0328` `pq_auth` (0 prefer, 1 require). Any but 0 has to be the policy of the whole endpoint.
+- `u8`: `0x0327` `pq_kex` (0 prefer, 1 require, 2 classical), `0x0328` `pq_auth` (0 prefer, 1 require). Any but 0 has to equal the policy of the whole endpoint, `0x0105` and `0x0106`.
 
 **A `NatConfig` field needs a relay or an AutoNAT server.** With servers alone, giving any field also takes `reservation_policy` 0. A portable endpoint can't punch holes, so with a relay it needs `dcutr` 0 or `force_relay` 1.
-
-A `path` is a `u8`: 0 direct, 1 direct by hole punching, 2 relayed, and then `relay: str`, the relay's peer id, 255 any other. Only the side that dialed has 1; the other has 0.
 
 | Op | Input | Result |
 | --- | --- | --- |
@@ -193,14 +255,14 @@ These events have `stream` 2^64-1, and `conn` 0 except for kind 55. `peer` is a 
 | 57 | one round of hole punching failed | `id: u64, round: u32, reason: str` |
 | 58 | never sent for now: a dial stays with its relayed connection | `id: u64, peer: str`, `stop` |
 | 59 | never sent for now: no relay led to the peer | `id: u64, peer: str`, `error` |
-| 60 | a direct connection replaced one that a peer made through a relay | `peer: str, old_conn: u64, new_conn: u64` |
+| 60 | a direct connection replaced one that a peer made through a relay. `old_conn` may have had its kind 4 already | `peer: str, old_conn: u64, new_conn: u64` |
 | 61 | this side couldn't send to `target` in one round, which goes on. At most one per round | `peer: str, round: u32, target: str, reason: str` |
 
 What to rely on:
 
 - **Kind 8 stays the one answer to a dial**, `0x0306` included. Kinds 52 to 57 only tell how it goes. Where kind 58 or 59 would come, only kind 8 does: with the relayed connection, or with a message.
 - **A better path is a new connection.** The old one gets a kind 4 and the new one a kind 1; streams don't move. Kind 56 comes after the new one's kind 1, and can come after the dial's kind 8 too, if that settled on the relayed connection.
-- **Don't wait for kind 60.** It is missing when the relayed connection's end is noticed before the direct one, which is common after hole punching. Then only kinds 4 and 1 tell, and `0x0303` gives 0 for the new connection.
+- **Kind 60 comes once per upgrade, and can come after the kind 4 of `old_conn`**: the relayed connection's end is often noticed before the direct one, and the kind still comes if hole punching succeeds in its time. After that a direct connection is a new one like any other, with only its kind 1.
 - **A connection in kinds 54 to 56 and 60 may have ended by the time they are read.** Operation `0x0303` then returns -6. `mp_disconnect` drops a queued kind 55 of its connection, but not kinds 54, 56 and 60.
 - Dials that discovery started have none of kinds 52 to 57.
 
@@ -217,15 +279,15 @@ An `error` is a `u8`, then:
 
 A `stop` is a `u8`, then:
 
-| Stop | Meaning |
-| --- | --- |
-| 0 | the peer never started. Then `budget_ms: u64` |
-| 1 | the peer can't punch holes |
-| 2 | one round's exchange took too long. Then `round: u32, budget_ms: u64` |
-| 3 | all of it took too long. Then `budget_ms: u64` |
-| 4 | every round failed. Then `rounds: u32` |
-| 5 | it could not go on. Then `reason: str` |
-| 255 | any other. Then `reason: str` |
+| Stop | Meaning                                                               |
+| ---- | --------------------------------------------------------------------- |
+| 0    | the peer never started. Then `budget_ms: u64`                         |
+| 1    | the peer can't punch holes                                            |
+| 2    | one round's exchange took too long. Then `round: u32, budget_ms: u64` |
+| 3    | all of it took too long. Then `budget_ms: u64`                        |
+| 4    | every round failed. Then `rounds: u32`                                |
+| 5    | it could not go on. Then `reason: str`                                |
+| 255  | any other. Then `reason: str`                                         |
 
 ### Relay server
 
@@ -296,15 +358,15 @@ These events have `conn` 0 and `stream` 2^64-1. Peers are peer ids. `source` ask
 
 **A refusal is a result too, not a negative code:** `code: u8, reason: str`, with a code other than 0. Nothing has changed then.
 
-| Code | Meaning |
-| --- | --- |
-| 1 | Gossipsub is off |
-| 2 | the topic is reserved for peer discovery |
-| 3 | the topic is empty |
-| 4 | the topic is over 1024 bytes |
-| 5 | the message, with its topic, author and signature, is over 64 KiB |
-| 6 | too many messages wait for one of the peers: poll, then publish again |
-| 7 | signing failed |
+| Code | Meaning                                                               |
+| ---- | --------------------------------------------------------------------- |
+| 1    | Gossipsub is off                                                      |
+| 2    | the topic is reserved for peer discovery                              |
+| 3    | the topic is empty                                                    |
+| 4    | the topic is over 1024 bytes                                          |
+| 5    | the message, with its topic, author and signature, is over 64 KiB     |
+| 6    | too many messages wait for one of the peers: poll, then publish again |
+| 7    | signing failed                                                        |
 
 These events have `conn` 0 and `stream` 2^64-1. Peers are peer ids.
 
@@ -364,6 +426,6 @@ These events have `conn` 0 and `stream` 2^64-1. `source` is a `u8`: 0 for a sign
 
 A portable endpoint has no sockets: TCP runs over IP packets that the caller moves, on a clock that the caller sets. It belongs to the thread that opened it, and ends with it. `mp_fd` is -5. On any other thread every call is -8.
 
-To drive it, set the clock, hand over what arrived, call `mp_poll_batch` until it returns 0, take every packet, then ask `mp_deadline_ms`, which counts from the clock last set; 0 means start again at once. While the queue of packets to take is full, the endpoint can neither send nor receive. `mp_close` loses the packets not taken, so to tell peers `mp_disconnect` each connection first, then poll and deliver the packets.
+To drive it, set the clock, hand over what arrived, call `mp_poll_batch` until it returns 0, take every packet, then ask `mp_deadline_ms`, which counts from the clock last set; 0 means start again at once. While the queue of packets to take is full, the endpoint can neither send nor receive. `mp_close` loses the packets not taken, so peers aren't told. To tell them, take the waiting packets, close with operation `0x0113`, then deliver every packet that `0x0703` still returns; packets that don't fit in the queue are never sent. Its kind 29 has outcome 0 when every connection was closed here, not when the peers know, and 1 when something could not close at once, such as a dial under way. To learn that the peers know, `mp_disconnect` each connection first, and go on until its kind 4.
 
-Without a `0x0201`, a `/tcp` address of its own, it can only dial: `mp_addr` is empty, and `0x0201` as an operation is -5 until `0x0704` adds one. `mp_addr` keeps returning the first address it was opened with; `0x0201` as an operation returns all of them. TCP limits (`0x0204`) apply, with a default Yamux `receive_window` of 256 KiB, and so do those of relayed connections (`0x0320`–`0x0328`). There is no QUIC, so `0x0202`, `0x0203` and `0x0205` are -3, as are a relay server's announced addresses and mesh.
+Without a `0x0201`, a `/tcp` address of its own, it can only dial: `mp_addr` is empty, and `0x0201` as an operation is -5 until `0x0704` adds one. `mp_addr` never has an address that `0x0704` added, so there it stays empty; `0x0201` as an operation returns all of them. TCP limits (`0x0204`) apply, with a default Yamux `receive_window` of 256 KiB, and so do those of relayed connections (`0x0320`–`0x0328`). There is no QUIC, so `0x0202`, `0x0203` and `0x0205` are -3, as are a relay server's announced addresses and mesh.

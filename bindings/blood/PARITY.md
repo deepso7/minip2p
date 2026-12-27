@@ -1,6 +1,6 @@
 # Blood and Rust endpoint parity
 
-What the Blood package offers of the public Rust API in `crates/minip2p`, as of v0.17.1. `bun scripts/check-invariants.ts` checks it in CI against the source, with every Cargo feature counted:
+What the Blood package offers of the public Rust API in `crates/minip2p`. `bun scripts/check-invariants.ts` checks it in CI against the source, with every Cargo feature counted:
 
 - Every name the Rust crate exports, and every public method and trait impl of `Endpoint` and `EndpointBuilder` on each platform, has exactly one row. Adding one to Rust without a row fails.
 - A `covered` or `partial` type also needs its public fields and variants listed, and so does a `covered` or `partial` variant its fields.
@@ -24,18 +24,30 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 
 | Rust | Blood | Status | Notes |
 | --- | --- | --- | --- |
-| `Endpoint` | `Endpoint` | partial | See each method's row |
+| `Endpoint` | `Endpoint` | covered | See each method's row |
 | `EndpointBuilder<Std>::bind` | `Endpoint.{open, open_with, open_config}` | covered |  |
-| `EndpointBuilder`, `Endpoint<Std>::builder` | `Config`, `Config.new` | partial | See each method's row |
+| `EndpointBuilder`, `Endpoint<Std>::builder` | `Config`, `Config.new` | covered | See each method's row |
 | `EndpointBuilder<Std>: Default` | `Endpoint.open` | equivalent | Same as `builder()` |
-| `EndpointBuilder<Std>::identity` | `Endpoint.open_with`, `Config.with_seed` | partial | Ed25519 seeds only |
-| `Ed25519Keypair`, `Keypair` | `SEED_BYTES`, `Endpoint.open_with` | partial | Passed as a seed; no signing or key type of its own |
-| `Keypair::Ed25519` | `Endpoint.open_with` | covered |  |
-| `Keypair::HybridEd25519MlDsa65`, `HybridKeypair` |  | gap | Post-quantum identities |
+| `EndpointBuilder<Std>::identity` | `Endpoint.open_with`, `Config.{with_seed, with_hybrid_seed, with_keypair}` | covered |  |
+| `Ed25519Keypair`, `HybridKeypair`, `Keypair` | `SEED_BYTES`, `HYBRID_SEED_BYTES`, `Config.{with_seed, with_hybrid_seed, with_keypair}` | partial | Passed as bytes. No key type, so no signing, and a fresh key can't be read back |
+| `Keypair::{Ed25519, HybridEd25519MlDsa65}` | `Config.{with_seed, with_hybrid_seed, with_keypair}` | covered |  |
+| `EndpointBuilder::pq_kex_policy`, `PqKexPolicy`, `PqKexPolicy::{Prefer, Require, Classical}` | `Config.with_key_exchange`, `KeyExchange`, `KeyExchange.{PreferPostQuantum, RequirePostQuantum, Classical}` | covered |  |
+| `EndpointBuilder::pq_auth_policy`, `PqAuthPolicy`, `PqAuthPolicy::{Prefer, Require}` | `Config.with_post_quantum_peers_only` | covered | `Prefer` without it. As in Rust, `Require` needs a required key exchange and a post-quantum key, which only a portable endpoint has to be given |
+| `EndpointBuilder::agent_version` | `Config.with_agent_version` | covered |  |
+| `EndpointBuilder::timeouts`, `SwarmTimeouts`, `SwarmTimeouts.{negotiation_ms, identify_ms, ping_ms}` | `Config.with_timeouts`, `Timeouts`, `Timeouts.{negotiation_ms, identify_ms, ping_ms}` | covered |  |
+| `IDENTIFY_TIMEOUT_MS`, `OUTBOUND_NEGOTIATION_TIMEOUT_MS` | `DEFAULT_TIMEOUTS` | equivalent | Its fields |
+| `EndpointBuilder::connect_deadline` | `Config.with_connect_deadline` | covered |  |
+| `EndpointBuilder::simultaneous_dial_window` | `Config.with_simultaneous_dial_window` | covered |  |
+| `EndpointBuilder::write_budget`, `DEFAULT_WRITE_BUDGET` | `Config.with_write_budget`, `DEFAULT_WRITE_BUDGET` | covered |  |
+| `InvalidLimit`, `PqPolicyError` | `ConfigError` | equivalent | `Reason.InvalidArgument` with the same words |
 | `Endpoint: Drop` | `Endpoint.close` | covered |  |
-| `Endpoint::close`, `Endpoint<Std>::close_within`, `CloseReport`, `CloseOutcome`, `DEFAULT_CLOSE_TIMEOUT` |  | gap | `Endpoint.close` drops the endpoint: no wait for teardown, no report |
-| `EndpointBuilder::{pq_kex_policy, pq_auth_policy}`, `PqKexPolicy`, `PqAuthPolicy`, `PqPolicyError` |  | gap | Post-quantum policy |
-| `EndpointBuilder::{agent_version, timeouts, connect_deadline, simultaneous_dial_window, write_budget}`, `SwarmTimeouts`, `IDENTIFY_TIMEOUT_MS`, `OUTBOUND_NEGOTIATION_TIMEOUT_MS`, `DEFAULT_WRITE_BUDGET`, `InvalidLimit` |  | gap | Tuning |
+| `Endpoint<Std>::close_within` | `Endpoint.close_within`, `Closing`, `Closing.{poll, close}` | covered |  |
+| `Endpoint::close` | `Endpoint.close_within`, `PortableEndpoint.close_with_report`, `PortableClosing`, `PortableClosing.{poll, take_packet, close}` | equivalent | With `DEFAULT_CLOSE_TIMEOUT_MS`, or on a portable endpoint without waiting. Blood's `Endpoint.close` is Rust's `Drop` |
+| `DEFAULT_CLOSE_TIMEOUT` | `DEFAULT_CLOSE_TIMEOUT_MS` | covered |  |
+| `CloseReport`, `CloseReport.{outcome, unfinished}` | `ControlEvent.Closed`, `ControlEvent.Closed.report`, `CloseReport`, `CloseReport.{outcome, unfinished}`, `Unfinished`, `Unfinished.{next, len}`, `UnfinishedConn`, `UnfinishedConn.{conn, peer}` | covered |  |
+| `CloseReport.events` | `Closing.poll`, `PortableClosing.poll` | equivalent | They come in batches, before the report |
+| `CloseReport.errors` | `CloseReport.errors` | partial | Text only |
+| `CloseOutcome`, `CloseOutcome::{Drained, DeadlineExpired, Failed}` | `CloseOutcome`, `CloseOutcome.{Drained, DeadlineExpired, Failed}` | covered |  |
 
 ## Addresses and transports
 
@@ -48,9 +60,9 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `Endpoint::bound_addresses` | `Endpoint.bound_addrs` | covered |  |
 | `Endpoint<Std>::listen`, `Endpoint::peer_id` | `Endpoint.addr` | equivalent | The local peer id is the address's `/p2p` part |
 | `Multiaddr`, `PeerAddr`, `PeerId` | `Endpoint.{open_with, addr, connect, peer_id}` | equivalent | Text |
-| `MultiaddrError`, `PeerAddrError` | `Reason.InvalidArgument` | equivalent | Text goes in, so parsing fails in the call that takes it |
+| `MultiaddrError`, `PeerAddrError` | `Reason.InvalidArgument`, `ConfigError` | equivalent | Text goes in, so parsing fails in the call that takes it |
 | `Protocol`, `TransportKind` |  | n/a | Parts of a parsed address; Blood has text |
-| `Endpoint::set_external_addresses` |  | gap |  |
+| `Endpoint::set_external_addresses` | `Endpoint.set_external_addrs` | covered |  |
 | `EndpointEvent::ListenAddressesChanged`, `EndpointEvent::ListenAddressesChanged.addrs` | `TransportEvent.ListenAddressesChanged`, `TransportEvent.ListenAddressesChanged.addrs` | covered |  |
 | `EndpointEvent::ListenerError`, `EndpointEvent::ListenerError.addr` | `TransportEvent.ListenerFailed`, `TransportEvent.ListenerFailed.addr` | covered |  |
 | `EndpointEvent::ListenerError.error` | `TransportEvent.ListenerFailed.message` | partial | Text only |
@@ -60,7 +72,8 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `CongestionController`, `CongestionController::{Cubic, NewReno, Bbr}` | `CongestionController`, `CongestionController.{Cubic, NewReno, Bbr}` | covered |  |
 | `EndpointBuilder<Std>::tcp_config`, `TcpConfig` | `Config.with_tcp_config`, `TcpConfig` | covered | Unset fields keep the defaults of `TcpConfig::std_default` |
 | `TcpConfig.{max_connections, handshake_timeout_ms, max_buffered_send, send_stall_timeout_ms, yamux}` | `TcpConfig.{max_connections, handshake_timeout_ms, max_buffered_send, send_stall_timeout_ms, yamux}` | covered |  |
-| `TcpConfig.{namespace, pq_kex, pq_auth}` |  | n/a | The namespace only matters to transports built by hand; the others must equal the endpoint's own policy |
+| `TcpConfig.namespace` |  | n/a | Only matters to transports built by hand |
+| `TcpConfig.{pq_kex, pq_auth}` | `Config.{with_key_exchange, with_post_quantum_peers_only}` | equivalent | They follow the endpoint's own policy, and may not differ from it |
 | `YamuxConfig`, `YamuxConfig.{receive_window, max_frame_len, max_streams, max_buffered_send, max_total_buffered_send, control_stream_reserve, max_pending_control}` | `YamuxConfig`, `YamuxConfig.{receive_window, max_frame_len, max_streams, max_buffered_send, max_total_buffered_send, control_stream_reserve, max_pending_control}` | covered |  |
 | `EndpointBuilder<Std>::webtransport_certificate_pem` | `Config.with_webtransport_certificate` | covered |  |
 | `Endpoint<Std>::set_webtransport_certificate_pem` | `Endpoint.set_webtransport_certificate` | covered |  |
@@ -70,50 +83,56 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 
 | Rust | Blood | Status | Notes |
 | --- | --- | --- | --- |
-| `Endpoint::connect`, `ConnectTarget` | `Endpoint.{connect, connect_peer}` | partial | One address or a bare peer id; no list of addresses |
-| `ConnectTargetError` |  | gap | Comes with address lists |
-| `ConnectId`, `EndpointEvent::ConnectSettled.connect_id` | `ConnectId`, `Event.ConnectSettled.id` | covered |  |
-| `Endpoint::cancel_connect`, `ConnectOutcome::Cancelled` |  | gap |  |
-| `EndpointEvent::ConnectSettled`, `EndpointEvent::ConnectSettled.outcome`, `ConnectOutcome` | `Event.ConnectSettled` | partial | No peer id, path or typed failure |
-| `EndpointEvent::ConnectSettled.peer_id` |  | gap | The caller knows whom it dialed |
-| `ConnectOutcome::Connected` | `Event.ConnectSettled.conn` | partial | No path; `Endpoint.path` has it |
-| `ConnectOutcome::Connected.conn_id` | `Event.ConnectSettled.conn` | covered |  |
-| `ConnectOutcome::Failed` | `Event.ConnectSettled.message` | partial | Text only |
-| `ConnectFailure`, `CandidateFailure`, `RelayFailure` |  | gap | Only as text in `Event.ConnectSettled.message` |
+| `Endpoint::connect`, `ConnectTarget` | `Endpoint.{connect, connect_any, connect_peer}` | covered | An address, several of one peer, or a bare peer id |
+| `ConnectTargetError` | `Reason.InvalidArgument`, `Endpoint.last_error` | equivalent | The same words |
+| `ConnectId` | `ConnectId` | covered |  |
+| `Endpoint::cancel_connect` | `Endpoint.cancel_connect` | covered |  |
+| `EndpointEvent::ConnectSettled`, `EndpointEvent::ConnectSettled.{connect_id, peer_id, outcome}` | `Event.ConnectSettled`, `Event.ConnectSettled.{id, conn, message}`, `ControlEvent.DialSettled`, `ControlEvent.DialSettled.{id, peer, outcome}` | covered | Only `ControlEvent` has the peer, the path and the typed failure |
+| `ConnectOutcome`, `ConnectOutcome::{Connected, Cancelled}`, `ConnectOutcome::Connected.{conn_id, path}` | `DialOutcome`, `DialOutcome.{Connected, Cancelled}`, `DialOutcome.Connected.{conn, path}` | covered |  |
+| `ConnectOutcome::Failed`, `ConnectFailure`, `ConnectFailure::{NoUsableRoute, AllRoutesFailed, Timeout}` | `DialOutcome.{NoRoute, Failed, TimedOut}` | covered | One flat enum |
+| `ConnectFailure::{NoUsableRoute.candidates, NoUsableRoute.relays, AllRoutesFailed.candidates, AllRoutesFailed.relays, Timeout.elapsed_ms, Timeout.candidates, Timeout.relays}` | `DialOutcome.{NoRoute.candidates, NoRoute.relays, Failed.candidates, Failed.relays, TimedOut.elapsed_ms, TimedOut.candidates, TimedOut.relays}` | covered |  |
+| `CandidateFailure`, `CandidateFailure.{addr, reason}`, `RelayFailure`, `RelayFailure.{relay, reason}` | `RouteFailures`, `RouteFailures.{next, len}`, `RouteFailure`, `RouteFailure.{addr, reason}` | covered |  |
 | `Path`, `Path::{Direct, Punched, Relayed}`, `Path::Relayed.relay` | `Path`, `Path.{Direct, Punched, Relayed, Relayed.relay, Unknown}` | covered |  |
 | `Endpoint::path` | `Endpoint.path_to` | covered |  |
-| `ConnectionInfo.path` | `Endpoint.path` | covered |  |
-| `ConnectOutcome::Connected.path` | `Endpoint.path` | equivalent | Asked for afterwards, while the connection lasts |
 | `ConnectionId` | `StreamKey.conn` | equivalent | A `u64` |
 | `EndpointEvent::ConnectionEstablished`, `EndpointEvent::ConnectionEstablished.{peer_id, conn_id}` | `Event.Connected`, `Event.Connected.conn`, `Endpoint.peer_id` | covered |  |
-| `EndpointEvent::ConnectionClosed` | `Event.ConnClosed` | partial | No reason |
-| `EndpointEvent::ConnectionClosed.{peer_id, conn_id}` | `Event.ConnClosed.conn`, `Endpoint.peer_id` | covered |  |
-| `EndpointEvent::ConnectionClosed.reason`, `ConnectionCloseReason` |  | gap |  |
-| `EndpointEvent::ConnectionReplaced` | `Event.{ConnClosed, Connected}` | partial | Reported as an end and a start; no paths |
-| `EndpointEvent::ConnectionReplaced.{peer_id, old, new}` | `Event.ConnClosed.conn`, `Event.Connected.conn`, `Endpoint.peer_id` | covered |  |
-| `EndpointEvent::ConnectionReplaced.new_path` | `Endpoint.path` | equivalent | Asked for afterwards, while the connection lasts |
-| `EndpointEvent::ConnectionReplaced.old_path` |  | gap | Only `NatEvent.PathUpgraded.from` names one |
-| `Endpoint::connection_info`, `ConnectionInfo` | `Endpoint.{peer_id, path}` | partial | Only whose connection it is, and its path |
-| `ConnectionInfo.{peer_id, conn_id}` | `Endpoint.peer_id` | covered |  |
-| `ConnectionInfo.{remote_addr, ready_protocols}`, `Endpoint::{connection_id, connection_remote_addr, connected_peers, stats}`, `EndpointStats` |  | gap |  |
+| `EndpointEvent::ConnectionClosed`, `EndpointEvent::ConnectionClosed.{peer_id, conn_id, reason}` | `Event.ConnClosed`, `Event.ConnClosed.conn`, `Endpoint.peer_id`, `ControlEvent.ConnClosing`, `ControlEvent.ConnClosing.{conn, reason}` | covered | No reason after `Endpoint.disconnect`, where the caller knows it |
+| `ConnectionCloseReason`, `ConnectionCloseReason::{Local, Remote, TimedOut, Stalled, Error}`, `ConnectionCloseReason::Remote.code` | `CloseReason`, `CloseReason.{Local, Remote, Remote.code, TimedOut, Stalled, Failed, Failed.message}` | covered |  |
+| `EndpointEvent::ConnectionReplaced`, `EndpointEvent::ConnectionReplaced.{peer_id, old, new, old_path, new_path}` | `ControlEvent.ConnReplaced`, `ControlEvent.ConnReplaced.{old, new, old_path, new_path}`, `Endpoint.peer_id` | covered | Followed by the end of the old connection and the start of the new one |
+| `Endpoint::connection_info`, `ConnectionInfo`, `ConnectionInfo.{peer_id, conn_id, remote_addr, path, ready_protocols}` | `Endpoint.{conn_info, peer_id, path}`, `ConnInfo`, `ConnInfo.{peer, remote_addr, path, protocols}` | covered | The caller has the connection's id |
+| `Endpoint::connection_remote_addr` | `Endpoint.conn_info` | equivalent | `ConnInfo.remote_addr` |
+| `Endpoint::connection_id` | `Endpoint.conn_of` | covered |  |
+| `Endpoint::connected_peers` | `Endpoint.peers` | covered |  |
+| `Endpoint::stats`, `EndpointStats`, `EndpointStats.{connected_peers, ready_peers, bound_addresses}` | `Endpoint.stats`, `Stats`, `Stats.{connected_peers, ready_peers, bound_addrs}` | covered |  |
 | `Endpoint::disconnect` | `Endpoint.disconnect` | covered | By connection rather than peer |
-| `EndpointEvent::DialFailed` |  | gap | Only relay and AutoNAT dials cause it |
+| `EndpointEvent::DialFailed`, `EndpointEvent::DialFailed.{conn_id, addr, reason}` | `ControlEvent.OwnDialFailed`, `ControlEvent.OwnDialFailed.{conn, addr, reason}` | covered | Only relay and AutoNAT dials cause it |
 | `Endpoint::resume` | `Endpoint.resume` | covered |  |
 
 ## Identify and ping
 
 | Rust | Blood | Status | Notes |
 | --- | --- | --- | --- |
-| `Endpoint::{is_peer_ready, peer_readiness, peer_info}`, `EndpointEvent::{IdentifyReceived, IdentifyFailed}`, `IdentifyMessage`, `IdentifyFailure` |  | gap |  |
+| `Endpoint::{peer_readiness, peer_info}` | `Endpoint.peer_info`, `PeerInfo`, `PeerInfo.{ready, identity}` | covered |  |
+| `Endpoint::is_peer_ready` | `Endpoint.peer_info` | equivalent | Whether `PeerInfo.ready` is there |
 | `EndpointEvent::PeerReady`, `EndpointEvent::PeerReady.{peer_id, conn_id, protocols}` | `ControlEvent.PeerReady`, `ControlEvent.PeerReady.{peer, conn, protocols}` | covered |  |
-| `Endpoint::ping`, `EndpointEvent::{PingRttMeasured, PingFailed}`, `PingFailure` |  | gap |  |
+| `EndpointEvent::IdentifyReceived`, `EndpointEvent::IdentifyReceived.{peer_id, conn_id, info}` | `ControlEvent.Identified`, `ControlEvent.Identified.{peer, conn, identity}` | covered |  |
+| `IdentifyMessage`, `IdentifyMessage.{protocol_version, agent_version, public_key, observed_addr, listen_addrs, protocols}` | `Identity`, `Identity.{protocol_version, agent_version, public_key, observed_addr, listen_addrs, protocols}` | covered | Addresses as text, without those that don't parse |
+| `EndpointEvent::IdentifyFailed`, `EndpointEvent::IdentifyFailed.{peer_id, conn_id, cause}` | `ControlEvent.IdentifyFailed`, `ControlEvent.IdentifyFailed.{peer, conn, cause}` | covered |  |
+| `IdentifyFailure`, `IdentifyFailure::{TimedOut, OpenFailed, Rejected, ClosedEarly, Malformed}` | `IdentifyFailure`, `IdentifyFailure.{TimedOut, OpenFailed, Rejected, ClosedEarly, Malformed}` | covered |  |
+| `Endpoint::ping` | `Endpoint.ping` | covered |  |
+| `EndpointEvent::PingRttMeasured`, `EndpointEvent::PingRttMeasured.{peer_id, conn_id, rtt_ms}` | `ControlEvent.Pong`, `ControlEvent.Pong.{peer, conn, rtt_ms}` | covered |  |
+| `EndpointEvent::PingFailed`, `EndpointEvent::PingFailed.{peer_id, conn_id, cause}` | `ControlEvent.PingFailed`, `ControlEvent.PingFailed.{peer, conn, cause}` | covered |  |
+| `PingFailure`, `PingFailure::{TimedOut, OpenFailed, Rejected, StreamClosed}` | `PingFailure`, `PingFailure.{TimedOut, OpenFailed, Rejected, StreamClosed}` | covered |  |
 
 ## Protocols and streams
 
 | Rust | Blood | Status | Notes |
 | --- | --- | --- | --- |
 | `EndpointBuilder::manual_ack_protocol` | `Endpoint.open_with`, `Config.with_protocol` | covered |  |
-| `EndpointBuilder::{protocol, protocol_with_inbound_limit}`, `Endpoint::{add_protocol, add_manual_ack_protocol, protocol_id, protocol_name}`, `ProtocolId`, `ProtocolRef`, `RESERVED_PROTOCOL_IDS`, `EndpointEvent::StreamReady.protocol` |  | gap | Adding protocols later, inbound limits, automatic acknowledgement, protocol handles |
+| `EndpointBuilder::{protocol, protocol_with_inbound_limit}` | `Config.with_protocol_options`, `Credit`, `Credit.{Automatic, Manual}` | covered |  |
+| `Endpoint::{add_protocol, add_manual_ack_protocol}` | `Endpoint.add_protocol` | covered |  |
+| `Endpoint::{protocol_id, protocol_name}`, `ProtocolId`, `ProtocolRef`, `EndpointEvent::StreamReady.protocol` |  | n/a | Handles that save comparing text; Blood names protocols |
+| `RESERVED_PROTOCOL_IDS` |  | gap | Using one is refused, but there is no list |
 | `Endpoint::open_stream` | `Endpoint.{open_stream, open_stream_on}` | covered |  |
 | `StreamKey` | `StreamKey` | covered |  |
 | `StreamId` | `StreamKey.stream` | equivalent | A `u64` |
@@ -123,16 +142,20 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `Endpoint::try_send_slice` | `Endpoint.send` | covered |  |
 | `Endpoint::try_send_stream`, `SendOutcome` | `Endpoint.send` | equivalent | Returns the accepted length |
 | `EndpointEvent::StreamWritable`, `EndpointEvent::StreamWritable.{peer_id, stream}` | `Event.Writable`, `Event.Writable.key`, `Endpoint.peer_id` | covered |  |
-| `Endpoint::{send_stream, is_write_pending, is_write_closing, queued_write_bytes}`, `SendError`, `EndpointEvent::{StreamWriteAccepted, StreamWriteAborted}` |  | gap | The endpoint's own write queue |
+| `Endpoint::send_stream`, `SendError`, `SendError::{OverBudget, TooLarge, Closing}`, `SendError::{OverBudget.available, TooLarge.budget}` | `Endpoint.send_queued`, `Queued`, `Queued.{Taken, OverBudget, OverBudget.available, TooLarge, TooLarge.budget, Finishing}` | covered |  |
+| `SendError::{OverBudget.unsent, TooLarge.unsent, Closing.stream, Closing.unsent}` | `Endpoint.send_queued` | equivalent | The caller still has what it passed |
+| `SendError::Driver` | `Error.Native`, `Endpoint.last_error` | equivalent | As every other failure |
+| `Endpoint::{is_write_pending, is_write_closing}` | `Endpoint.write_state`, `WriteState`, `WriteState.{pending, finishing}` | covered |  |
+| `Endpoint::queued_write_bytes` | `Endpoint.queued_bytes` | covered |  |
+| `EndpointEvent::StreamWriteAccepted`, `EndpointEvent::StreamWriteAccepted.{peer_id, stream}` | `ControlEvent.WriteAccepted`, `ControlEvent.WriteAccepted.key`, `Endpoint.peer_id` | covered |  |
+| `EndpointEvent::StreamWriteAborted`, `EndpointEvent::StreamWriteAborted.{peer_id, stream, unsent}` | `ControlEvent.WriteAborted`, `ControlEvent.WriteAborted.{key, unsent}`, `Endpoint.peer_id` | covered |  |
 | `Endpoint::has_pending_writes` | `Endpoint.has_pending` | covered |  |
 | `EndpointEvent::StreamData`, `EndpointEvent::StreamData.{peer_id, stream, data}` | `Event.Data`, `Event.Data.{key, payload}`, `Endpoint.peer_id` | covered |  |
 | `Bytes` | `Event.Data.payload` | equivalent | Borrowed from the batch |
 | `Endpoint::stream_consumed` | `Endpoint.consumed` | covered |  |
 | `Endpoint::close_stream_write` | `Endpoint.finish` | covered |  |
 | `EndpointEvent::StreamRemoteWriteClosed`, `EndpointEvent::StreamRemoteWriteClosed.{peer_id, stream}` | `Event.RemoteFinished`, `Event.RemoteFinished.key`, `Endpoint.peer_id` | covered |  |
-| `EndpointEvent::StreamWriteStopped` | `Event.Failed` | partial | Looks like any other failure |
-| `EndpointEvent::StreamWriteStopped.{peer_id, stream}` | `Event.Failed.{conn, stream}`, `Endpoint.peer_id` | covered |  |
-| `EndpointEvent::StreamWriteStopped.error_code` | `Event.Failed.message` | partial | Only inside the text |
+| `EndpointEvent::StreamWriteStopped`, `EndpointEvent::StreamWriteStopped.{peer_id, stream, error_code}` | `ControlEvent.WriteStopped`, `ControlEvent.WriteStopped.{key, code}`, `Endpoint.peer_id` | covered | `Event.Failed` with the same in words follows |
 | `EndpointEvent::StreamClosed`, `EndpointEvent::StreamClosed.{peer_id, stream}` | `Event.StreamClosed`, `Event.StreamClosed.key`, `Endpoint.peer_id` | covered |  |
 | `Endpoint::abandon_stream` | `Endpoint.reset` | covered |  |
 | `Endpoint::reset_stream` | `Endpoint.reset` | equivalent | Also drops the stream's queued events |
@@ -142,7 +165,7 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | Rust | Blood | Status | Notes |
 | --- | --- | --- | --- |
 | `Endpoint::poll` | `Endpoint.poll`, `Batch`, `Batch.{with_capacity, events}`, `Events`, `Events.next` | covered |  |
-| `EndpointEvent` | `Event` | partial | See each event's row |
+| `EndpointEvent` | `EndpointEvent`, `Event` | partial | All but the typed `ListenerError.error`. See each event's row |
 | `Endpoint<Std>::poll_timeout` | `Endpoint.timeout_ns` | covered |  |
 | `Endpoint<Std>: AsRawFd` | `Endpoint.{register, deregister}` | covered |  |
 | `Endpoint<Std>::{wait, wait_handle}`, `EndpointWaitOutcome`, `WaitDeadline`, `WaitHandle` | `Endpoint.{register, poll, timeout_ns}` | equivalent | The caller waits on `std.sys.Poll`, and wakes it with `Poller.waker` |
@@ -152,17 +175,18 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 
 | Rust | Blood | Status | Notes |
 | --- | --- | --- | --- |
-| `BindError` | `Error.OpenFailed`, `Reason.{InvalidArgument, Refused}` | partial | Only its class |
-| `BindError::{Options, Swarm}` | `Reason.InvalidArgument` | partial | No detail |
-| `BindError::{Entropy, NatConfig, Discovery, RelayServer, RelayServerAnnounce, Gossipsub, Mdns, MdnsSocket, Quic, RelayMesh, Signing, Listen, ReadinessPoll, Invariant}`, `EndpointOptionsError`, `IpFamily`, `QuicBindError` |  | gap | All look like `Reason.Refused`, or `Reason.InvalidArgument` for the options |
-| `DriverError` | `Reason.{Refused, Gone, DriveFailed}` | partial | Only its class |
-| `DriverError::{Transport, Swarm}` | `Reason.{Refused, Gone, DriveFailed}` | partial | No detail |
-| `DriverError::{Full, Invariant, EventBacklogExceeded, Entropy}`, `SwarmError`, `TransportError`, `IoErrorKind` |  | gap | No typed detail |
+| `BindError` | `Error.OpenFailed`, `ConfigError`, `ConfigError.{reason, message}` | partial | Its class and words, but no variants |
+| `BindError::{Options, Swarm, Entropy, NatConfig, Discovery, RelayServer, RelayServerAnnounce, Gossipsub, Mdns, MdnsSocket, Quic, RelayMesh, Signing, Listen, ReadinessPoll, Invariant}`, `BindError::{ReadinessPoll.operation, ReadinessPoll.kind, ReadinessPoll.detail, Invariant.reason}` | `ConfigError.message` | partial | Only in words |
+| `EndpointOptionsError`, `IpFamily`, `QuicBindError` | `ConfigError` | equivalent | The same words; `Reason.Refused` where the system said no, else `Reason.InvalidArgument` |
+| `DriverError` | `Error.Native`, `Reason.{Refused, Gone, DriveFailed}`, `Endpoint.last_error` | partial | Its class. The words too, but not for the functions that `Endpoint.open` endpoints have, such as `connect`, `send` and `poll` |
+| `DriverError::Full` | `Endpoint.send` | equivalent | Returns the accepted length |
+| `DriverError::{Transport, Swarm, Invariant, Entropy}`, `DriverError::Invariant.reason` | `Reason.{Refused, Gone, DriveFailed}`, `Endpoint.last_error` | partial | As `DriverError` |
+| `DriverError::EventBacklogExceeded` |  | n/a | Only `Swarm::run_until` returns it |
+| `SwarmError`, `TransportError`, `IoErrorKind` |  | gap | No typed detail, only what `DriverError` has |
 | `Error` |  | n/a | Another name for `DriverError` |
-| `EndpointEvent::Error`, `SwarmRuntimeError` | `Event.Failed` | partial | No kind or peer id |
-| `SwarmRuntimeError.{conn_id, stream_id, detail}` | `Event.Failed.{conn, stream, message}` | covered |  |
-| `SwarmRuntimeError.{kind, peer_id}`, `SwarmErrorKind` |  | gap |  |
-| `SignError` |  | gap | Comes with signing and publishing |
+| `EndpointEvent::Error`, `SwarmRuntimeError`, `SwarmRuntimeError.{kind, peer_id, conn_id, stream_id, detail}` | `Event.Failed`, `Event.Failed.{conn, stream, message}`, `ControlEvent.FailureCause`, `ControlEvent.FailureCause.{conn, stream, kind, peer}` | covered | The cause comes right before the message |
+| `SwarmErrorKind`, `SwarmErrorKind::{Transport, Multistream, Identify, Ping, IdentifyStreamRejected, OpenStreamFailed, UnsupportedProtocol}` | `FailureKind`, `FailureKind.{Transport, Negotiation, Identify, Ping, IdentifyRejected, OpenStream, UnsupportedProtocol}` | covered |  |
+| `SignError` | `GossipsubError.Signing`, `ConfigError` | equivalent | In words |
 
 ## NAT traversal and relay client
 
@@ -176,7 +200,7 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `NatConfigError` | `ConfigError` | equivalent | `Reason.InvalidArgument` with the same words |
 | `EndpointBuilder<Std>::circuit_limits`, `CircuitLimits` | `Config.with_circuit_limit`, `CircuitLimit` | covered | One limit at a time |
 | `CircuitLimits.yamux` | `CircuitLimit.{ReceiveWindow, MaxFrame, MaxStreams, MaxBufferedSend, MaxTotalBufferedSend, ControlStreamReserve, MaxPendingControl}` | covered |  |
-| `CircuitLimits.{pq_kex, pq_auth}` | `CircuitLimit.{KeyExchange, Authentication}`, `CircuitKeyExchange`, `CircuitKeyExchange.{Prefer, Require, Classical}`, `CircuitAuthentication`, `CircuitAuthentication.{Prefer, Require}` | partial | Any but `Prefer` has to match the policy of the whole endpoint, which Blood can't set yet |
+| `CircuitLimits.{pq_kex, pq_auth}` | `CircuitLimit.{KeyExchange, Authentication}`, `CircuitKeyExchange`, `CircuitKeyExchange.{Prefer, Require, Classical}`, `CircuitAuthentication`, `CircuitAuthentication.{Prefer, Require}` | covered | Any but `Prefer` has to match the policy of the whole endpoint |
 | `Endpoint::reachability` | `Endpoint.reachability` | covered |  |
 | `ReachabilityState`, `ReachabilityState::{Unknown, Public, Private}` | `Reachability`, `Reachability.{Unknown, Public, Private}` | covered |  |
 | `Endpoint::active_reservation` | `Endpoint.active_reservation` | covered |  |
@@ -194,7 +218,7 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `NatEvent::HolePunchFailed`, `NatEvent::HolePunchFailed.{connect_id, attempt, reason}` | `NatEvent.HolePunchFailed`, `NatEvent.HolePunchFailed.{id, round, reason}` | covered |  |
 | `NatEvent::FellBackToRelay`, `NatEvent::FellBackToRelay.{connect_id, peer, reason}` | `NatEvent.FellBackToRelay`, `NatEvent.FellBackToRelay.{id, peer, stop}` | covered | Neither endpoint delivers it for now: `Event.ConnectSettled` says so instead |
 | `NatEvent::ConnectFailed`, `NatEvent::ConnectFailed.{connect_id, peer, error}` | `NatEvent.ConnectFailed`, `NatEvent.ConnectFailed.{id, peer, error}` | covered | Neither endpoint delivers it for now: `Event.ConnectSettled` says so instead |
-| `NatEvent::InboundDirectUpgrade`, `NatEvent::InboundDirectUpgrade.{peer, old_conn_id, new_conn_id}` | `NatEvent.InboundDirectUpgrade`, `NatEvent.InboundDirectUpgrade.{peer, old_conn, new_conn}` | covered | Neither endpoint delivers it when the relayed connection's end is noticed first |
+| `NatEvent::InboundDirectUpgrade`, `NatEvent::InboundDirectUpgrade.{peer, old_conn_id, new_conn_id}` | `NatEvent.InboundDirectUpgrade`, `NatEvent.InboundDirectUpgrade.{peer, old_conn, new_conn}` | covered | The relayed connection may have been reported closed already |
 | `NatEvent::InboundHolePunchSendFailed`, `NatEvent::InboundHolePunchSendFailed.{peer, attempt, target, reason}` | `NatEvent.InboundHolePunchSendFailed`, `NatEvent.InboundHolePunchSendFailed.{peer, round, target, reason}` | covered |  |
 | `NatError`, `NatError::{NoPathAvailable, Timeout, DialFailed, Protocol, RelayRefused, ResourceExhausted}` | `NatError`, `NatError.{NoPathAvailable, Timeout, DialFailed, Protocol, RelayRefused, ResourceExhausted, Unknown}` | covered |  |
 | `NatError::Timeout.{stage, relay, elapsed_ms, budget_ms}`, `NatError::ResourceExhausted.resource` | `NatError.Timeout.{stage, relay, elapsed_ms, budget_ms}`, `NatError.ResourceExhausted.reason` | covered |  |
@@ -344,5 +368,6 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 |  | `MIN_BATCH_CAPACITY`, `Native` | blood-only | The buffer and functions of the C ABI |
 |  | `ConfigError`, `Endpoint.last_error` | blood-only | Why the native library refused something, in words |
 |  | `Batch.all_events`, `AllEvents`, `AllEvents.next`, `Texts`, `Texts.{len, next}` | blood-only | Reading a batch in place |
-|  | `EndpointEvent`, `ControlEvent`, `TransportEvent`, `NatEvent`, `RelayServerEvent`, `PubsubEvent` | blood-only | Groups of the events above |
+|  | `EndpointEvent`, `ControlEvent`, `TransportEvent`, `NatEvent`, `RelayServerEvent`, `PubsubEvent`, `DiscoveryEvent` | blood-only | Groups of the events above |
+|  | `ControlEvent.Unknown`, `DialOutcome.{Disconnected, Other}`, `IdentifyFailure.Other`, `PingFailure.Other`, `FailureKind.Other` | blood-only | A dial whose connection `Endpoint.disconnect` ended, and what a newer native library may add |
 |  | `sooner` | blood-only | One wait over several endpoints |
