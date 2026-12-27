@@ -1,11 +1,601 @@
 /// Reachability, relayed connections and hole punching.
+///
+/// A relay lets peers reach an endpoint that can't be dialed directly:
+///
+/// 1. That endpoint is opened with [[Config.with_relay]] and reserves a place on the relay, by default
+///    once it knows that it isn't public. [[NatEvent.RelayReserved]] says so.
+/// 2. Another one, with the same relay, dials it with [[Endpoint.connect_peer]], or with
+///    [[Endpoint.connect]] when it has addresses to try as well.
+/// 3. The connection through the relay works like any other. Both sides then try to replace it with a
+///    direct one, which has a new `conn`: [[NatEvent.PathUpgraded]] names both.
 namespace minip2p
 
+priv const SET_RELAY: u16 = 0x0301
+priv const SET_AUTONAT_SERVER: u16 = 0x0302
+
+priv const OP_REACHABILITY: u32 = 0x0301
+priv const OP_ACTIVE_RESERVATION: u32 = 0x0302
+priv const OP_CONNECTION_PATH: u32 = 0x0303
+priv const OP_PEER_PATH: u32 = 0x0304
+priv const OP_RESUME: u32 = 0x0305
+priv const OP_CONNECT_PEER: u32 = 0x0306
+
+/// Adds a relay, in order of preference. `address` ends in its peer id, as in [[Endpoint.addr]].
+///
+/// Dials then try the relay besides the peer's own addresses, and this endpoint reserves a place on it
+/// as [[NatSetting.Reserve]] says. One without sockets also needs [[NatSetting.HolePunching]] off.
+pub fn Config.with_relay(move c: Config, address: str) -> Config {
+    put_setting(mut c, SET_RELAY, address)
+    move c
+}
+
+/// Adds a trusted AutoNAT server, which tells whether it can dial this endpoint. `address` ends in its
+/// peer id. The verdict takes the agreement of [[NatSetting.ConfidenceThreshold]] servers.
+pub fn Config.with_autonat_server(move c: Config, address: str) -> Config {
+    put_setting(mut c, SET_AUTONAT_SERVER, address)
+    move c
+}
+
+/// When to hold a place on a relay.
+@derive(Copy, Eq, Show)
+pub enum ReservationPolicy {
+    Never,
+    /// While the endpoint is, or may be, unreachable. The default.
+    WhenPrivate,
+    Always,
+}
+
+/// One setting of NAT traversal, for [[Config.with_nat]]. Times are in milliseconds.
+@derive(Copy)
+pub enum NatSetting {
+    /// Use relays alone: dial nothing directly and punch no holes. Default `false`.
+    ForceRelay { on: bool },
+    /// Replace relayed connections with direct ones, by DCUtR. Default `true`.
+    HolePunching { on: bool },
+    Reserve { policy: ReservationPolicy },
+    /// Accept addresses in private networks from the peer as targets for hole punching. Default
+    /// `false`: a peer could aim this endpoint at its own network.
+    AllowPrivatePunchTargets { on: bool },
+    /// Servers that have to agree before the verdict changes. Default 3.
+    ConfidenceThreshold { servers: u8 },
+    /// Servers whose latest votes count. Default 5.
+    ConfidenceWindow { servers: u8 },
+    /// Head start of a direct dial over the relay. Default 200.
+    RelayStagger { ms: u64 },
+    /// Limit on an incoming relayed connection's handshake. Default 20,000.
+    CircuitHandshakeTimeout { ms: u64 },
+    /// Limit on trying one relay. Default 12,000.
+    RelayTimeout { ms: u64 },
+    /// How long each round punches. Default 3,000.
+    PunchDeadline { ms: u64 },
+    /// How long to wait for the peer to start hole punching. Default 10,000.
+    PunchStartTimeout { ms: u64 },
+    /// Limit on agreeing on one round. Default 10,000.
+    PunchExchangeTimeout { ms: u64 },
+    /// Limit on the whole replacement of a relayed connection. Default 20,000.
+    UpgradeTimeout { ms: u64 },
+    /// Time between the packets that open this side's NAT. Default 100.
+    BlastInterval { ms: u64 },
+    /// Size of those packets, at most 65,507. Default 32.
+    BlastPayload { bytes: u64 },
+    /// Time between probes once the verdict is in. Default 90,000.
+    ProbeIntervalSettled { ms: u64 },
+    /// Time between probes until then. Default 5,000.
+    ProbeIntervalUnsettled { ms: u64 },
+    /// Limit on one probe. Default 20,000.
+    ProbeDeadline { ms: u64 },
+    /// Assumed lifetime of a reservation when the relay gives none, and the longest one believed.
+    /// Default 3,600.
+    ReservationLifetime { seconds: u64 },
+    /// Wait after a failed reservation, doubled each time. Default 500.
+    ReservationRetryBackoff { ms: u64 },
+    /// Time between pings that keep a QUIC relay's connection open, 0 for none. Default 15,000.
+    ReservationKeepAlive { ms: u64 },
+    /// Most relayed connections at once. Default 64.
+    MaxCircuits { count: u64 },
+}
+
+/// Changes one setting of NAT traversal. Each can be given once.
+///
+/// They need [[Config.with_relay]] or [[Config.with_autonat_server]]. With servers alone, giving any of
+/// them also takes [[NatSetting.Reserve]] with [[ReservationPolicy.Never]], as there is no relay.
+pub fn Config.with_nat(move c: Config, setting: NatSetting) -> Config {
+    match setting {
+        .ForceRelay { on } => put_flag(mut c, 0x0303, on),
+        .HolePunching { on } => put_flag(mut c, 0x0304, on),
+        .Reserve { policy } => put_small(mut c, 0x0305, match policy { .Never => 0, .WhenPrivate => 1, .Always => 2 }),
+        .AllowPrivatePunchTargets { on } => put_flag(mut c, 0x0306, on),
+        .ConfidenceThreshold { servers } => put_small(mut c, 0x0307, servers),
+        .ConfidenceWindow { servers } => put_small(mut c, 0x0308, servers),
+        .RelayStagger { ms } => put_wide(mut c, 0x0310, ms),
+        .CircuitHandshakeTimeout { ms } => put_wide(mut c, 0x0311, ms),
+        .RelayTimeout { ms } => put_wide(mut c, 0x0312, ms),
+        .PunchDeadline { ms } => put_wide(mut c, 0x0313, ms),
+        .PunchStartTimeout { ms } => put_wide(mut c, 0x0314, ms),
+        .PunchExchangeTimeout { ms } => put_wide(mut c, 0x0315, ms),
+        .UpgradeTimeout { ms } => put_wide(mut c, 0x0316, ms),
+        .BlastInterval { ms } => put_wide(mut c, 0x0317, ms),
+        .BlastPayload { bytes } => put_wide(mut c, 0x0318, bytes),
+        .ProbeIntervalSettled { ms } => put_wide(mut c, 0x0319, ms),
+        .ProbeIntervalUnsettled { ms } => put_wide(mut c, 0x031a, ms),
+        .ProbeDeadline { ms } => put_wide(mut c, 0x031b, ms),
+        .ReservationLifetime { seconds } => put_wide(mut c, 0x031c, seconds),
+        .ReservationRetryBackoff { ms } => put_wide(mut c, 0x031d, ms),
+        .ReservationKeepAlive { ms } => put_wide(mut c, 0x031e, ms),
+        .MaxCircuits { count } => put_wide(mut c, 0x031f, count),
+    }
+    move c
+}
+
+/// How relayed connections exchange keys. Any but `Prefer` has to be the whole endpoint's policy.
+@derive(Copy, Eq, Show)
+pub enum CircuitKeyExchange { Prefer, Require, Classical }
+
+/// Whether relayed peers need a post-quantum identity. Any but `Prefer` has to be the whole endpoint's
+/// policy.
+@derive(Copy, Eq, Show)
+pub enum CircuitAuthentication { Prefer, Require }
+
+/// One limit of each relayed connection, for [[Config.with_circuit_limit]]. It has its own multiplexer,
+/// Yamux, whose limits these are.
+@derive(Copy)
+pub enum CircuitLimit {
+    /// Unacknowledged bytes per stream, at least 262,144.
+    ReceiveWindow { bytes: u32 },
+    /// Longest frame to send.
+    MaxFrame { bytes: u32 },
+    MaxStreams { count: u64 },
+    /// Unsent bytes per stream.
+    MaxBufferedSend { bytes: u64 },
+    /// Unsent bytes in all.
+    MaxTotalBufferedSend { bytes: u64 },
+    /// The part of those that only the endpoint's own protocols can use.
+    ControlStreamReserve { bytes: u64 },
+    /// Control frames that may wait to be sent.
+    MaxPendingControl { frames: u64 },
+    KeyExchange { policy: CircuitKeyExchange },
+    Authentication { policy: CircuitAuthentication },
+}
+
+/// Changes one limit of relayed connections. Each can be given once.
+pub fn Config.with_circuit_limit(move c: Config, limit: CircuitLimit) -> Config {
+    match limit {
+        .ReceiveWindow { bytes } => put_medium(mut c, 0x0320, bytes),
+        .MaxFrame { bytes } => put_medium(mut c, 0x0321, bytes),
+        .MaxStreams { count } => put_wide(mut c, 0x0322, count),
+        .MaxBufferedSend { bytes } => put_wide(mut c, 0x0323, bytes),
+        .MaxTotalBufferedSend { bytes } => put_wide(mut c, 0x0324, bytes),
+        .ControlStreamReserve { bytes } => put_wide(mut c, 0x0325, bytes),
+        .MaxPendingControl { frames } => put_wide(mut c, 0x0326, frames),
+        .KeyExchange { policy } => put_small(mut c, 0x0327, match policy { .Prefer => 0, .Require => 1, .Classical => 2 }),
+        .Authentication { policy } => put_small(mut c, 0x0328, match policy { .Prefer => 0, .Require => 1 }),
+    }
+    move c
+}
+
+priv fn put_flag(mut c: Config, key: u16, on: bool) { put_small(mut c, key, if on { 1 } else { 0 }) }
+
+priv fn put_small(mut c: Config, key: u16, value: u8) { put_setting(mut c, key, [value]) }
+
+priv fn put_medium(mut c: Config, key: u16, value: u32) {
+    let field = std.bytes.Bytes.new()
+    field.push_u32_le(value)
+    put_setting(mut c, key, field)
+}
+
+priv fn put_wide(mut c: Config, key: u16, value: u64) {
+    let field = std.bytes.Bytes.new()
+    field.push_u64_le(value)
+    put_setting(mut c, key, field)
+}
+
+/// Whether others can dial this endpoint, as far as AutoNAT servers have told.
+@derive(Copy, Eq, Show)
+pub enum Reachability { Unknown, Public, Private }
+
+/// How a connection reaches its peer. `relay` is a peer id.
+@derive(Eq, Show)
+pub enum Path {
+    Direct,
+    /// Direct, by hole punching. Only the side that dialed calls it that.
+    Punched,
+    Relayed { relay: str },
+    /// A kind this version doesn't know.
+    Unknown,
+}
+
+/// A place held on a relay, which lets others reach this endpoint through it.
+@derive(Eq, Show)
+pub struct Reservation {
+    /// The relay's peer id.
+    pub relay: str,
+    /// When the relay says it ends, in seconds since 1970.
+    pub expires_unix_secs: Option<u64>,
+    /// When it will be renewed, in milliseconds of the endpoint's own clock. Only an endpoint without
+    /// sockets shares that clock with its program.
+    pub renew_at_ms: u64,
+}
+
+/// The verdict on this endpoint so far. [[NatEvent.ReachabilityChanged]] tells of the next.
+pub fn Endpoint.reachability(e: Endpoint) -> Reachability needs { Native } fails { Error } {
+    let result = query(e.handle, "reachability", OP_REACHABILITY, b"")?
+    let at = 0u64
+    let .Some(state) = take_reachability(result, mut at) else { fail .MalformedBatch }
+    if at != result.len() { fail .MalformedBatch }
+    state
+}
+
+/// The place this endpoint holds on a relay now, if any.
+///
+/// Others that use the same relay can dial this endpoint by its peer id: [[Endpoint.connect_peer]].
+pub fn Endpoint.active_reservation(e: Endpoint) -> Option<Reservation> needs { Native } fails { Error } {
+    let result = query(e.handle, "active_reservation", OP_ACTIVE_RESERVATION, b"")?
+    let at = 0u64
+    let .Some(held) = take_bool(result, mut at) else { fail .MalformedBatch }
+    if !held {
+        if at != result.len() { fail .MalformedBatch }
+        return .None
+    }
+    let .Some(found) = take_reservation(result, mut at) else { fail .MalformedBatch }
+    if at != result.len() { fail .MalformedBatch }
+    .Some(Reservation {
+        relay: std.text.from_utf8_lossy(found.relay),
+        expires_unix_secs: found.expires_unix_secs,
+        renew_at_ms: found.renew_at_ms,
+    })
+}
+
+/// How `conn` reaches its peer. A connection's path never changes: a better one is a new connection.
+/// Fails with [[Reason.Gone]] once `conn` has ended or been replaced.
+pub fn Endpoint.path(e: Endpoint, conn: u64) -> Path needs { Native } fails { Error } {
+    let input = std.bytes.Bytes.new()
+    input.push_u64_le(conn)
+    let result = query(e.handle, "path", OP_CONNECTION_PATH, input)?
+    let at = 0u64
+    let .Some(path) = take_path(result, mut at) else { fail .MalformedBatch }
+    if at != result.len() { fail .MalformedBatch }
+    path.to_path()
+}
+
+/// How the connection to `peer`, a peer id, reaches it. `.None` without a connection.
+pub fn Endpoint.path_to(e: Endpoint, peer: str) -> Option<Path> needs { Native } fails { Error } {
+    let input = std.bytes.Bytes.new()
+    put_bytes(mut input, peer)
+    let result = query(e.handle, "path_to", OP_PEER_PATH, input)?
+    let at = 0u64
+    let .Some(connected) = take_bool(result, mut at) else { fail .MalformedBatch }
+    if !connected {
+        if at != result.len() { fail .MalformedBatch }
+        return .None
+    }
+    let .Some(path) = take_path(result, mut at) else { fail .MalformedBatch }
+    if at != result.len() { fail .MalformedBatch }
+    .Some(path.to_path())
+}
+
+/// As [[Endpoint.connect]], for a peer id alone: the endpoint looks for the peer at its relays and at
+/// the addresses it has learned. There are no `/p2p-circuit` addresses to dial instead.
+pub fn Endpoint.connect_peer(mut e: Endpoint, peer: str) -> ConnectId needs { Native } fails { Error } {
+    let input = std.bytes.Bytes.new()
+    put_bytes(mut input, peer)
+    ConnectId { raw: query_u64(e.handle, "connect_peer", OP_CONNECT_PEER, input)? }
+}
+
+/// Tells the endpoint that its program is back from a pause, such as a computer's sleep. It then renews
+/// its place on the relay at once, as the relay may have dropped it meanwhile.
+pub fn Endpoint.resume(mut e: Endpoint) needs { Native } fails { Error } {
+    command(e.handle, "resume", OP_RESUME, b"")?
+}
+
+/// As [[Path]], in an event. `relay` is UTF-8.
+@derive(Copy)
+pub enum PathView {
+    Direct,
+    Punched,
+    Relayed { relay: [u8] },
+    Unknown,
+}
+
+/// A copy that outlives the [[Batch]].
+pub fn PathView.to_path(p: PathView) -> Path {
+    match p {
+        .Direct => .Direct,
+        .Punched => .Punched,
+        .Relayed { relay } => .Relayed { relay: std.text.from_utf8_lossy(relay) },
+        .Unknown => .Unknown,
+    }
+}
+
+/// What a relay was needed for when time ran out.
+@derive(Copy, Eq, Show)
+pub enum RelayStage {
+    /// Connecting to it.
+    Dial,
+    /// Agreeing on the relay protocol.
+    Negotiation,
+    /// Its answer.
+    Answer,
+    /// The handshake with the peer behind it.
+    Handshake,
+    Unknown,
+}
+
+/// Why a relay didn't lead to the peer. `reason` and `relay` are UTF-8.
+@derive(Copy)
+pub enum NatError {
+    /// There was nothing to try.
+    NoPathAvailable,
+    Timeout { stage: RelayStage, relay: Option<[u8]>, elapsed_ms: u64, budget_ms: u64 },
+    DialFailed { reason: [u8] },
+    Protocol { reason: [u8] },
+    /// The relay said no, as when the peer has no place on it.
+    RelayRefused { reason: [u8] },
+    /// This endpoint is at a limit of its own.
+    ResourceExhausted { reason: [u8] },
+    /// A kind this version doesn't know.
+    Unknown,
+}
+
+/// Why a relayed connection was not replaced with a direct one.
+@derive(Copy)
+pub enum UpgradeStop {
+    /// The peer never started.
+    StartTimeout { budget_ms: u64 },
+    /// The peer can't punch holes.
+    Unsupported,
+    ExchangeTimeout { round: u32, budget_ms: u64 },
+    UpgradeTimeout { budget_ms: u64 },
+    PunchFailed { rounds: u32 },
+    Aborted { reason: [u8] },
+    /// A kind this version doesn't know.
+    Other { reason: [u8] },
+}
+
 /// What happened to this endpoint's reachability or a connection's path.
+///
+/// Peers and relays are peer ids, or addresses that end in one. All bytes are UTF-8 and borrow the
+/// [[Batch]]. `id` is the dial's, from [[Endpoint.connect]] or [[Endpoint.connect_peer]], whose one
+/// answer still is [[Event.ConnectSettled]].
 @derive(Copy)
 pub enum NatEvent {
+    /// `confirmed` are this endpoint's public addresses, if it has any.
+    ReachabilityChanged { old: Reachability, new: Reachability, confirmed: Texts },
+    /// The endpoint still is public, at other addresses.
+    PublicAddressesChanged { addrs: Texts },
+    /// Others can now reach this endpoint through `relay`. Comes again with each renewal.
+    RelayReserved { relay: [u8], expires_unix_secs: Option<u64>, renew_at_ms: u64 },
+    /// They no longer can. The endpoint tries again by itself.
+    RelayReservationLost { relay: [u8] },
+    /// The dial is trying the relay at address `relay`.
+    RelayStarted { id: ConnectId, relay: [u8] },
+    /// The dial failed at that relay, and goes on to the next one, if any.
+    RelayFailed { id: ConnectId, relay: [u8], error: NatError },
+    /// The dial has its first usable connection. A relayed one may soon be replaced:
+    /// [[Event.ConnectSettled]] waits for that.
+    PathEstablished { id: ConnectId, peer: [u8], path: PathView },
+    /// A peer has connected through a relay.
+    InboundPathEstablished { conn: u64, peer: [u8], path: PathView },
+    /// A better connection has replaced the dial's first one. Streams don't move: open new ones on
+    /// `new_conn`.
+    PathUpgraded { id: ConnectId, peer: [u8], from: PathView, to: PathView, old_conn: u64, new_conn: u64 },
+    /// One round of hole punching failed.
+    HolePunchFailed { id: ConnectId, round: u32, reason: [u8] },
+    /// The dial stays with its relayed connection. For now [[Event.ConnectSettled]] alone says so.
+    FellBackToRelay { id: ConnectId, peer: [u8], stop: UpgradeStop },
+    /// No relay led to the peer. For now [[Event.ConnectSettled]] alone says so.
+    ConnectFailed { id: ConnectId, peer: [u8], error: NatError },
+    /// A direct connection has replaced one that a peer made through a relay. It is not reported when
+    /// the old one's end was noticed first: [[Event.ConnClosed]] and [[Event.Connected]] always are.
+    InboundDirectUpgrade { peer: [u8], old_conn: u64, new_conn: u64 },
+    /// This side could not send to `target` in one round, which goes on.
+    InboundHolePunchSendFailed { peer: [u8], round: u32, target: [u8], reason: [u8] },
     /// A kind this version doesn't know.
     Unknown { kind: u32 },
 }
 
-priv fn nat_event(r: Record) -> Option<NatEvent> { .Some(.Unknown { kind: r.kind }) }
+priv fn nat_event(r: Record) -> Option<NatEvent> {
+    let data = r.payload
+    let at = 0u64
+    let event: NatEvent = match r.kind {
+        48 => .ReachabilityChanged {
+            old: take_reachability(data, mut at)?,
+            new: take_reachability(data, mut at)?,
+            confirmed: take_texts(data, mut at)?,
+        },
+        49 => .PublicAddressesChanged { addrs: take_texts(data, mut at)? },
+        50 => {
+            let held = take_reservation(data, mut at)?
+            .RelayReserved { relay: held.relay, expires_unix_secs: held.expires_unix_secs, renew_at_ms: held.renew_at_ms }
+        }
+        51 => .RelayReservationLost { relay: take_bytes(data, mut at)? },
+        52 => .RelayStarted { id: take_connect_id(data, mut at)?, relay: take_bytes(data, mut at)? },
+        53 => .RelayFailed { id: take_connect_id(data, mut at)?, relay: take_bytes(data, mut at)?, error: take_nat_error(data, mut at)? },
+        54 => .PathEstablished { id: take_connect_id(data, mut at)?, peer: take_bytes(data, mut at)?, path: take_path(data, mut at)? },
+        55 => .InboundPathEstablished { conn: r.conn, peer: take_bytes(data, mut at)?, path: take_path(data, mut at)? },
+        56 => .PathUpgraded {
+            id: take_connect_id(data, mut at)?,
+            peer: take_bytes(data, mut at)?,
+            from: take_path(data, mut at)?,
+            to: take_path(data, mut at)?,
+            old_conn: take_u64(data, mut at)?,
+            new_conn: take_u64(data, mut at)?,
+        },
+        57 => .HolePunchFailed { id: take_connect_id(data, mut at)?, round: take_u32(data, mut at)?, reason: take_bytes(data, mut at)? },
+        58 => .FellBackToRelay { id: take_connect_id(data, mut at)?, peer: take_bytes(data, mut at)?, stop: take_stop(data, mut at)? },
+        59 => .ConnectFailed { id: take_connect_id(data, mut at)?, peer: take_bytes(data, mut at)?, error: take_nat_error(data, mut at)? },
+        60 => .InboundDirectUpgrade { peer: take_bytes(data, mut at)?, old_conn: take_u64(data, mut at)?, new_conn: take_u64(data, mut at)? },
+        61 => .InboundHolePunchSendFailed {
+            peer: take_bytes(data, mut at)?,
+            round: take_u32(data, mut at)?,
+            target: take_bytes(data, mut at)?,
+            reason: take_bytes(data, mut at)?,
+        },
+        _ => .Unknown { kind: r.kind },
+    }
+    .Some(event)
+}
+
+priv fn take_u8(data: [u8], mut at: u64) -> Option<u8> {
+    if at >= data.len() { return .None }
+    let value = data[at]
+    at = at + 1
+    .Some(value)
+}
+
+priv fn take_connect_id(data: [u8], mut at: u64) -> Option<ConnectId> { .Some(ConnectId { raw: take_u64(data, mut at)? }) }
+
+priv fn take_reachability(data: [u8], mut at: u64) -> Option<Reachability> {
+    match take_u8(data, mut at)? {
+        0 => .Some(.Unknown),
+        1 => .Some(.Public),
+        2 => .Some(.Private),
+        _ => .None,
+    }
+}
+
+@derive(Copy)
+priv struct ReservationView { relay: [u8], expires_unix_secs: Option<u64>, renew_at_ms: u64 }
+
+priv fn take_reservation(data: [u8], mut at: u64) -> Option<ReservationView> {
+    let relay = take_bytes(data, mut at)?
+    let expires_unix_secs: Option<u64> = if take_bool(data, mut at)? { .Some(take_u64(data, mut at)?) } else { .None }
+    .Some(ReservationView { relay, expires_unix_secs, renew_at_ms: take_u64(data, mut at)? })
+}
+
+priv fn take_path(data: [u8], mut at: u64) -> Option<PathView> {
+    match take_u8(data, mut at)? {
+        0 => .Some(.Direct),
+        1 => .Some(.Punched),
+        2 => .Some(.Relayed { relay: take_bytes(data, mut at)? }),
+        255 => .Some(.Unknown),
+        _ => .None,
+    }
+}
+
+priv fn take_nat_error(data: [u8], mut at: u64) -> Option<NatError> {
+    match take_u8(data, mut at)? {
+        0 => .Some(.NoPathAvailable),
+        1 => {
+            let stage: RelayStage = match take_u8(data, mut at)? {
+                0 => .Dial,
+                1 => .Negotiation,
+                2 => .Answer,
+                3 => .Handshake,
+                _ => .Unknown,
+            }
+            let relay: Option<[u8]> = if take_bool(data, mut at)? { .Some(take_bytes(data, mut at)?) } else { .None }
+            .Some(.Timeout { stage, relay, elapsed_ms: take_u64(data, mut at)?, budget_ms: take_u64(data, mut at)? })
+        }
+        2 => .Some(.DialFailed { reason: take_bytes(data, mut at)? }),
+        3 => .Some(.Protocol { reason: take_bytes(data, mut at)? }),
+        4 => .Some(.RelayRefused { reason: take_bytes(data, mut at)? }),
+        5 => .Some(.ResourceExhausted { reason: take_bytes(data, mut at)? }),
+        _ => .Some(.Unknown),
+    }
+}
+
+priv fn take_stop(data: [u8], mut at: u64) -> Option<UpgradeStop> {
+    match take_u8(data, mut at)? {
+        0 => .Some(.StartTimeout { budget_ms: take_u64(data, mut at)? }),
+        1 => .Some(.Unsupported),
+        2 => .Some(.ExchangeTimeout { round: take_u32(data, mut at)?, budget_ms: take_u64(data, mut at)? }),
+        3 => .Some(.UpgradeTimeout { budget_ms: take_u64(data, mut at)? }),
+        4 => .Some(.PunchFailed { rounds: take_u32(data, mut at)? }),
+        5 => .Some(.Aborted { reason: take_bytes(data, mut at)? }),
+        255 => .Some(.Other { reason: take_bytes(data, mut at)? }),
+        _ => .None,
+    }
+}
+
+/// One record of `kind` with every field its event has.
+priv fn sample(kind: u32, tag: u8) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let relayed = std.bytes.Bytes.new()
+    relayed.push_byte(2)
+    put_bytes(mut relayed, b"relay")
+    if (kind >= 52 && kind <= 54) || (kind >= 56 && kind <= 59) { out.push_u64_le(7) }
+    if kind == 48 { out.push_bytes([2u8, 1u8]) }
+    if kind <= 49 {
+        out.push_u32_le(1)
+        put_bytes(mut out, b"address")
+    } else if kind != 57 {
+        put_bytes(mut out, b"peer")
+    }
+    match kind {
+        50 => {
+            out.push_byte(1)
+            out.push_u64_le(8)
+            out.push_u64_le(9)
+        }
+        53 | 59 => {
+            out.push_byte(tag)
+            if tag == 1 {
+                out.push_bytes([3u8, 1u8])
+                put_bytes(mut out, b"relay")
+                out.push_u64_le(8)
+                out.push_u64_le(9)
+            }
+            if tag > 1 { put_bytes(mut out, b"why") }
+        }
+        54 | 55 => out.push_bytes(relayed),
+        56 => {
+            out.push_bytes(relayed)
+            out.push_byte(1)
+            out.push_u64_le(8)
+            out.push_u64_le(9)
+        }
+        57 => {
+            out.push_u32_le(3)
+            put_bytes(mut out, b"why")
+        }
+        58 => {
+            out.push_byte(tag)
+            if tag == 2 || tag == 4 { out.push_u32_le(3) }
+            if tag == 0 || tag == 2 || tag == 3 { out.push_u64_le(9) }
+            if tag >= 5 { put_bytes(mut out, b"why") }
+        }
+        60 => {
+            out.push_u64_le(8)
+            out.push_u64_le(9)
+        }
+        61 => {
+            out.push_u32_le(3)
+            put_bytes(mut out, b"target")
+            put_bytes(mut out, b"why")
+        }
+        _ => {}
+    }
+    out
+}
+
+priv fn sampled(kind: u32, payload: [u8]) -> Option<NatEvent> { nat_event(Record { kind, conn: 5, stream: NO_STREAM, payload }) }
+
+test "every NAT event decodes whole, and no part of one does" {
+    for kind in 48u32..62 {
+        for tag in 0u8..6 {
+            let payload = sample(kind, tag)
+            assert sampled(kind, payload).is_some()
+            for cut in 0..payload.len() { assert sampled(kind, payload.view_range(0, cut)).is_none() }
+        }
+    }
+    assert sampled(62, b"") is .Some(.Unknown { kind }) && kind == 62
+}
+
+test "a NAT event's fields come out in their places" {
+    let changed = sample(48, 0)
+    assert sampled(48, changed) is .Some(.ReachabilityChanged { old, new, confirmed }) && old == .Private && new == .Public && confirmed.len() == 1
+    let reserved = sample(50, 0)
+    assert sampled(50, reserved) is .Some(.RelayReserved { relay, expires_unix_secs, renew_at_ms }) && std.bytes.eq(relay, b"peer") && expires_unix_secs == .Some(8) && renew_at_ms == 9
+    let failed = sample(53, 1)
+    assert sampled(53, failed) is .Some(.RelayFailed { id, error: .Timeout { stage, relay, elapsed_ms, budget_ms }, .. }) && id == ConnectId { raw: 7 } && stage == .Handshake && relay.is_some() && elapsed_ms == 8 && budget_ms == 9
+    let inbound = sample(55, 0)
+    assert sampled(55, inbound) is .Some(.InboundPathEstablished { conn, path, .. }) && conn == 5 && path.to_path() == .Relayed { relay: "relay" }
+    let upgraded = sample(56, 0)
+    assert sampled(56, upgraded) is .Some(.PathUpgraded { from, to, old_conn, new_conn, .. }) && from.to_path() == .Relayed { relay: "relay" } && to.to_path() == .Punched && old_conn == 8 && new_conn == 9
+    let stopped = sample(58, 2)
+    assert sampled(58, stopped) is .Some(.FellBackToRelay { stop: .ExchangeTimeout { round, budget_ms }, .. }) && round == 3 && budget_ms == 9
+    let direct = sample(60, 0)
+    assert sampled(60, direct) is .Some(.InboundDirectUpgrade { old_conn, new_conn, .. }) && old_conn == 8 && new_conn == 9
+    let unsent = sample(61, 0)
+    assert sampled(61, unsent) is .Some(.InboundHolePunchSendFailed { round, target, reason, .. }) && round == 3 && std.bytes.eq(target, b"target") && std.bytes.eq(reason, b"why")
+}
