@@ -384,8 +384,9 @@ pub enum NatEvent {
     FellBackToRelay { id: ConnectId, peer: [u8], stop: UpgradeStop },
     /// No relay led to the peer. For now [[Event.ConnectSettled]] alone says so.
     ConnectFailed { id: ConnectId, peer: [u8], error: NatError },
-    /// A direct connection has replaced one that a peer made through a relay. It is not reported when
-    /// the old one's end was noticed first: [[Event.ConnClosed]] and [[Event.Connected]] always are.
+    /// A direct connection has replaced one that a peer made through a relay. When a hole punch made
+    /// it, `old_conn`'s end may have been noticed first, as [[Event.ConnClosed]] and then
+    /// [[Event.Connected]].
     InboundDirectUpgrade { peer: [u8], old_conn: u64, new_conn: u64 },
     /// This side could not send to `target` in one round, which goes on.
     InboundHolePunchSendFailed { peer: [u8], round: u32, target: [u8], reason: [u8] },

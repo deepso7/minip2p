@@ -261,8 +261,8 @@ fn a_peer_behind_a_tcp_relay_is_reached_despite_a_dead_address() {
 }
 
 /// The dialer closes the circuit once it has punched. A holder that learns of
-/// that first sees one connection end and another begin, without the event of
-/// an upgrade. Only the dialer's path is a punched one.
+/// that first sees one connection end and another begin. Both sides report the
+/// upgrade all the same.
 #[test]
 fn a_punched_connection_replaces_the_relayed_one() {
     let relay = Background::relay(LOOPBACK);
@@ -300,7 +300,9 @@ fn a_punched_connection_replaces_the_relayed_one() {
             }
             _ => {}
         }
-        settled.is_some() && upgrades[0].is_some() && conns.iter().all(|conns| conns.len() == 2)
+        settled.is_some()
+            && upgrades.iter().all(Option::is_some)
+            && conns.iter().all(|conns| conns.len() == 2)
     });
     let between = |conns: &[u64]| {
         assert_eq!(conns.len(), 2, "{conns:?}");
@@ -311,15 +313,12 @@ fn a_punched_connection_replaces_the_relayed_one() {
     expected.raw(&between(&conns[0]));
     assert_eq!(upgrades[0], Some(expected.into_vec()));
     let expected = [text(&dialer_id), between(&conns[1])].concat();
-    if let Some(upgrade) = &upgrades[1] {
-        assert_eq!(upgrade, &expected);
-    }
+    assert_eq!(upgrades[1], Some(expected));
     for (index, node) in nodes.iter().enumerate() {
         let (old, new) = (conns[index][0], conns[index][1]);
         assert!(ended[index].contains(&old));
         assert_eq!(node.path_of(old), Err(Status::Gone.code().into()));
-        let now = node.path_of(new).expect("connected");
-        assert!(now == PUNCHED || (index == 1 && now == DIRECT), "{now:?}");
+        assert_eq!(node.path_of(new), Ok(PUNCHED.to_vec()));
     }
     assert_eq!(settled, Some(conns[0][1]), "the dial waited for the better");
     echo(&nodes, conns[0][1]);
