@@ -87,8 +87,8 @@ describe("the repository", () => {
     ],
     [
       "an event",
-      "    MdnsRecovered,",
-      "    MdnsRecovered,\n    BrandNew { size: u8 },",
+      "    Discovery(minip2p_discovery::DiscoveryEvent),",
+      "    Discovery(minip2p_discovery::DiscoveryEvent),\n    BrandNew { size: u8 },",
       "EndpointEvent::BrandNew",
     ],
     [
@@ -96,6 +96,12 @@ describe("the repository", () => {
       "    StreamClosed { peer_id: PeerId, stream: StreamKey },",
       "    StreamClosed { peer_id: PeerId, stream: StreamKey, brand_new: u8 },",
       "EndpointEvent::StreamClosed.brand_new",
+    ],
+    [
+      "a positional field of a covered event",
+      "    Error(SwarmRuntimeError),",
+      "    Error(SwarmRuntimeError, u8),",
+      "EndpointEvent::Error.1",
     ],
     [
       "an export",
@@ -113,6 +119,26 @@ describe("the repository", () => {
   for (const [what, from, to, name] of additions) {
     test(`fails on ${what} without a row`, async () => {
       expect(await checkRepo(from, to)).toEqual([missing(name)]);
+    });
+  }
+
+  for (const type of [
+    "Event",
+    "ControlEvent",
+    "DiscoveryEvent",
+    "EndpointEvent",
+    "NatEvent",
+    "PubsubEvent",
+    "RelayServerEvent",
+    "TransportEvent",
+  ]) {
+    test(`fails on a Blood ${type} without a row`, async () => {
+      const open = `@derive(Copy)\npub enum ${type} {\n`;
+      expect(
+        await checkRepo(open, `${open}    BrandNew { size: u8 },\n`)
+      ).toEqual([
+        `blood-parity: Blood \`${type}.BrandNew\` is in no row of bindings/blood/PARITY.md`,
+      ]);
     });
   }
 
@@ -190,6 +216,8 @@ describe("rustSurface", () => {
     expect(found.members.get("Caps")).toEqual(["Caps.max"]);
     expect(found.members.get("Kind")).toEqual([
       "Kind::A",
+      "Kind::A.0",
+      "Kind::A.1",
       "Kind::B",
       "Kind::B.x",
       "Kind::B.y",
@@ -201,10 +229,56 @@ describe("rustSurface", () => {
     ]);
   });
 
+  test("numbers public tuple fields by position", async () => {
+    const found = await surface(
+      [
+        "pub struct Pair<F: Fn(u8, u8) -> u8>(pub Map<u8, F>, u8, #[doc(hidden)] pub u8)\nwhere\n    F: Copy;",
+        "pub struct Hidden(u8, pub(crate) u8);",
+        "pub struct Unit;",
+        "pub struct Named<F: Fn(u8)> {\n    pub call: F,\n}",
+        "pub enum Kind {\n    A(Map<u8, u8>, #[from] fn(u8, u8) -> u8),\n    B = (1),\n    C(),\n}",
+      ].join("\n")
+    );
+    expect(Object.fromEntries(found.members)).toEqual({
+      Hidden: [],
+      Kind: ["Kind::A", "Kind::A.0", "Kind::A.1", "Kind::B", "Kind::C"],
+      Named: ["Named.call"],
+      Pair: ["Pair.0", "Pair.2"],
+      Unit: [],
+    });
+  });
+
+  test("reads inline modules, whose macros may only be values or definitions", async () => {
+    const found = await surface(
+      "mod endpoint;\n",
+      [
+        "mod inner {",
+        "    macro_rules! local {\n        () => {};\n    }",
+        '    const TEXT: &str =\n        concat!("a", "b");',
+        "    fn run() {\n        local!();\n    }",
+        "    // setters!();",
+        "    #[cfg(test)]\n    setters!();",
+        "    impl Endpoint {\n        pub fn one() {\n            local!();\n        }\n    }",
+        "}",
+      ].join("\n")
+    );
+    expect([...found.methods]).toEqual(["Endpoint<Std>::one"]);
+  });
+
   test("fails rather than miss what it can't read", async () => {
     const failing: readonly (readonly [string, string])[] = [
       ["impl Endpoint {\n    methods!();\n}", "can't see what `methods!`"],
       ["setters! { a }", "can't see what `setters!`"],
+      ["mod inner {\n    setters!();\n}", "adds to mod inner"],
+      [
+        "mod a {\n    mod b {\n        #[rustfmt::skip]\n        x::y! { a }\n    }\n}",
+        "`x::y!` adds to mod b",
+      ],
+      ["mod a {\n    fn b() {}\n    setters!();\n}", "adds to mod a"],
+      [
+        "mod a {\n    #[macro_export]\n    macro_rules! b { () => {} }\n}",
+        "can't see what `macro_rules!`",
+      ],
       ["impl Endpoint<Wasm> {\n    pub fn a() {}\n}", "unknown platform"],
       ["pub auto trait A {}", "can't read public item"],
       ["mod gone;", "no file for `mod gone`"],

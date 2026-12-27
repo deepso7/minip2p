@@ -74,7 +74,10 @@ export interface RustSurface {
 export interface BloodSurface {
   /** Everything a row may cite, down to fields. */
   readonly all: ReadonlySet<string>;
-  /** What must be cited by some row: functions, types, constants, events. */
+  /**
+   * What must be cited by some row: functions, types, constants and the
+   * variants of each `Event` or `...Event` enum.
+   */
   readonly required: ReadonlySet<string>;
 }
 
@@ -329,18 +332,60 @@ const fieldsOf = (body: string, prefix: string, all: boolean): string[] =>
       : [];
   });
 
-/** `Type.field`, `Type::Variant` and `Type::Variant.field` of a struct or enum. */
-const membersOf = (item: Item, name: string, separator = "::"): string[] =>
-  item.kind === "enum"
-    ? splitCommas(item.body).flatMap((part) => {
-        const text = withoutAttributes(part);
-        const variant = `${name}${separator}${/^\w+/u.exec(text)?.[0] ?? fail(`blood-parity: can't read a variant of ${name}`)}`;
-        const open = text.indexOf("{");
-        return open === -1
-          ? [variant]
-          : [variant, ...fieldsOf(text.slice(open + 1, -1), variant, true)];
-      })
-    : fieldsOf(item.body, name, false);
+/** `text` with the generic arguments in it blanked, so their commas are too. */
+const withoutGenerics = (text: string): string => {
+  let out = text;
+  for (let open = out.indexOf("<"); open !== -1; open = out.indexOf("<")) {
+    const end = angleClose(out, open);
+    out = out.slice(0, open) + " ".repeat(end - open) + out.slice(end);
+  }
+  return out;
+};
+
+/** `prefix.0` of each public field if `text` starts with a tuple body. */
+const tupleFieldsOf = (
+  text: string,
+  prefix: string,
+  all: boolean
+): string[] => {
+  const tuple = withoutGenerics(text).trim();
+  return tuple.startsWith("(")
+    ? splitCommas(tuple.slice(1, closeOf(tuple, 0) - 1)).flatMap(
+        (part, index) =>
+          all || /^pub\b/u.test(withoutAttributes(part))
+            ? [`${prefix}.${index}`]
+            : []
+      )
+    : [];
+};
+
+/**
+ * `Type.field`, `Type::Variant` and `Type::Variant.field` of a struct or enum,
+ * where a tuple's fields are `0`, `1`, ...
+ */
+const membersOf = (item: Item, name: string, separator = "::"): string[] => {
+  if (item.kind !== "enum") {
+    return [
+      ...fieldsOf(item.body, name, false),
+      ...(item.kind === "struct" ? tupleFieldsOf(item.head, name, false) : []),
+    ];
+  }
+  return splitCommas(item.body).flatMap((part) => {
+    const text = withoutAttributes(part);
+    const id =
+      /^\w+/u.exec(text)?.[0] ??
+      fail(`blood-parity: can't read a variant of ${name}`);
+    const variant = `${name}${separator}${id}`;
+    const payload = text.slice(id.length).trim();
+    return [
+      variant,
+      ...(payload.startsWith("{")
+        ? fieldsOf(payload.slice(1, closeOf(payload, 0) - 1), variant, true)
+        : []),
+      ...(payload.startsWith("(") ? tupleFieldsOf(payload, variant, true) : []),
+    ];
+  });
+};
 
 const OWNER =
   /^(?:\w+::)*(?<platform>Portable|Smoltcp)?(?<owner>Endpoint(?:Builder)?)$/u;
@@ -370,8 +415,21 @@ const ownerOf = (target: string): string | undefined => {
     : fail(`blood-parity: unknown platform in \`impl ${target.trim()}\``);
 };
 
+/**
+ * Fails on a macro invoked among the items of `source`. One that continues an
+ * item, as `const A: u8 =` does on its next line, is a value, and a
+ * `macro_rules!` that isn't exported adds nothing until it is invoked.
+ */
 const rejectMacros = (source: string, where: string): void => {
   for (const match of topLevel(source).matchAll(ITEM_MACRO)) {
+    const before = source.slice(0, match.index).trimEnd();
+    if (
+      /[^;}\]]$/u.test(before) ||
+      (match.groups?.name === "macro_rules" &&
+        !/\bmacro_export\b/u.test(source))
+    ) {
+      continue;
+    }
     fail(
       `blood-parity: can't see what \`${match.groups?.name}!\` adds to ${where}; write it out`
     );
@@ -382,6 +440,7 @@ const rejectMacros = (source: string, where: string): void => {
 const methodsOf = (items: readonly Item[]): string[] =>
   items.flatMap((item) => {
     if (item.kind === "mod") {
+      rejectMacros(item.body, `mod ${item.name}`);
       return methodsOf(itemsOf(item.body));
     }
     if (item.kind !== "impl") {
@@ -497,7 +556,7 @@ export const bloodSurface = (bare: string): BloodSurface => {
     required.add(item.name);
     for (const member of membersOf(item, item.name, ".")) {
       all.add(member);
-      if (/^Event\.\w+$/u.test(member)) {
+      if (/^\w*Event\.\w+$/u.test(member)) {
         required.add(member);
       }
     }
