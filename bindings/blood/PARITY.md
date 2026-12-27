@@ -1,0 +1,200 @@
+# Blood and Rust endpoint parity
+
+What the Blood package offers of the public Rust API in `crates/minip2p`, as of v0.17.1. `bun scripts/check-invariants.ts` checks it in CI against the source, with every Cargo feature counted:
+
+- Every name the Rust crate exports, and every public method and trait impl of `Endpoint` and `EndpointBuilder` on each platform, has exactly one row. Adding one to Rust without a row fails.
+- A `covered` or `partial` type also needs its public fields and variants listed, and so does a `covered` or `partial` variant its fields.
+- Each Blood name below is public in `minip2p/`, and each public Blood name is below.
+- `crates/blood-cabi` uses each `covered` or `partial` method and event.
+
+It doesn't check that signatures or behavior match, nor list the methods of other types, such as `SendError::is_retryable`. When you change a signature or what a method does, look at its row yourself.
+
+| Status     | Meaning                                                |
+| ---------- | ------------------------------------------------------ |
+| covered    | Blood can do all of it                                 |
+| partial    | Blood can do some of it; the note says what is missing |
+| equivalent | Blood gets the same result another way                 |
+| gap        | Blood can't do it yet                                  |
+| n/a        | It makes no sense in Blood; the note says why          |
+| blood-only | Blood has it and Rust doesn't need it                  |
+
+In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on every platform, `Endpoint<Std>::x` on one.
+
+## Opening and closing
+
+| Rust | Blood | Status | Notes |
+| --- | --- | --- | --- |
+| `Endpoint` | `Endpoint` | partial | See each method's row |
+| `EndpointBuilder<Std>::bind` | `Endpoint.{open, open_with}` | covered |  |
+| `EndpointBuilder`, `Endpoint<Std>::builder` | `Endpoint.{open, open_with}` | partial | Only identity, one listen address and one protocol can be set |
+| `EndpointBuilder<Std>: Default` | `Endpoint.open` | equivalent | Same as `builder()` |
+| `EndpointBuilder<Std>::identity` | `Endpoint.open_with` | partial | Ed25519 seeds only |
+| `Ed25519Keypair`, `Keypair` | `SEED_BYTES`, `Endpoint.open_with` | partial | Passed as a seed; no signing or key type of its own |
+| `Keypair::Ed25519` | `Endpoint.open_with` | covered |  |
+| `Keypair::HybridEd25519MlDsa65`, `HybridKeypair` |  | gap | Post-quantum identities |
+| `Endpoint: Drop` | `Endpoint.close` | covered |  |
+| `Endpoint::close`, `Endpoint<Std>::close_within`, `CloseReport`, `CloseOutcome`, `DEFAULT_CLOSE_TIMEOUT` |  | gap | `Endpoint.close` drops the endpoint: no wait for teardown, no report |
+| `EndpointBuilder::{pq_kex_policy, pq_auth_policy}`, `PqKexPolicy`, `PqAuthPolicy`, `PqPolicyError` |  | gap | Post-quantum policy |
+| `EndpointBuilder::{agent_version, timeouts, connect_deadline, simultaneous_dial_window, write_budget}`, `SwarmTimeouts`, `IDENTIFY_TIMEOUT_MS`, `OUTBOUND_NEGOTIATION_TIMEOUT_MS`, `DEFAULT_WRITE_BUDGET`, `InvalidLimit` |  | gap | Tuning |
+
+## Addresses and transports
+
+| Rust | Blood | Status | Notes |
+| --- | --- | --- | --- |
+| `EndpointBuilder<Std>::listen_on_multiaddr` | `Endpoint.open_with` | partial | One QUIC address |
+| `EndpointBuilder<Std>::listen_on` | `Endpoint.open_with` | equivalent | Takes the address as text |
+| `EndpointBuilder<Std>::listen_default`, `Endpoint::{listen_all, bound_addresses}` |  | gap | More than one listen address |
+| `Endpoint<Std>::listen`, `Endpoint::peer_id` | `Endpoint.addr` | equivalent | The local peer id is the address's `/p2p` part |
+| `Multiaddr`, `PeerAddr`, `PeerId` | `Endpoint.{open_with, addr, connect, peer_id}` | equivalent | Text |
+| `MultiaddrError`, `PeerAddrError` | `Reason.InvalidArgument` | equivalent | Text goes in, so parsing fails in the call that takes it |
+| `Protocol`, `TransportKind` |  | n/a | Parts of a parsed address; Blood has text |
+| `Endpoint::set_external_addresses` |  | gap |  |
+| `EndpointEvent::{ListenAddressesChanged, ListenerError, ListenerRecovered}` |  | gap | The native library drops them |
+| `EndpointBuilder<Std>::quic_limits`, `QuicLimits`, `CongestionController` |  | gap | QUIC tuning |
+| `EndpointBuilder<Std>::tcp_config`, `TcpConfig`, `YamuxConfig` |  | gap | TCP; `crates/blood-cabi` doesn't enable the feature |
+| `EndpointBuilder<Std>::webtransport_certificate_pem`, `Endpoint<Std>::set_webtransport_certificate_pem`, `SetWebTransportCertificateError` |  | gap | WebTransport certificates |
+
+## Connections
+
+| Rust | Blood | Status | Notes |
+| --- | --- | --- | --- |
+| `Endpoint::connect`, `ConnectTarget` | `Endpoint.connect` | partial | One address; no list of them and no bare peer id |
+| `ConnectTargetError` |  | gap | Comes with address lists |
+| `ConnectId`, `EndpointEvent::ConnectSettled.connect_id` | `ConnectId`, `Event.ConnectSettled.id` | covered |  |
+| `Endpoint::cancel_connect`, `ConnectOutcome::Cancelled` |  | gap |  |
+| `EndpointEvent::ConnectSettled`, `EndpointEvent::ConnectSettled.outcome`, `ConnectOutcome` | `Event.ConnectSettled` | partial | No peer id, path or typed failure |
+| `EndpointEvent::ConnectSettled.peer_id` |  | gap | The caller knows whom it dialed |
+| `ConnectOutcome::Connected` | `Event.ConnectSettled.conn` | partial | No path |
+| `ConnectOutcome::Connected.conn_id` | `Event.ConnectSettled.conn` | covered |  |
+| `ConnectOutcome::Failed` | `Event.ConnectSettled.message` | partial | Text only |
+| `ConnectFailure`, `CandidateFailure`, `RelayFailure` |  | gap | Only as text in `Event.ConnectSettled.message` |
+| `Path`, `Endpoint::path`, `ConnectOutcome::Connected.path`, `ConnectionInfo.path` |  | gap | Always direct until relays are bound |
+| `ConnectionId` | `StreamKey.conn` | equivalent | A `u64` |
+| `EndpointEvent::ConnectionEstablished`, `EndpointEvent::ConnectionEstablished.{peer_id, conn_id}` | `Event.Connected`, `Event.Connected.conn`, `Endpoint.peer_id` | covered |  |
+| `EndpointEvent::ConnectionClosed` | `Event.ConnClosed` | partial | No reason |
+| `EndpointEvent::ConnectionClosed.{peer_id, conn_id}` | `Event.ConnClosed.conn`, `Endpoint.peer_id` | covered |  |
+| `EndpointEvent::ConnectionClosed.reason`, `ConnectionCloseReason` |  | gap |  |
+| `EndpointEvent::ConnectionReplaced` | `Event.{ConnClosed, Connected}` | partial | Reported as an end and a start; no paths |
+| `EndpointEvent::ConnectionReplaced.{peer_id, old, new}` | `Event.ConnClosed.conn`, `Event.Connected.conn`, `Endpoint.peer_id` | covered |  |
+| `EndpointEvent::ConnectionReplaced.{old_path, new_path}` |  | gap |  |
+| `Endpoint::connection_info`, `ConnectionInfo` | `Endpoint.peer_id` | partial | Only whose connection it is |
+| `ConnectionInfo.{peer_id, conn_id}` | `Endpoint.peer_id` | covered |  |
+| `ConnectionInfo.{remote_addr, ready_protocols}`, `Endpoint::{connection_id, connection_remote_addr, connected_peers, stats}`, `EndpointStats` |  | gap |  |
+| `Endpoint::disconnect` | `Endpoint.disconnect` | covered | By connection rather than peer |
+| `EndpointEvent::DialFailed` |  | gap | Only relay and AutoNAT dials cause it |
+| `Endpoint::resume` |  | gap | Only does something with a relay reservation |
+
+## Identify and ping
+
+| Rust | Blood | Status | Notes |
+| --- | --- | --- | --- |
+| `Endpoint::{is_peer_ready, peer_readiness, peer_info}`, `EndpointEvent::{IdentifyReceived, PeerReady, IdentifyFailed}`, `IdentifyMessage`, `IdentifyFailure` |  | gap |  |
+| `Endpoint::ping`, `EndpointEvent::{PingRttMeasured, PingFailed}`, `PingFailure` |  | gap |  |
+
+## Protocols and streams
+
+| Rust | Blood | Status | Notes |
+| --- | --- | --- | --- |
+| `EndpointBuilder::manual_ack_protocol` | `Endpoint.open_with` | partial | Exactly one protocol |
+| `EndpointBuilder::{protocol, protocol_with_inbound_limit}`, `Endpoint::{add_protocol, add_manual_ack_protocol, protocol_id, protocol_name}`, `ProtocolId`, `ProtocolRef`, `RESERVED_PROTOCOL_IDS`, `EndpointEvent::StreamReady.{protocol, protocol_id}` |  | gap | More than one protocol, inbound limits, automatic acknowledgement |
+| `Endpoint::open_stream` | `Endpoint.open_stream` | partial | Always the endpoint's one protocol |
+| `StreamKey` | `StreamKey` | covered |  |
+| `StreamId` | `StreamKey.stream` | equivalent | A `u64` |
+| `EndpointEvent::StreamReady` | `Event.StreamOpened` | partial | Doesn't name the protocol |
+| `EndpointEvent::StreamReady.{peer_id, stream, initiated_locally}` | `Event.StreamOpened.{key, initiated_locally}`, `Endpoint.peer_id` | covered |  |
+| `Endpoint::try_send_slice` | `Endpoint.send` | covered |  |
+| `Endpoint::try_send_stream`, `SendOutcome` | `Endpoint.send` | equivalent | Returns the accepted length |
+| `EndpointEvent::StreamWritable`, `EndpointEvent::StreamWritable.{peer_id, stream}` | `Event.Writable`, `Event.Writable.key`, `Endpoint.peer_id` | covered |  |
+| `Endpoint::{send_stream, is_write_pending, is_write_closing, queued_write_bytes}`, `SendError`, `EndpointEvent::{StreamWriteAccepted, StreamWriteAborted}` |  | gap | The endpoint's own write queue |
+| `Endpoint::has_pending_writes` | `Endpoint.has_pending` | covered |  |
+| `EndpointEvent::StreamData`, `EndpointEvent::StreamData.{peer_id, stream, data}` | `Event.Data`, `Event.Data.{key, payload}`, `Endpoint.peer_id` | covered |  |
+| `Bytes` | `Event.Data.payload` | equivalent | Borrowed from the batch |
+| `Endpoint::stream_consumed` | `Endpoint.consumed` | covered |  |
+| `Endpoint::close_stream_write` | `Endpoint.finish` | covered |  |
+| `EndpointEvent::StreamRemoteWriteClosed`, `EndpointEvent::StreamRemoteWriteClosed.{peer_id, stream}` | `Event.RemoteFinished`, `Event.RemoteFinished.key`, `Endpoint.peer_id` | covered |  |
+| `EndpointEvent::StreamWriteStopped` | `Event.Failed` | partial | Looks like any other failure |
+| `EndpointEvent::StreamWriteStopped.{peer_id, stream}` | `Event.Failed.{conn, stream}`, `Endpoint.peer_id` | covered |  |
+| `EndpointEvent::StreamWriteStopped.error_code` | `Event.Failed.message` | partial | Only inside the text |
+| `EndpointEvent::StreamClosed`, `EndpointEvent::StreamClosed.{peer_id, stream}` | `Event.StreamClosed`, `Event.StreamClosed.key`, `Endpoint.peer_id` | covered |  |
+| `Endpoint::abandon_stream` | `Endpoint.reset` | covered |  |
+| `Endpoint::reset_stream` | `Endpoint.reset` | equivalent | Also drops the stream's queued events |
+
+## Driving
+
+| Rust | Blood | Status | Notes |
+| --- | --- | --- | --- |
+| `Endpoint::poll` | `Endpoint.poll`, `Batch`, `Batch.{with_capacity, events}`, `Events`, `Events.next` | covered |  |
+| `EndpointEvent` | `Event` | partial | See each event's row |
+| `Endpoint<Std>::poll_timeout` | `Endpoint.timeout_ns` | covered |  |
+| `Endpoint<Std>: AsRawFd` | `Endpoint.{register, deregister}` | covered |  |
+| `Endpoint<Std>::{wait, wait_handle}`, `EndpointWaitOutcome`, `WaitDeadline`, `WaitHandle` | `Endpoint.{register, poll, timeout_ns}` | equivalent | The caller waits on `std.sys.Poll`, and wakes it with `Poller.waker` |
+| `Endpoint<Std>::flush` | `Endpoint.{has_pending, poll}` | equivalent | Poll until nothing is pending |
+
+## Errors
+
+| Rust | Blood | Status | Notes |
+| --- | --- | --- | --- |
+| `BindError` | `Error.OpenFailed`, `Reason.{InvalidArgument, Refused}` | partial | Only its class |
+| `BindError::{Options, Swarm}` | `Reason.InvalidArgument` | partial | No detail |
+| `BindError::{Entropy, NatConfig, Discovery, RelayServer, RelayServerAnnounce, Gossipsub, Mdns, MdnsSocket, Quic, RelayMesh, Signing, Listen, ReadinessPoll, Invariant}`, `EndpointOptionsError`, `IpFamily`, `QuicBindError` |  | gap | All look like `Reason.Refused`, or `Reason.InvalidArgument` for the options |
+| `DriverError` | `Reason.{Refused, Gone, DriveFailed}` | partial | Only its class |
+| `DriverError::{Transport, Swarm}` | `Reason.{Refused, Gone, DriveFailed}` | partial | No detail |
+| `DriverError::{Full, Invariant, EventBacklogExceeded, Entropy}`, `SwarmError`, `TransportError`, `IoErrorKind` |  | gap | No typed detail |
+| `Error` |  | n/a | Another name for `DriverError` |
+| `EndpointEvent::Error`, `SwarmRuntimeError` | `Event.Failed` | partial | No kind or peer id |
+| `SwarmRuntimeError.{conn_id, stream_id, detail}` | `Event.Failed.{conn, stream, message}` | covered |  |
+| `SwarmRuntimeError.{kind, peer_id}`, `SwarmErrorKind` |  | gap |  |
+| `SignError` |  | gap | Comes with signing and publishing |
+
+## NAT traversal and relay client
+
+Features `autonat` and `relay`, which `crates/blood-cabi` doesn't enable.
+
+| Rust | Blood | Status | Notes |
+| --- | --- | --- | --- |
+| `EndpointBuilder::{autonat_server, nat_config}`, `Endpoint::reachability`, `EndpointEvent::Nat`, `NatConfig`, `NatConfigError`, `NatError`, `NatEvent`, `ReachabilityState` |  | gap |  |
+| `EndpointBuilder::relay`, `EndpointBuilder<Std>::circuit_limits`, `Endpoint::active_reservation`, `CircuitLimits`, `RelayStage`, `ReservationInfo`, `ReservationPolicy`, `UpgradeStop` |  | gap |  |
+
+## Relay server
+
+Feature `relay-server`, which `crates/blood-cabi` doesn't enable.
+
+| Rust | Blood | Status | Notes |
+| --- | --- | --- | --- |
+| `EndpointBuilder::{relay_server, relay_server_config}`, `EndpointBuilder<Std>::relay_server_announce_addrs`, `Endpoint::set_relay_server_accepting`, `Endpoint<Std>::set_relay_server_announce_addrs`, `RelayServerConfig`, `RateLimit`, `RelayServerConfigError`, `RelayServerConfigErrorKind`, `RelayServerControlError`, `RelayServerAnnounceError`, `RelayServerAddressError`, `RelayServerAddressErrorKind` |  | gap |  |
+| `EndpointEvent::RelayServer`, `RelayServerEvent`, `RelayServerAddrSource`, `RelayServerRuntimeError`, `RelayServerRuntimeErrorKind`, `CircuitByteCounts`, `CircuitCloseReason`, `CircuitDirection`, `CircuitLeg`, `ReservationCloseReason`, `ReservationDenialReason`, `Status` |  | gap |  |
+| `EndpointBuilder<Std>::relay_mesh`, `Endpoint<Std>::relay_mesh_addresses`, `RelayMeshConfig`, `DEFAULT_RELAY_MESH_PORT`, `MeshRejectionReason` |  | gap |  |
+
+## Gossipsub
+
+Feature `pubsub`, which `crates/blood-cabi` doesn't enable.
+
+| Rust | Blood | Status | Notes |
+| --- | --- | --- | --- |
+| `EndpointBuilder::{gossipsub, gossipsub_config}`, `Endpoint::{subscribe, unsubscribe, publish}`, `EndpointEvent::Gossipsub`, `GOSSIPSUB_PROTOCOL_IDS`, `GossipsubConfig`, `GossipsubConfigError`, `GossipsubError`, `GossipsubEvent`, `PublishError`, `TopicError` |  | gap |  |
+
+## Discovery and mDNS
+
+Features `discovery` and `mdns`, which `crates/blood-cabi` doesn't enable.
+
+| Rust | Blood | Status | Notes |
+| --- | --- | --- | --- |
+| `EndpointBuilder::{discovery, discovery_config, peer_discovery_config}`, `Endpoint::{known_peers, discovery_now_ms}`, `EndpointEvent::Discovery`, `BeaconConfig`, `DISCOVERY_TOPIC`, `DiscoveryConfigError`, `DiscoveryEvent`, `DiscoverySource`, `KnownPeer`, `PeerDiscoveryConfig` |  | gap |  |
+| `EndpointBuilder<Std>::{mdns, mdns_config}`, `Endpoint::shutdown_mdns`, `EndpointEvent::{MdnsFailed, MdnsRecovered}`, `MDNS_FAILURE_RETRY`, `MdnsConfig`, `MdnsConfigError`, `MdnsError`, `MdnsIoOperation` |  | gap |  |
+
+## Only for Rust
+
+| Rust | Blood | Status | Notes |
+| --- | --- | --- | --- |
+| `Endpoint<Portable>::{at, clock_mut, flush, listen_on, next_deadline}`, `EndpointBuilder<Portable>::{new, mdns, build, build_with_circuits, smoltcp}`, `Portable`, `PortableEndpoint`, `PortableEndpointBuilder`, `PortableBuilderState`, `PortableBuildError` |  | n/a | For hosts without an operating system; the native library uses the std endpoint |
+| `EndpointBuilder<Smoltcp>::{build, circuit_limits, listen, mdns, mdns_carrier_config, mdns_config, smoltcp_config, tcp_config}`, `SmoltcpEndpoint`, `SmoltcpEndpointBuilder`, `SmoltcpBuilderState`, `SmoltcpConfig`, `SmoltcpMdnsConfig`, `SmoltcpMdnsIo`, `SmoltcpStack`, `SmoltcpTcpProvider`, `SmoltcpTransport`, `smoltcp` |  | n/a | For embedded network stacks |
+| `Platform`, `StdPlatform`, `StdBuilderState`, `Clock`, `ManualClock`, `Now`, `Deadline`, `EntropySource`, `SharedEntropy`, `Transport`, `TransportSet`, `TcpProvider`, `TcpTransport`, `CircuitTransport`, `MdnsIo` |  | n/a | Traits and type parameters for building an endpoint from parts |
+| `SwarmEvent`, `MdnsEvent` |  | n/a | From the layers below; an application gets `EndpointEvent` |
+
+## Only in Blood
+
+| Rust | Blood | Status | Notes |
+| --- | --- | --- | --- |
+|  | `Error`, `Error.{Native, MalformedBatch}`, `Reason`, `Reason.{Panicked, BufferTooSmall, Other}` | blood-only | Failures of the C ABI itself |
+|  | `MIN_BATCH_CAPACITY`, `Native` | blood-only | The buffer and functions of the C ABI |
+|  | `sooner` | blood-only | One wait over several endpoints |

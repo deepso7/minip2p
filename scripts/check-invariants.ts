@@ -12,6 +12,7 @@
  * - minip2p-rs features covered by the feature matrix and the `no_std` checks;
  * - `EndpointEvent`, `P2pEvent`, and TypeScript `P2pEvent_Tags` in step;
  * - fuzz coverage of every public layer 1 wire decoder from `fuzz_target!`;
+ * - every public Rust endpoint API decided on in the Blood parity mapping;
  * - relative markdown links in root docs and READMEs resolve on disk.
  *
  * Run from anywhere; exits non-zero and lists every violation found.
@@ -27,6 +28,8 @@ import type { Schema } from "effect";
 
 import { NOSTD_ROOTS } from "./affected.ts";
 import type { FeatureRoot } from "./affected.ts";
+import { checkBloodParity } from "./check-blood-parity.ts";
+import type { ParityError } from "./check-blood-parity.ts";
 import {
   compareStrings,
   escapeRegExp,
@@ -228,6 +231,7 @@ export type CheckError =
   | CommandError
   | FileError
   | InvariantError
+  | ParityError
   | Schema.SchemaError;
 
 const fail = (message: string): never => {
@@ -1608,6 +1612,9 @@ export const runChecks = (
       ...(yield* checkFeatures(root)),
       ...(yield* checkEvents(root)),
       ...(yield* checkFuzz(root, packages)),
+      ...(yield* checkBloodParity(root, packages, (source) =>
+        removeGatedItems(source, GATE_TEST)
+      )),
       ...(yield* checkMarkdownLinks(root)),
     ];
   });
