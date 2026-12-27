@@ -308,7 +308,6 @@ fn mdns_finds_a_peer_without_an_address_and_its_shutdown_says_goodbye() {
     assert!(known.beacon_addrs.is_empty() && known.beacon_last_seen_ms.is_none());
     assert!(known.mdns_last_seen_ms.is_some_and(|at| at <= lan.now_ms));
 
-    // Meeting can leave packets of the connection on their way.
     lan.deliver();
     let leaving = &lan.nodes[1];
     let trailing = leaving.call(SHUTDOWN_MDNS, &[0], 0);
@@ -378,7 +377,12 @@ fn an_mdns_failure_says_what_failed_and_its_end_is_reported() {
         "no route",
     );
     let mut expected = Encoder::default();
-    expected.u32(7).u32(7).str("network unreachable");
+    expected
+        .u32(7)
+        .u32(7)
+        .str("network unreachable")
+        .bool(false)
+        .str("no route");
     assert_eq!(failed(error), expected.as_slice());
     assert!(payload_of(EndpointEvent::MdnsRecovered, MDNS_RECOVERED).is_empty());
 }
@@ -428,5 +432,67 @@ fn discovery_settings_that_cannot_work_say_why() {
         refused(&[(key, whole.clone()), (key, whole.clone())], "given twice");
         refused(&[(key, whole[1..].to_vec())], "malformed");
         refused(&[(key, [&whole[..], &[0]].concat())], "malformed");
+    }
+}
+
+#[test]
+fn an_mdns_failure_names_its_interface() {
+    use minip2p::smoltcp::iface::{Config as InterfaceConfig, Interface};
+    use minip2p::smoltcp::{time, wire};
+    use minip2p::{MdnsIo, SmoltcpMdnsConfig, SmoltcpMdnsIo, SmoltcpStack};
+
+    let mut link = crate::portable::Link::default();
+    let config = InterfaceConfig::new(wire::HardwareAddress::Ip);
+    let mut both = Interface::new(config, &mut link, time::Instant::ZERO);
+    both.update_ip_addrs(|room| {
+        for address in ["10.0.0.1/24", "fd00::1/64"] {
+            room.push(address.parse().expect("an address"))
+                .expect("room");
+        }
+    });
+    let stack = SmoltcpStack::new(link, both);
+    let io = SmoltcpMdnsIo::on_stack(stack, SmoltcpMdnsConfig::default()).expect("mDNS");
+    let ids: Vec<_> = io.interfaces().iter().map(|found| found.id).collect();
+    assert_eq!(ids.len(), 2, "one for each address family");
+
+    for (interface, id) in ids.into_iter().zip([1u32, 2]) {
+        let failures = [
+            (MdnsError::NoInterfaceAddress { interface }, 2u32),
+            (MdnsError::UnknownInterface { interface }, 3),
+            (MdnsError::Congested { interface }, 4),
+            (
+                MdnsError::Oversized {
+                    interface,
+                    len: 9000,
+                    capacity: 4096,
+                },
+                5,
+            ),
+            (
+                MdnsError::io(
+                    MdnsIoOperation::Bind,
+                    IoErrorKind::AddrInUse,
+                    Some(interface),
+                    "port 5353",
+                ),
+                7,
+            ),
+        ];
+        for (error, code) in failures {
+            let mut expected = Encoder::default();
+            expected.str(&error.to_string()).u32(code);
+            match code {
+                5 => expected.u32(id).u64(9000).u64(4096),
+                7 => expected
+                    .u32(4)
+                    .str("address in use")
+                    .bool(true)
+                    .u32(id)
+                    .str("port 5353"),
+                _ => expected.u32(id),
+            };
+            let payload = payload_of(EndpointEvent::MdnsFailed { error }, MDNS_FAILED);
+            assert_eq!(payload, expected.as_slice());
+        }
     }
 }

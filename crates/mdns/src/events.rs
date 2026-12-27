@@ -17,9 +17,9 @@ impl InterfaceId {
         Self(value)
     }
 
-    /// The numeric id this handle was constructed from.
-    #[cfg(feature = "std")]
-    pub(crate) const fn get(self) -> u32 {
+    /// The numeric id this handle was constructed from: the driver's own, and
+    /// not necessarily the system's interface index.
+    pub const fn get(self) -> u32 {
         self.0
     }
 }

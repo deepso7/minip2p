@@ -260,18 +260,25 @@ pub enum MdnsIoOperation {
 }
 
 /// Why mDNS failed. It is separate from [[Error]]: nothing else on the endpoint is affected.
+///
+/// `interface` is the library's own number for one network interface and address family. It stays the
+/// same while the interface is up and is never used for another. It isn't necessarily the system's interface index.
 @derive(Copy)
 pub enum MdnsError {
     /// This system can't do multicast.
     Unsupported,
-    NoInterfaceAddress,
-    UnknownInterface,
-    Congested,
-    /// A packet of `len` bytes doesn't fit a buffer of `capacity`.
-    Oversized { len: u64, capacity: u64 },
+    /// The interface has no address to use.
+    NoInterfaceAddress { interface: u32 },
+    /// The interface is gone.
+    UnknownInterface { interface: u32 },
+    /// The interface has no room for another packet now.
+    Congested { interface: u32 },
+    /// A packet of `len` bytes doesn't fit the interface's buffer of `capacity`.
+    Oversized { interface: u32, len: u64, capacity: u64 },
     InterfaceIdsExhausted,
-    /// The system refused `operation`. `kind` is UTF-8 for its class, such as `address in use`.
-    Io { operation: MdnsIoOperation, kind: [u8] },
+    /// The system refused `operation`. `kind` is UTF-8 for its class, such as `address in use`,
+    /// and `detail` its own words. `interface` is `.None` for what is about no single one.
+    Io { operation: MdnsIoOperation, kind: [u8], interface: Option<u32>, detail: [u8] },
     /// One this version doesn't know.
     Other { code: u32 },
 }
@@ -334,12 +341,17 @@ priv fn take_mdns_error(data: [u8], mut at: u64) -> Option<MdnsError> {
     let code = take_u32(data, mut at)?
     match code {
         1 => .Some(.Unsupported),
-        2 => .Some(.NoInterfaceAddress),
-        3 => .Some(.UnknownInterface),
-        4 => .Some(.Congested),
-        5 => .Some(.Oversized { len: take_u64(data, mut at)?, capacity: take_u64(data, mut at)? }),
+        2 => .Some(.NoInterfaceAddress { interface: take_u32(data, mut at)? }),
+        3 => .Some(.UnknownInterface { interface: take_u32(data, mut at)? }),
+        4 => .Some(.Congested { interface: take_u32(data, mut at)? }),
+        5 => .Some(.Oversized { interface: take_u32(data, mut at)?, len: take_u64(data, mut at)?, capacity: take_u64(data, mut at)? }),
         6 => .Some(.InterfaceIdsExhausted),
-        7 => .Some(.Io { operation: mdns_operation(take_u32(data, mut at)?), kind: take_bytes(data, mut at)? }),
+        7 => {
+            let operation = mdns_operation(take_u32(data, mut at)?)
+            let kind = take_bytes(data, mut at)?
+            let interface: Option<u32> = if take_bool(data, mut at)? { .Some(take_u32(data, mut at)?) } else { .None }
+            .Some(.Io { operation, kind, interface, detail: take_bytes(data, mut at)? })
+        }
         _ => .Some(.Other { code }),
     }
 }
@@ -390,6 +402,7 @@ priv fn mdns_failure_fields(code: u32) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     put_bytes(mut out, b"why")
     out.push_u32_le(code)
+    if code >= 2 && code <= 5 { out.push_u32_le(3) }
     if code == 5 {
         out.push_u64_le(9_000)
         out.push_u64_le(4_096)
@@ -397,6 +410,9 @@ priv fn mdns_failure_fields(code: u32) -> std.bytes.Bytes {
     if code == 7 {
         out.push_u32_le(4)
         put_bytes(mut out, b"address in use")
+        out.push_byte(1)
+        out.push_u32_le(3)
+        put_bytes(mut out, b"port 5353")
     }
     out
 }
@@ -425,12 +441,12 @@ test "each mDNS failure decodes to its own error" {
         assert std.bytes.eq(message, b"why")
         let read = match error {
             .Unsupported => 1u32,
-            .NoInterfaceAddress => 2,
-            .UnknownInterface => 3,
-            .Congested => 4,
-            .Oversized { len, capacity } => if len == 9_000 && capacity == 4_096 { 5 } else { 0 },
+            .NoInterfaceAddress { interface } => if interface == 3 { 2 } else { 0 },
+            .UnknownInterface { interface } => if interface == 3 { 3 } else { 0 },
+            .Congested { interface } => if interface == 3 { 4 } else { 0 },
+            .Oversized { interface, len, capacity } => if interface == 3 && len == 9_000 && capacity == 4_096 { 5 } else { 0 },
             .InterfaceIdsExhausted => 6,
-            .Io { operation, kind } => if operation == .Bind && std.bytes.eq(kind, b"address in use") { 7 } else { 0 },
+            .Io { operation, kind, interface, detail } => if operation == .Bind && std.bytes.eq(kind, b"address in use") && interface == .Some(3) && std.bytes.eq(detail, b"port 5353") { 7 } else { 0 },
             .Other { code } => code,
         }
         assert read == code
@@ -451,8 +467,10 @@ test "a discovery event cut short anywhere is malformed" {
         let end = if kind == 98 { 8 } else { whole.len() }
         for cut in 0..end { assert discovery_event(discovery_record(kind, whole.view_range(0, cut))) is .None }
     }
-    let oversized = mdns_failure_fields(5)
-    for cut in 0..oversized.len() { assert discovery_event(discovery_record(101, oversized.view_range(0, cut))) is .None }
+    for code in 1u32..8 {
+        let failure = mdns_failure_fields(code)
+        for cut in 0..failure.len() { assert discovery_event(discovery_record(101, failure.view_range(0, cut))) is .None }
+    }
     let source = observed_fields()
     source.set(0, 2)
     assert discovery_event(discovery_record(96, source)) is .None
@@ -475,4 +493,17 @@ test "a peer book decodes whole or not at all" {
     for cut in 0..book.len() { assert take_known_peers(book.view_range(0, cut)) is .None }
     book.push_byte(0)
     assert take_known_peers(book) is .None
+}
+
+test "an mDNS I/O failure can be about no single interface" {
+    let fields = std.bytes.Bytes.new()
+    put_bytes(mut fields, b"why")
+    fields.push_u32_le(7)
+    fields.push_u32_le(1)
+    put_bytes(mut fields, b"other error")
+    fields.push_byte(0)
+    put_bytes(mut fields, b"nope")
+    let .Some(.MdnsFailed { error: .Io { operation, kind, interface, detail }, .. }) = discovery_event(discovery_record(101, fields)) else { fail Error.MalformedBatch }
+    assert operation == .EnumerateInterfaces && std.bytes.eq(kind, b"other error") && interface == .None && std.bytes.eq(detail, b"nope")
+    for cut in 0..fields.len() { assert discovery_event(discovery_record(101, fields.view_range(0, cut))) is .None }
 }

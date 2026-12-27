@@ -41,9 +41,10 @@ pub(crate) const PEER_EXPIRED: Kind = Kind(98);
 pub(crate) const DIAL_FAILED: Kind = Kind(99);
 /// `source: u8, peer: optional str, reason: str, suppressed: u32`.
 pub(crate) const PROTOCOL_VIOLATION: Kind = Kind(100);
-/// `message: str, error: u32`, then `len: u64, capacity: u64` for
-/// [`MdnsError::Oversized`] or `operation: u32, kind: str` for
-/// [`MdnsError::Io`].
+/// `message: str, error: u32`, then the error's fields: `interface: u32` if it
+/// always has one, and after it `len: u64, capacity: u64` for
+/// [`MdnsError::Oversized`]. For [`MdnsError::Io`], `operation: u32, kind: str,
+/// interface: optional u32, detail: str`.
 pub(crate) const MDNS_FAILED: Kind = Kind(101);
 /// No payload.
 pub(crate) const MDNS_RECOVERED: Kind = Kind(102);
@@ -258,19 +259,32 @@ pub(crate) fn push_mdns_failed(error: &MdnsError, queue: &mut Queue) {
     fields.str(&error.to_string());
     match error {
         MdnsError::Unsupported => fields.u32(1),
-        MdnsError::NoInterfaceAddress { .. } => fields.u32(2),
-        MdnsError::UnknownInterface { .. } => fields.u32(3),
-        MdnsError::Congested { .. } => fields.u32(4),
-        MdnsError::Oversized { len, capacity, .. } => {
-            fields.u32(5).u64(*len as u64).u64(*capacity as u64)
-        }
+        MdnsError::NoInterfaceAddress { interface } => fields.u32(2).u32(interface.get()),
+        MdnsError::UnknownInterface { interface } => fields.u32(3).u32(interface.get()),
+        MdnsError::Congested { interface } => fields.u32(4).u32(interface.get()),
+        MdnsError::Oversized {
+            interface,
+            len,
+            capacity,
+        } => fields
+            .u32(5)
+            .u32(interface.get())
+            .u64(*len as u64)
+            .u64(*capacity as u64),
         MdnsError::InterfaceIdsExhausted => fields.u32(6),
         MdnsError::Io {
-            operation, kind, ..
+            operation,
+            kind,
+            interface,
+            detail,
         } => fields
             .u32(7)
             .u32(operation_code(*operation))
-            .str(&kind.to_string()),
+            .str(&kind.to_string())
+            .option(*interface, |out, interface| {
+                out.u32(interface.get());
+            })
+            .str(detail),
     };
     queue.push_back(Record::of_event(MDNS_FAILED, None, fields));
 }
