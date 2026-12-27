@@ -87,7 +87,7 @@ pub(crate) const QUEUED_BYTES: u32 = 0x0112;
 /// `ms: u64`: closes the endpoint, waiting at most that long. The handle then
 /// only has its last events, ending with [`ENDPOINT_CLOSED`].
 pub(crate) const CLOSE_WITHIN: u32 = 0x0113;
-/// Returns the [`DriverCode`](crate::driver_error::DriverCode) of the last
+/// Returns the [`DriverCode`] of the last
 /// failed call on the handle.
 pub(crate) const LAST_DRIVER_ERROR: u32 = 0x0114;
 
