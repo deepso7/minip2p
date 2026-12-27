@@ -382,7 +382,7 @@ impl<I: MdnsIo> MdnsDriver<I> {
             else {
                 continue;
             };
-            if !source_is_on_link(snapshot, datagram.from.ip()) {
+            if !source_is_on_link(snapshot, datagram.from) {
                 continue;
             }
             let Some(payload) = self.buffer.get(..datagram.len) else {

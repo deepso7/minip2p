@@ -4,6 +4,12 @@ Breaking changes and their migrations. Release notes for each tag are generated 
 
 ## Unreleased
 
+### mDNS on Linux finds every peer on the link
+
+Peers on the same link were often never discovered, because newer Linux kernels could deliver their packets to the wrong interface's socket. Each interface now has its own socket that only gets that interface's packets. minip2p also no longer takes unicast packets for UDP port 5353 away from other mDNS programs on the host, such as Avahi. Nothing needs to change in your code.
+
+With `MdnsConfig::enable_ipv6`, which is off by default, Linux nodes now send IPv6 mDNS packets from their link-local address, and every node accepts such packets. v0.18 nodes ignore them, so on a link with only IPv6 a v0.18 node won't discover a newer Linux node. Upgrade both sides. Discovery over IPv4 works between the two versions.
+
 ### Blood endpoints with TCP, Gossipsub, discovery, relays, hole punching or no sockets
 
 `Endpoint.open_config(Config)` in the Blood binding opens an endpoint with any number of listen addresses and protocols, over QUIC, WebTransport and TCP, and with limits for each. `Config` also turns on Gossipsub, signed discovery beacons, mDNS, relays with hole punching, AutoNAT, and a relay server that can join a mesh. Read the new events with `Batch.all_events()`; `Batch.events()` skips them. When settings can't work, `ConfigError` says why.
