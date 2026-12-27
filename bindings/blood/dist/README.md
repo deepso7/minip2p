@@ -6,7 +6,7 @@
 
 - `Endpoint.open()` is for trying it out on one machine: QUIC on `127.0.0.1`, a fresh key and the protocol `/echo/1`.
 - `Endpoint.open_with()` takes your own key, QUIC address and protocol, so it also connects machines.
-- `Endpoint.open_config()` takes any number of addresses and protocols, over QUIC, WebTransport and TCP, and turns on [Gossipsub](#gossipsub), [discovery](#finding-peers) and a [relay server](#relaying-for-others).
+- `Endpoint.open_config()` takes any number of addresses and protocols, over QUIC, WebTransport and TCP, and turns on [Gossipsub](#gossipsub), [discovery](#finding-peers), [relays and hole punching](#behind-a-nat) and a [relay server](#relaying-for-others).
 
 A [`PortableEndpoint`](#portable-endpoints) has no sockets: your program moves its packets.
 
@@ -87,7 +87,7 @@ fn open_node(seed: [u8]) -> minip2p.Endpoint needs { minip2p.Native } fails { mi
 
 | | `open()` | `open_with()` | `open_config()` |
 | --- | --- | --- | --- |
-| Key | new each time | your seed | your seed, or new each time without `with_seed` |
+| Key | new each time | your seed | [your key](#keys), or new each time without one |
 | Listens on | `127.0.0.1`, QUIC, a free port | one QUIC address | each `with_listen`, QUIC, WebTransport or TCP |
 | Protocols | `/echo/1` | one | each `with_protocol`, or none |
 | Events | `batch.events()` | `batch.events()` | `batch.all_events()` |
@@ -133,10 +133,68 @@ fn serve(mut endpoint: minip2p.Endpoint, mut received: u64) needs { minip2p.Nati
 
 Everything in an event borrows the batch, until the next `poll` into it: copy what you keep. Text comes as UTF-8 bytes. End each `match` with `_ => {}`, because later versions add events.
 
+### Dials and connections
+
+Every dial ends in one `ConnectSettled`. Right before it, `.Control { event: .DialSettled { id, outcome, .. } }` says how it went, with each address that failed and why:
+
+```blood
+fn describe(outcome: minip2p.DialOutcome) -> str {
+    match outcome {
+        .Connected { path: .Relayed { .. }, .. } => "connected through a relay",
+        .Connected { .. } => "connected",
+        .Cancelled => "cancelled",
+        .TimedOut { elapsed_ms, .. } => "gave up after $elapsed_ms ms",
+        .Failed { candidates, .. } => {
+            let left = candidates
+            if left.next() is .Some(failure) { std.text.from_utf8_lossy(failure.reason) } else { "failed" }
+        }
+        _ => "no way to the peer",
+    }
+}
+```
+
+- `connect_any` dials several addresses of one peer at once, and the first to connect wins. `connect_peer` takes only a peer id, and looks for the peer at your [relays](#behind-a-nat) and the addresses it has learned.
+- **`cancel_connect(id)` gives up on a dial**, which then settles as `Cancelled`. It does nothing to a dial that has settled: use `disconnect` on its connection. A dial gives up by itself after 30 seconds, or after `with_connect_deadline`.
+- `PeerReady` means that a peer has said which protocols it speaks. `Identified` has the rest of what it says about itself, and only its key is proven. `with_agent_version` sets what peers see of you.
+- `ping(peer)` is answered by `Pong` with the round-trip time, or by `PingFailed`.
+- `conn_info(conn)`, `conn_of(peer)`, `peers()`, `peer_info(peer)` and `stats()` tell how things are now.
+- `ConnClosing` comes before `ConnClosed` and says why, unless you called `disconnect`. `FailureCause` does the same for `Failed`. When both sides dial at once, `ConnReplaced` tells that one connection has replaced the other: open new streams on the new one.
+- `add_protocol` adds a protocol later, but peers that already identified this endpoint don't learn of it.
+- `set_external_addrs` tells peers about addresses the endpoint can't see itself, such as a forwarded port.
+
+### Keys
+
+The identity is one of `with_seed`, `with_hybrid_seed` for a post-quantum one from 64 random bytes, and `with_keypair` for a key that another libp2p program saved.
+
+By default, connections agree on their keys with a post-quantum exchange if the peer can. `with_key_exchange(.RequirePostQuantum)` refuses other peers. With `with_post_quantum_peers_only()` too, peers also need a post-quantum identity, and so does this endpoint. Other libp2p implementations may not be able to connect then.
+
+### Closing
+
+`close()` ends the endpoint at once. `close_within` first sends what is left and tells the peers. It blocks until that is done, for at most the time you give it:
+
+```blood
+/// `true` if every connection finished in time.
+fn leave(move endpoint: minip2p.Endpoint, mut batch: minip2p.Batch) -> bool needs { minip2p.Native } fails { minip2p.Error } {
+    let closing = endpoint.close_within(minip2p.DEFAULT_CLOSE_TIMEOUT_MS)
+    defer closing.close()
+    let clean = false
+    while closing.poll(mut batch)? {
+        let events = batch.all_events()
+        while events.next()? is .Some(event) {
+            if event is .Control { event: .Closed { report } } { clean = report.outcome == .Drained }
+        }
+    }
+    clean
+}
+```
+
+Deregister the endpoint, or close the poller, first. That everything was sent doesn't mean that the peer's program has read it: see [Known limits](#known-limits).
+
 ### Backpressure and memory
 
 - **Sending:** the endpoint queues at most 256 KiB per stream that the connection can't take yet, and per connection 1 MiB with QUIC or 4 MiB with TCP. Beyond that, `send` returns less than you gave it, or 0. Keep the rest, and go on after `Writable`.
-- **Receiving:** a peer can send one window on each stream, 1.25 MB with QUIC, before it needs `consumed`. Hold that back while you are busy, and the peer waits. QUIC has no limit for a whole connection by default, so a peer with many streams can use much more.
+- **`send_queued`** takes everything or nothing, and holds what the stream has no room for. `WriteAccepted` tells when it is all sent on. It holds at most 8 MiB on all streams, or what `with_write_budget` says, and then answers `OverBudget`.
+- **Receiving:** a peer can send one window on each stream, 1.25 MB with QUIC, before it needs `consumed`. Hold that back while you are busy, and the peer waits. For a protocol added by `with_protocol_options` with `.Automatic`, the endpoint does it for you, and a slow program no longer slows the peer down. The same setting limits how many streams peers can open. QUIC has no limit for a whole connection by default, so a peer with many streams can use much more.
 - **The batch** grows only when one event doesn't fit, such as a large Gossipsub message, and then keeps its size. Data is split to fit.
 
 An endpoint that strangers can reach should have lower limits. `.None` keeps a default, and the documentation of each field says what that is:
@@ -200,9 +258,38 @@ fn local_network() -> minip2p.Config {
 - **Being found is no reason to trust a peer.** Check `peer_id(conn)` as always. Over mDNS, anyone can claim any address for any peer.
 - When mDNS fails, `MdnsFailed` says why, and it tries again by itself. Everything else carries on.
 
+### Behind a NAT
+
+A relay makes an endpoint reachable that can't be dialed directly, such as one behind a home router. The endpoint reserves a place on the relay, and others dial it through there. Then both sides try to replace that connection with a direct one, by hole punching.
+
+Both sides name the same relay. `relay` is its address with the peer id, as `addr()` returns it, and could be [one of yours](#relaying-for-others):
+
+```blood
+fn behind_nat(relay: str) -> minip2p.Config {
+    minip2p.Config.new()
+        .with_listen("/ip4/0.0.0.0/udp/0/quic-v1")
+        .with_protocol("/my-app/1")
+        .with_relay(relay)
+}
+
+/// Dials `peer`, a peer id, through the relay, once that peer has its `RelayReserved`.
+fn reach(mut endpoint: minip2p.Endpoint, peer: str) -> minip2p.ConnectId needs { minip2p.Native } fails { minip2p.Error } {
+    endpoint.connect_peer(peer)?
+}
+```
+
+- **Wait for `.Nat { event: .RelayReserved { .. } }`** on the endpoint to be reached. The endpoint renews the reservation by itself, and `active_reservation()` returns it. After the computer has slept, call `resume()` to renew it at once.
+- `ConnectSettled` waits for hole punching to succeed or fail, so use the connection it names. `path(conn)` says whether that is `Direct`, `Punched` or `Relayed`.
+- **On the side that was dialed**, the first connection can be a relayed one that a direct one soon replaces. Streams don't move, so let the dialer open them, after its `ConnectSettled`.
+- Hole punching needs QUIC on both sides, and doesn't work through every NAT. If it fails, the relayed connection stays, within [the relay's limits](#relaying-for-others) on time and bytes.
+- When you know a peer's addresses, use `connect` or `connect_any`: they try the relay as well, shortly after the addresses. There are no `/p2p-circuit` addresses to dial.
+- `with_nat` changes one setting at a time. `.ForceRelay { on: true }` uses relays only, and `.HolePunching { on: false }` keeps relayed connections. `.Reserve { policy: .Never }` suits an endpoint that only dials. `with_circuit_limit` sets the memory of relayed connections.
+
+To find out whether an endpoint is reachable, add AutoNAT servers that you trust with `with_autonat_server`. `reachability()` and `ReachabilityChanged` tell the verdict. **It takes three servers that agree**, or as many as `.ConfidenceThreshold` says: with fewer it stays `Unknown`. An endpoint found to be public gives up its reservation, unless its policy is `.Always`.
+
 ### Relaying for others
 
-A relay on a public address lets peers that can't be reached directly be reached through it:
+A relay on a public address lets peers that can't be reached directly [be reached through it](#behind-a-nat):
 
 ```blood
 fn open_relay(seed: [u8]) -> minip2p.Endpoint needs { minip2p.Native } fails { minip2p.ConfigError } {
@@ -263,17 +350,17 @@ fn turn(
 - Provide both `minip2p.PortableNative` and `minip2p.Native`.
 - **It stays on the thread that opened it**, and ends with that thread. `PortableNative` isn't `shareable`, so the compiler refuses to use it in another task. An `Endpoint` may be used from any thread.
 - **Take every packet after each poll.** While 256 wait, the endpoint can neither send nor receive. `with_link` changes that number and the MTU, which is 1500.
+- **To only dial, leave `with_listen` out.** `listen_addrs()` then fails until `listen_on` adds an address. An `Endpoint` always needs one.
 - The clock never runs by itself and can't go back.
-- `endpoint.with({ e => e.publish("news", b"hello")? })?` calls the functions of other features. Gossipsub, discovery, mDNS and the relay server work here, but a portable relay can't announce addresses or join a mesh. QUIC, WebTransport and `register` don't.
+- `endpoint.with({ e => e.publish("news", b"hello")? })?` calls the functions of other features. Gossipsub, discovery, mDNS and the relay server work here, but a portable relay can't announce addresses or join a mesh. QUIC, WebTransport, `register` and `close_within` don't. Relays do, with `.HolePunching { on: false }`.
 - `with_socket_limits` sets the size and number of its TCP sockets: 8 KiB each way and 16 by default.
 
 ## Known limits
 
-- `close` and `disconnect` can lose data the other program hasn't read yet. `finish` your stream, and close only after the peer has answered and finished too. The side that answered waits for `ConnClosed` instead of closing. `has_pending()` being `false` only means that nothing is left to send. Data without a `RemoteFinished` after it may be incomplete.
+- `close`, `close_within` and `disconnect` can lose data the other program hasn't read yet. `finish` your stream, and close only after the peer has answered and finished too. The side that answered waits for `ConnClosed` instead of closing. `has_pending()` being `false` only means that nothing is left to send. Data without a `RemoteFinished` after it may be incomplete.
 - A close is sent once, in one UDP packet. If it is lost, the other peer notices only after the 30-second QUIC idle timeout.
-- You can't cancel a single dial.
 - At most 64 endpoints can be open at once, portable ones included.
-- mDNS is tested on a simulated network, not between real machines.
+- mDNS is tested on a simulated network, and hole punching on loopback: neither between real machines.
 
 ## Where this comes from
 

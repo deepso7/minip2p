@@ -107,10 +107,12 @@ Drive it like any other endpoint, but read `batch.all_events()`: `batch.events()
 
 | Feature | Settings | Events | Example |
 | --- | --- | --- | --- |
-| [Several addresses and protocols](dist/README.md#configured-endpoints) | `with_listen`, `with_listen_default`, `with_protocol` | `StreamReady`, `Control` | `echo/config_tests.blood` |
+| [Several addresses and protocols](dist/README.md#configured-endpoints) | `with_listen`, `with_listen_default`, `with_protocol` | `StreamReady` | `echo/config_tests.blood` |
+| [Dials, peers and connections](dist/README.md#dials-and-connections), [keys](dist/README.md#keys) and [closing](dist/README.md#closing) | `with_connect_deadline`, `with_timeouts`, `with_protocol_options`, `with_hybrid_seed`, `with_key_exchange` | `Control` | `echo/config_tests.blood` |
 | [Limits](dist/README.md#backpressure-and-memory) and WebTransport certificates | `with_quic_limits`, `with_tcp_config`, `with_webtransport_certificate` | `Transport` | `echo/transport_tests.blood` |
 | [Gossipsub](dist/README.md#gossipsub) | `with_gossipsub`, `with_gossipsub_config` | `Pubsub` | `echo/pubsub_tests.blood` |
 | [Beacons and mDNS](dist/README.md#finding-peers) | `with_discovery`, `with_mdns`, `with_peer_discovery_config` | `Discovery` | `echo/discovery_tests.blood` |
+| [Relays, AutoNAT and hole punching](dist/README.md#behind-a-nat) | `with_relay`, `with_autonat_server`, `with_nat`, `with_circuit_limit` | `Nat` | `echo/nat_tests.blood` |
 | [Relay server and mesh](dist/README.md#relaying-for-others) | `with_relay_server`, `with_relay_server_announce`, `with_relay_mesh` | `RelayServer` | `echo/relay_server_tests.blood` |
 | [Portable endpoints](dist/README.md#portable-endpoints) | `with_address`, `with_link`, `with_socket_limits`, `with_mdns_buffers` | as above | `echo/portable_tests.blood` |
 
@@ -118,12 +120,11 @@ A portable endpoint works only on the thread that opened it. Any other can be us
 
 ### Where it is tested
 
-CI builds the package and runs these tests on Ubuntu 24.04 on x86-64 and macOS 26 on Apple silicon. They use loopback, or a simulated network for portable endpoints. mDNS between real machines isn't tested from Blood.
+CI builds the package and runs these tests on Ubuntu 24.04 on x86-64 and macOS 26 on Apple silicon. They use loopback, or a simulated network for portable endpoints. mDNS between real machines and hole punching through real NATs aren't tested from Blood.
 
 ## Known limits
 
-- `close` and `disconnect` can lose data the other program hasn't read yet. `finish` your stream, and close only after the peer has answered and finished too. The side that answered waits for `ConnClosed` instead of closing. `has_pending()` being `false` only means that nothing is left to send. Data without a `RemoteFinished` after it may be incomplete.
+- `close`, `close_within` and `disconnect` can lose data the other program hasn't read yet. `finish` your stream, and close only after the peer has answered and finished too. The side that answered waits for `ConnClosed` instead of closing. `has_pending()` being `false` only means that nothing is left to send. Data without a `RemoteFinished` after it may be incomplete.
 - The other peer normally sees a close within a fraction of a second, also in the middle of a transfer. The close is sent once, in one UDP packet: if the packet is lost, or the socket has no room for it, the other peer notices only after the 30-second QUIC idle timeout.
 - `has_pending` covers all connections of an endpoint together.
-- You can't cancel a single dial.
 - At most 64 endpoints can be open at once, portable ones included.

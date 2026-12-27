@@ -4,9 +4,11 @@ Breaking changes and their migrations. Release notes for each tag are generated 
 
 ## Unreleased
 
-### Blood endpoints with TCP, Gossipsub, discovery, a relay server or no sockets
+### Blood endpoints with TCP, Gossipsub, discovery, relays, hole punching or no sockets
 
-`Endpoint.open_config(Config)` in the Blood binding opens an endpoint with any number of listen addresses and protocols, over QUIC, WebTransport and TCP, and with limits for each. `Config` also turns on Gossipsub, signed discovery beacons, mDNS, and a relay server that can join a mesh. Read the new events with `Batch.all_events()`; `Batch.events()` skips them. When settings can't work, `ConfigError` says why.
+`Endpoint.open_config(Config)` in the Blood binding opens an endpoint with any number of listen addresses and protocols, over QUIC, WebTransport and TCP, and with limits for each. `Config` also turns on Gossipsub, signed discovery beacons, mDNS, relays with hole punching, AutoNAT, and a relay server that can join a mesh. Read the new events with `Batch.all_events()`; `Batch.events()` skips them. When settings can't work, `ConfigError` says why.
+
+`Endpoint` also gains `connect_any`, `connect_peer`, `cancel_connect`, `ping`, `send_queued`, `add_protocol`, and lookups of peers and connections. Typed events say why a dial, connection or stream ended. `close_within` waits for the peers to be told, where `close` doesn't. `Config` takes post-quantum identities and policies.
 
 `PortableEndpoint` runs TCP over IP packets and a clock that the caller moves, for simulations and userspace networks. It works only on the thread that opened it, and needs `provide { minip2p.PortableNative, minip2p.Native }`.
 

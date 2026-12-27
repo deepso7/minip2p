@@ -6,7 +6,7 @@ It is experimental. There are three ways to open an endpoint:
 
 - `mp_open`: QUIC on loopback, a fresh key and the protocol `/echo/1`.
 - `mp_open_with`: one QUIC address, key and protocol from the caller.
-- `mp_open_config`: a list of settings, for several addresses and protocols, TCP, WebTransport, limits, Gossipsub, discovery, mDNS and the relay server. With an interface address such as `10.0.0.1/24` among them, the endpoint is portable: it has no sockets, and the caller moves its IP packets and sets its clock.
+- `mp_open_config`: a list of settings, for several addresses and protocols, TCP, WebTransport, limits, Gossipsub, discovery, mDNS, relays, hole punching and the relay server. With an interface address such as `10.0.0.1/24` among them, the endpoint is portable: it has no sockets, and the caller moves its IP packets and sets its clock.
 
 The caller owns the event loop. It waits on the endpoint's epoll or kqueue descriptor (`mp_fd`) with a timeout (`mp_deadline_ms`), and takes events in packed batches (`mp_poll_batch`). A portable endpoint has no descriptor. `mp_call` runs the operations that have no function of their own. `bindings/blood/ABI.md` is the contract.
 
