@@ -13,6 +13,7 @@ use crate::batch::{HEADER, MIN_BATCH, NO_STREAM};
 use crate::host::{self, Status};
 
 mod configured;
+mod credit_mode;
 mod discovery;
 mod nat;
 mod portable;

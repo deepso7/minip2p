@@ -21,7 +21,7 @@ fn node(address: &str) -> Node {
 }
 
 /// Moves every packet `from` has sent to `to`, and returns how many.
-fn deliver(from: &Node, to: &Node) -> usize {
+pub(super) fn deliver(from: &Node, to: &Node) -> usize {
     let mut moved = 0;
     loop {
         let packet = from.call(TAKE_PACKET, &[], MTU).expect("take");

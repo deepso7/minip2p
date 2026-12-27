@@ -135,6 +135,7 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `EndpointBuilder::{protocol, protocol_with_inbound_limit}` | `Config.with_protocol_options`, `Credit`, `Credit.{Automatic, Manual}` | covered |  |
 | `Endpoint::{add_protocol, add_manual_ack_protocol}` | `Endpoint.add_protocol` | covered |  |
 | `Endpoint::{protocol_id, protocol_name}`, `ProtocolId`, `ProtocolRef`, `EndpointEvent::StreamReady.protocol` |  | n/a | Handles that save comparing text; Blood names protocols |
+| `Endpoint::undelivered_streams` |  | n/a | The native library uses it to keep a stream's credit mode when its protocol turns manual |
 | `RESERVED_PROTOCOL_IDS` | `RESERVED_PROTOCOL_IDS` | covered |  |
 | `Endpoint::open_stream` | `Endpoint.{open_stream, open_stream_on}` | covered |  |
 | `StreamKey` | `StreamKey` | covered |  |

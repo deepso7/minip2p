@@ -477,26 +477,35 @@ impl<T: Transport, E: EntropySource, M: Carrier> Engine<T, E, M> {
         self.protocols.check_room(&protocol_id)?;
         self.core.add_protocol(protocol_id.clone())?;
         let id = self.protocols.intern(&protocol_id)?;
-        let queued = self.events.iter().filter_map(|event| match event {
+        let already_ready: Vec<_> = self.undelivered_streams(&protocol_id).collect();
+        self.acks.set_manual(protocol_id, already_ready);
+        Ok(id)
+    }
+
+    /// The streams of `protocol_id` whose `StreamReady` waits here or in the
+    /// swarm.
+    pub(crate) fn undelivered_streams(&self, protocol_id: &str) -> impl Iterator<Item = StreamKey> {
+        let queued = self.events.iter().filter_map(move |event| match event {
             EndpointEvent::StreamReady {
                 stream,
                 protocol_id: ready,
                 ..
-            } => (*ready == protocol_id).then_some(*stream),
+            } => (ready == protocol_id).then_some(*stream),
             _ => None,
         });
-        let buffered = self.core.buffered_events().filter_map(|event| match event {
-            SwarmEvent::StreamReady {
-                conn_id,
-                stream_id,
-                protocol_id: ready,
-                ..
-            } => (*ready == protocol_id).then_some(StreamKey::new(*conn_id, *stream_id)),
-            _ => None,
-        });
-        let already_ready: Vec<_> = queued.chain(buffered).collect();
-        self.acks.set_manual(protocol_id, already_ready);
-        Ok(id)
+        let buffered = self
+            .core
+            .buffered_events()
+            .filter_map(move |event| match event {
+                SwarmEvent::StreamReady {
+                    conn_id,
+                    stream_id,
+                    protocol_id: ready,
+                    ..
+                } => (ready == protocol_id).then_some(StreamKey::new(*conn_id, *stream_id)),
+                _ => None,
+            });
+        queued.chain(buffered)
     }
 
     /// Takes the next queued event, acknowledging its stream data (ADR

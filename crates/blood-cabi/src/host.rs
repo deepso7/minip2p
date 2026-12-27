@@ -177,7 +177,8 @@ pub(crate) struct Host<P: HostPlatform = StdPlatform> {
     owed: BTreeMap<StreamKey, usize>,
     /// The protocols whose data the endpoint acknowledges itself.
     auto_ack: BTreeSet<String>,
-    /// Their open streams. Such a stream never owes anything.
+    /// The open streams that became ready while their protocol was one. Such a
+    /// stream never owes anything.
     auto_ack_streams: BTreeSet<StreamKey>,
 }
 
@@ -228,7 +229,8 @@ impl<P: HostPlatform> Host<P> {
     }
 
     /// Adds an application protocol. As in the endpoint, one whose data the
-    /// caller acknowledges stays that way.
+    /// caller acknowledges stays that way, and one that turns so keeps its
+    /// ready streams as they are, reported or not.
     pub(crate) fn add_protocol(&mut self, protocol: &str, auto_ack: bool) -> Result<(), Failure> {
         if auto_ack {
             let known = self.endpoint.protocol_id(protocol).is_some();
@@ -238,7 +240,10 @@ impl<P: HostPlatform> Host<P> {
             }
         } else {
             self.endpoint.add_manual_ack_protocol(protocol)?;
-            self.auto_ack.remove(protocol);
+            if self.auto_ack.remove(protocol) {
+                self.auto_ack_streams
+                    .extend(self.endpoint.undelivered_streams(protocol));
+            }
         }
         if self.protocol.is_empty() {
             protocol.clone_into(&mut self.protocol);
@@ -903,6 +908,18 @@ pub(crate) fn run_inside(handle: u64, body: impl FnOnce()) -> i32 {
         Ok(0)
     }))
 }
+
+/// How many streams owe credit, and how many the endpoint acknowledges.
+#[cfg(test)]
+pub(crate) fn credit_entries(handle: u64) -> Result<(usize, usize), Status> {
+    with_host!(handle, |host| Ok((
+        host.owed.len(),
+        host.auto_ack_streams.len()
+    )))
+}
+
+#[cfg(test)]
+mod ack_tests;
 
 #[cfg(test)]
 mod tests {
