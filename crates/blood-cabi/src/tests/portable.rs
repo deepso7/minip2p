@@ -303,9 +303,46 @@ fn tcp_limits_start_from_the_portable_defaults() {
 }
 
 #[test]
-fn an_endpoint_that_listens_nowhere_is_refused() {
-    let silent = Config::default().with(ADDRESS, "10.0.0.1/24").open();
-    let (status, message) = silent.map(|_node| ()).expect_err("refused");
-    assert_eq!(status, Status::Refused.code().into());
-    assert!(message.contains("no bound local address"), "{message}");
+fn an_endpoint_that_listens_nowhere_can_dial() {
+    let client = Config::default()
+        .with(ADDRESS, "10.0.0.1/24")
+        .with(PROTOCOL_KEY, PROTOCOL)
+        .open()
+        .expect("open");
+    let server = node("10.0.0.2");
+    assert_eq!(client.address(), Vec::<u8>::new());
+    let listed = client.call(LISTEN_ADDRS, &[], 512);
+    assert_eq!(listed, Err(Status::Refused.code().into()));
+    client.dial(&server.address());
+    let mut received = Vec::new();
+    for now in 0..10_000u64 {
+        for node in [&client, &server] {
+            node.call(SET_CLOCK, &now.to_le_bytes(), 0).expect("clock");
+        }
+        for event in client.drain(4096) {
+            match event.kind {
+                8 => {
+                    client.open_stream(event.conn);
+                }
+                2 => {
+                    host::send(client.handle, event.conn, event.stream, b"hello");
+                }
+                _ => {}
+            }
+        }
+        let data = server.drain(4096).into_iter();
+        received.extend(
+            data.filter(|event| event.kind == 3)
+                .flat_map(|event| event.payload),
+        );
+        deliver(&client, &server);
+        deliver(&server, &client);
+        if !received.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(received, b"hello");
+    let bound = client.call(LISTEN_ON, b"/ip4/10.0.0.1/tcp/4001", MAX_ADDRESS);
+    bound.expect("listens");
+    client.call(LISTEN_ADDRS, &[], 512).expect("addresses");
 }

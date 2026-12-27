@@ -271,7 +271,15 @@ test "TCP limits apply and QUIC settings are refused" {
         assert refusal(listening("10.0.0.1").with_quic_limits(minip2p.QuicLimits {})).contains("no QUIC")
         assert refusal(listening("10.0.0.1").with_webtransport_certificate(b"", b"")).contains("no QUIC")
         assert refusal(listening("10.0.0.1").with_circuit_limit(.MaxFrame { bytes: 0 })).contains("CircuitLimits")
-        assert refusal(minip2p.Config.new()).contains("no bound local address")
+    }
+}
+
+test "an endpoint that listens nowhere can dial" {
+    provide { minip2p.PortableNative, minip2p.Native } {
+        let a = minip2p.Config.new().with_protocol("/second/1")
+        let net = Net.new(Node.open("10.0.0.1/24", a)?, Node.open("10.0.0.2/24", listening("10.0.0.2"))?)
+        defer net.close()
+        net.echo(pattern(4_096))?
     }
 }
 

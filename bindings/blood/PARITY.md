@@ -314,7 +314,7 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 | `Portable`, `PortableEndpoint`, `SmoltcpEndpoint` | `PortableEndpoint`, `PortableNative` | equivalent | Always TCP over smoltcp. It stays on its thread because `PortableNative` isn't shareable |
 | `PortableEndpointBuilder`, `SmoltcpEndpointBuilder`, `EndpointBuilder<Portable>::{new, smoltcp}`, `EndpointBuilder<Smoltcp>::build` | `PortableEndpoint.open` | equivalent | The system's entropy and a clock that starts at 0 |
 | `PortableBuildError` | `ConfigError` | equivalent | The same words |
-| `EndpointBuilder<Smoltcp>::listen` | `Config.with_listen` | equivalent | Rust can open without one, to only dial; Blood needs at least one |
+| `EndpointBuilder<Smoltcp>::listen` | `Config.with_listen` | equivalent | Without one, the endpoint can only dial |
 | `EndpointBuilder<Smoltcp>::{mdns, mdns_config}` | `Config.{with_mdns, with_mdns_config}` | equivalent | The same settings as for the std endpoint |
 | `EndpointBuilder<Smoltcp>::mdns_carrier_config`, `SmoltcpMdnsConfig` | `Config.with_mdns_buffers`, `MdnsBuffers`, `MdnsBuffers.{default, rx_bytes, tx_bytes, datagrams}` | equivalent | `MdnsConfig.enable_ipv6` is for the carrier too |
 | `EndpointBuilder<Smoltcp>::smoltcp_config`, `SmoltcpConfig` | `Config.with_socket_limits`, `SocketLimits`, `SocketLimits.{default, rx_buffer, tx_buffer, backlog, max_sockets, connect_timeout_ms, first_port, last_port}` | equivalent | `first_port` and `last_port` are `ephemeral_ports` |
