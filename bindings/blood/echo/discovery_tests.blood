@@ -112,6 +112,23 @@ test "beacons introduce two peers of a third, which dial each other, and a silen
     }
 }
 
+/// What `e` reports of goodbyes that this machine's network didn't take. mDNS may not fail otherwise.
+priv fn failed_goodbyes(mut e: minip2p.Endpoint) -> Vec<str> needs { minip2p.Native } fails { minip2p.Error, Fault } {
+    let batch = minip2p.Batch.with_capacity(65_536)
+    let messages: Vec<str> = []
+    while e.poll(mut batch)? {
+        let events = batch.all_events()
+        while events.next()? is .Some(event) {
+            match event {
+                .Discovery { event: .MdnsFailed { error: .Io { operation: .Send, .. }, message } } => { messages.push(std.text.from_utf8_lossy(message)) }
+                .Discovery { event: .MdnsFailed { message, .. } } => { fail Fault.Failed { message: std.text.from_utf8_lossy(message) } }
+                _ => {}
+            }
+        }
+    }
+    messages
+}
+
 test "mDNS ends on request, and an endpoint without discovery has an empty book" {
     provide { std.sys.Host, minip2p.Native } {
         let quiet = minip2p.PeerDiscoveryConfig.new()
@@ -119,8 +136,15 @@ test "mDNS ends on request, and an endpoint without discovery has an empty book"
         let mdns = minip2p.Endpoint.open_config(minip2p.Config.new().with_listen(QUIC).with_mdns().with_peer_discovery_config(quiet))?
         defer mdns.close()
         assert mdns.discovery_now_ms()?.is_some()
+        let refusal: Option<minip2p.Error> = try { mdns.shutdown_mdns()?; .None } catch { e => .Some(e) }
+        let reported: Vec<str> = []
+        if refusal.is_some() {
+            assert refusal == .Some(.Native { op: "shutdown_mdns", reason: .Refused })
+            reported.push(mdns.last_error()?)
+        }
         mdns.shutdown_mdns()?
-        mdns.shutdown_mdns()?
+        assert failed_goodbyes(mut mdns)? == reported
+        assert mdns.discovery_now_ms()?.is_some()
         let plain = minip2p.Endpoint.open_config(minip2p.Config.new().with_listen(QUIC))?
         defer plain.close()
         assert plain.discovery_now_ms()? == .None && plain.known_peers()?.is_empty()
