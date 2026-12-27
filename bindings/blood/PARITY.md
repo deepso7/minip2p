@@ -176,14 +176,15 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 
 | Rust | Blood | Status | Notes |
 | --- | --- | --- | --- |
-| `BindError` | `Error.OpenFailed`, `ConfigError`, `ConfigError.{reason, message}` | partial | Its class and words, but no variants |
-| `BindError::{Options, Swarm, Entropy, NatConfig, Discovery, RelayServer, RelayServerAnnounce, Gossipsub, Mdns, MdnsSocket, Quic, RelayMesh, Signing, Listen, ReadinessPoll, Invariant}`, `BindError::{ReadinessPoll.operation, ReadinessPoll.kind, ReadinessPoll.detail, Invariant.reason}` | `ConfigError.message` | partial | Only in words |
+| `BindError` | `Error.OpenFailed`, `ConfigError`, `ConfigError.{reason, message, cause}`, `OpenCause`, `OpenCause.Other` | partial | Its class and words, and a cause for listen addresses, but no variants |
+| `BindError::{Options, Swarm, Entropy, NatConfig, Discovery, RelayServer, RelayServerAnnounce, Gossipsub, Mdns, MdnsSocket, RelayMesh, Signing, ReadinessPoll, Invariant}`, `BindError::{ReadinessPoll.operation, ReadinessPoll.kind, ReadinessPoll.detail, Invariant.reason}` | `ConfigError.message` | partial | Only in words |
+| `BindError::{Quic, Listen}` | `ConfigError.{message, cause}`, `OpenCause.{AddressInUse, AddressNotAvailable, PermissionDenied}` | partial | Typed when a listen address is taken, missing or forbidden, otherwise in words |
 | `EndpointOptionsError`, `IpFamily`, `QuicBindError` | `ConfigError` | equivalent | The same words; `Reason.Refused` where the system said no, else `Reason.InvalidArgument` |
-| `DriverError` | `Error.Native`, `Reason.{Refused, Gone, DriveFailed}`, `Endpoint.last_error` | partial | Its class. The words too, but not for the functions that `Endpoint.open` endpoints have, such as `connect`, `send` and `poll` |
+| `DriverError` | `Error.Native`, `Reason.{Refused, Gone, DriveFailed}`, `Endpoint.last_error` | partial | Its class. The words too, for `Endpoint.poll` and the functions that `Endpoint.open_config` endpoints add, but not for others such as `connect` and `send` |
 | `DriverError::Full` | `Endpoint.send` | equivalent | Returns the accepted length |
 | `DriverError::{Transport, Swarm, Invariant, Entropy}`, `DriverError::Invariant.reason` | `Reason.{Refused, Gone, DriveFailed}`, `Endpoint.last_error` | partial | As `DriverError` |
 | `DriverError::EventBacklogExceeded` |  | n/a | Only `Swarm::run_until` returns it |
-| `SwarmError`, `TransportError`, `IoErrorKind` |  | gap | No typed detail, only what `DriverError` has |
+| `SwarmError`, `TransportError`, `IoErrorKind` |  | gap | No typed detail, only what `BindError` and `DriverError` have |
 | `Error` |  | n/a | Another name for `DriverError` |
 | `EndpointEvent::Error`, `SwarmRuntimeError`, `SwarmRuntimeError.{kind, peer_id, conn_id, stream_id, detail}` | `Event.Failed`, `Event.Failed.{conn, stream, message}`, `ControlEvent.FailureCause`, `ControlEvent.FailureCause.{conn, stream, kind, peer}` | covered | The cause comes right before the message |
 | `SwarmErrorKind`, `SwarmErrorKind::{Transport, Multistream, Identify, Ping, IdentifyStreamRejected, OpenStreamFailed, UnsupportedProtocol}` | `FailureKind`, `FailureKind.{Transport, Negotiation, Identify, Ping, IdentifyRejected, OpenStream, UnsupportedProtocol}` | covered |  |
@@ -371,4 +372,5 @@ In the tables, `A::{b, c}` stands for `A::b` and `A::c`. `Endpoint::x` is on eve
 |  | `Batch.all_events`, `AllEvents`, `AllEvents.next`, `Texts`, `Texts.{len, next}` | blood-only | Reading a batch in place |
 |  | `EndpointEvent`, `ControlEvent`, `TransportEvent`, `NatEvent`, `RelayServerEvent`, `PubsubEvent`, `DiscoveryEvent` | blood-only | Groups of the events above |
 |  | `ControlEvent.Unknown`, `DialOutcome.{Disconnected, Other}`, `IdentifyFailure.Other`, `PingFailure.Other`, `FailureKind.Other` | blood-only | A dial whose connection `Endpoint.disconnect` ended, and what a newer native library may add |
+|  | `OpenCause.TooManyEndpoints` | blood-only | The C ABI holds 64 endpoints |
 |  | `sooner` | blood-only | One wait over several endpoints |

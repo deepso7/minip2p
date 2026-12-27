@@ -37,7 +37,7 @@ Negative results are errors:
 | -4 | output buffer too small |
 | -5 | this one call was refused (stream still opening, more credit than is owed); the endpoint still works. From `mp_open_with`: the address can't be bound, or 64 handles are open |
 | -6 | the stream or connection has ended or never existed; nothing else is affected. Its kind-4 event may still be queued. `mp_consumed`, and `mp_send` with `len = 0`, return 0 instead |
-| -7 | `mp_poll_batch` only: driving the endpoint failed, which concerns all its connections. Queued events are kept for the next call |
+| -7 | `mp_poll_batch` only: driving the endpoint failed, which concerns all its connections. Queued events are kept for the next call. Operation `0x0101` says why |
 | -8 | a portable endpoint was used on another thread than the one that opened it |
 
 ## Event batch
@@ -95,7 +95,17 @@ Skip any unknown kind by its `payload_len`. Connection ids are never 0; stream i
 
 `mp_open_config` opens an endpoint with any settings. All the functions above work on it too. Its settings, the inputs and results of `mp_call` and its own events share one encoding: integers are little endian; `str` and bytes are a `u32` length and the bytes; a list is a `u32` count and its items; `bool` is a `u8`, 0 or 1; an optional field is a `bool`, then the value if it is 1. An empty buffer may be null. Buffers of one call must not overlap.
 
-`config` is any number of `key: u16, len: u32, value[len]`. An unknown key or malformed value is -3, and so is a second `0x01xx` key other than `0x0102` and `0x010c`, so no setting is ever ignored. On failure `error` holds a `str`, cut to fit.
+`config` is any number of `key: u16, len: u32, value[len]`. An unknown key or malformed value is -3, and so is a second `0x01xx` key other than `0x0102` and `0x010c`, so no setting is ever ignored. On failure `error` holds a `str`, cut to fit, then `cause: u8` if there is room for it:
+
+| Cause | Meaning |
+| --- | --- |
+| 0 | any other, as in a buffer without room for the cause. The text says what |
+| 1 | another socket has a listen address |
+| 2 | this machine doesn't have a listen address, at least not now |
+| 3 | the system doesn't allow a listen address, as for a port below 1024 |
+| 4 | 64 handles are open |
+
+Causes 1 to 3 are only about `0x0201` and `0x0202`, not about a mesh or mDNS socket, and come with -5, as does 4.
 
 | Key | Value |
 | --- | --- |
@@ -132,7 +142,7 @@ After an error other than -4, operation `0x0101` returns the reason. After -4 no
 
 | Op | Input | Result |
 | --- | --- | --- |
-| `0x0101` | none | why the handle's last failed `mp_call` failed: UTF-8, no length before it |
+| `0x0101` | none | why the handle's last failure happened, of `mp_call` or a -7 of `mp_poll_batch`: UTF-8, no length before it |
 | `0x0102` | none | `u64`: the `cap` that `mp_poll_batch` needs for the next queued record, 0 without one |
 | `0x0103` | `conn: u64, protocol: str` | `u64`: stream id, as `mp_open_stream` for any registered protocol |
 | `0x0105` | list of `str`: addresses of one peer | `u64`: connect id, as `mp_connect`. Dials all of them at once. -3 for none, or for several peers |
@@ -426,6 +436,6 @@ These events have `conn` 0 and `stream` 2^64-1. `source` is a `u8`: 0 for a sign
 
 A portable endpoint has no sockets: TCP runs over IP packets that the caller moves, on a clock that the caller sets. It belongs to the thread that opened it, and ends with it. `mp_fd` is -5. On any other thread every call is -8.
 
-To drive it, set the clock, hand over what arrived, call `mp_poll_batch` until it returns 0, take every packet, then ask `mp_deadline_ms`, which counts from the clock last set; 0 means start again at once. While the queue of packets to take is full, the endpoint can neither send nor receive. `mp_close` loses the packets not taken, so peers aren't told. To tell them, take the waiting packets, close with operation `0x0113`, then deliver every packet that `0x0703` still returns; packets that don't fit in the queue are never sent. Its kind 29 has outcome 0 when every connection was closed here, not when the peers know, and 1 when something could not close at once, such as a dial under way. To learn that the peers know, `mp_disconnect` each connection first, and go on until its kind 4.
+To drive it, set the clock, hand over what arrived, call `mp_poll_batch` until it returns 0, take every packet, then ask `mp_deadline_ms`, which counts from the clock last set; 0 means start again at once. While the queue of packets to take is full, the endpoint can neither send nor receive. `mp_close` loses the packets not taken, so peers aren't told. To tell them, take the waiting packets, close with operation `0x0113`, then deliver every packet that `0x0703` still returns; packets that don't fit in the queue are never sent. Its kind 29 has outcome 0 when every connection was closed here, not when the peers know, and 1 when something could not close at once, such as a dial under way. Nothing is sent again if a packet is lost. To make up for that, `mp_disconnect` each connection first, and go on driving for up to 10 s of the endpoint's clock before `mp_close`: until then TCP sends them again. The kind 4 comes at once and doesn't show that the peer knows; nothing here does.
 
 Without a `0x0201`, a `/tcp` address of its own, it can only dial: `mp_addr` is empty, and `0x0201` as an operation is -5 until `0x0704` adds one. `mp_addr` never has an address that `0x0704` added, so there it stays empty; `0x0201` as an operation returns all of them. TCP limits (`0x0204`) apply, with a default Yamux `receive_window` of 256 KiB, and so do those of relayed connections (`0x0320`–`0x0328`). There is no QUIC, so `0x0202`, `0x0203` and `0x0205` are -3, as are a relay server's announced addresses and mesh.
