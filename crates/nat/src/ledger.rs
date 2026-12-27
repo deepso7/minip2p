@@ -80,6 +80,15 @@ pub(crate) struct Attribution {
     pub(crate) owner: Option<Owner>,
 }
 
+/// An open punch window.
+struct PunchWindow {
+    /// When it ends (monotonic ms, exclusive).
+    until: u64,
+    /// The peer's inbound circuit that closed with the window open, while the
+    /// peer has not connected since.
+    closed_circuit: Option<ConnectionId>,
+}
+
 /// A replacement that left a relay for a direct connection: reported once,
 /// against the owner of the relayed path.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -99,7 +108,7 @@ pub(crate) struct PathLedger {
     /// connections are punches until a deadline (monotonic ms). The peer's
     /// own dial carries no purpose here, so the deadline is the only
     /// evidence that a connection it made is its punch.
-    windows: BTreeMap<(PeerId, Owner), u64>,
+    windows: BTreeMap<(PeerId, Owner), PunchWindow>,
     /// The attribution of each established connection.
     paths: BTreeMap<ConnectionId, Attribution>,
 }
@@ -158,8 +167,54 @@ impl PathLedger {
     /// connections from `peer` are its punches, until `until` (monotonic
     /// ms, exclusive).
     pub(crate) fn expect_punches(&mut self, peer: PeerId, owner: Owner, until: u64) {
-        let end = self.windows.entry((peer, owner)).or_insert(until);
-        *end = (*end).max(until);
+        let window = self.windows.entry((peer, owner)).or_insert(PunchWindow {
+            until,
+            closed_circuit: None,
+        });
+        window.until = window.until.max(until);
+    }
+
+    /// `conn_id`, attributed `closed`, closed and left `peer` disconnected.
+    /// The dialer closes the circuit once its punch lands, and that can
+    /// arrive ahead of the punch: an inbound circuit is kept with the peer's
+    /// newest inbound punch window for [`Self::take_closed_circuit`]. That
+    /// may be an earlier circuit's window, when this one ran no round of its
+    /// own. An attempt reports its own upgrade.
+    pub(crate) fn connection_closed(
+        &mut self,
+        peer: PeerId,
+        conn_id: ConnectionId,
+        closed: &Attribution,
+    ) {
+        if let (Path::Relayed { .. }, Some(Owner::Inbound(_))) = (&closed.path, closed.owner)
+            && let Some(window) = self.inbound_windows(peer).next_back()
+        {
+            window.closed_circuit = Some(conn_id);
+        }
+    }
+
+    /// `peer` connected again: the inbound circuit that closed inside a punch
+    /// window still open at `now_ms`, if any. Only this next connection can be
+    /// its upgrade, so the circuit is forgotten either way.
+    pub(crate) fn take_closed_circuit(
+        &mut self,
+        peer: PeerId,
+        now_ms: u64,
+    ) -> Option<ConnectionId> {
+        let (until, circuit) = self
+            .inbound_windows(peer)
+            .find_map(|window| Some((window.until, window.closed_circuit.take()?)))?;
+        (now_ms < until).then_some(circuit)
+    }
+
+    /// The punch windows of `peer`'s inbound circuits, oldest circuit first.
+    fn inbound_windows(
+        &mut self,
+        peer: PeerId,
+    ) -> impl DoubleEndedIterator<Item = &mut PunchWindow> {
+        self.windows
+            .range_mut((peer, Owner::Inbound(0))..=(peer, Owner::Inbound(u64::MAX)))
+            .map(|(_, window)| window)
     }
 
     /// Closes `owner`'s punch window for `peer` early: it gave up on the
@@ -252,12 +307,12 @@ impl PathLedger {
 
     /// Closes the punch windows that ended by `now_ms`.
     pub(crate) fn on_tick(&mut self, now_ms: u64) {
-        self.windows.retain(|_, until| *until > now_ms);
+        self.windows.retain(|_, window| window.until > now_ms);
     }
 
     /// When the next punch window ends.
     pub(crate) fn next_deadline(&self) -> Option<u64> {
-        self.windows.values().copied().min()
+        self.windows.values().map(|window| window.until).min()
     }
 
     /// No punch window is open. Dial and path records are not work: they
@@ -270,7 +325,7 @@ impl PathLedger {
     fn window_owner(&self, peer: &PeerId, now_ms: u64) -> Option<Owner> {
         self.windows
             .iter()
-            .find(|((windowed, _), until)| windowed == peer && now_ms < **until)
+            .find(|((windowed, _), window)| windowed == peer && now_ms < window.until)
             .map(|((_, owner), _)| *owner)
     }
 }

@@ -761,7 +761,11 @@ impl NatAgent {
                 peer_id, conn_id, ..
             } => {
                 touched_state = true;
-                self.forget_connection(*conn_id);
+                if let Some(closed) = self.forget_connection(*conn_id) {
+                    self.shared
+                        .ledger
+                        .connection_closed(*peer_id, *conn_id, &closed);
+                }
                 self.notify_connection_down(peer_id, *conn_id, swarm, now);
                 self.housekeeping.on_connection_closed(
                     peer_id,
@@ -1276,6 +1280,10 @@ impl NatAgent {
             claim,
             now.monotonic_ms,
         );
+        let closed_circuit = self
+            .shared
+            .ledger
+            .take_closed_circuit(*peer, now.monotonic_ms);
         if let Some((token, _)) = self.shared.ledger.finish_dial(conn_id) {
             self.shared.pending_session_dials.remove(&token);
         }
@@ -1295,8 +1303,9 @@ impl NatAgent {
                 now,
             );
         }
+        let mut upgraded = false;
         for circuit in self.inbound.values_mut() {
-            taken |= circuit.on_connection_established(
+            upgraded |= circuit.on_connection_established(
                 peer,
                 conn_id,
                 is_circuit,
@@ -1305,7 +1314,18 @@ impl NatAgent {
                 now,
             );
         }
-        taken
+        if !upgraded
+            && self.is_punched(conn_id)
+            && let Some(old_conn_id) = closed_circuit
+        {
+            self.shared.push_event(NatEvent::InboundDirectUpgrade {
+                peer: *peer,
+                old_conn_id,
+                new_conn_id: conn_id,
+            });
+            upgraded = true;
+        }
+        taken || upgraded
     }
 
     /// Drops what NAT recorded for `conn_id` — its dial, path, observation,
