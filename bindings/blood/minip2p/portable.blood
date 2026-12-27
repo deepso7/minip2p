@@ -1,11 +1,298 @@
 /// Endpoints without sockets, for simulations and userspace networks: the caller moves their IP
 /// packets and their clock.
+///
+/// Each turn of the caller's loop:
+///
+/// 1. [[PortableEndpoint.set_clock]],
+/// 2. [[PortableEndpoint.put_packet]] with every packet that arrived,
+/// 3. [[PortableEndpoint.poll]] until it returns `false`,
+/// 4. [[PortableEndpoint.take_packet]] until it returns `false`, and deliver those packets,
+/// 5. wait for a packet, or at most [[PortableEndpoint.timeout_ms]]. At 0, start again at once.
 namespace minip2p
 
-/// The C functions a [[PortableEndpoint]] needs. Unlike [[Native]] it isn't `shareable`: such an
-/// endpoint belongs to the thread that opened it, so pool tasks can't have this service.
+/// What keeps a [[PortableEndpoint]] on the thread that opened it: every function needs it and, unlike
+/// [[Native]], it isn't `shareable`, so no task can have it. Provide both.
 pub extern service PortableNative {
     priv fn open_config(config: [u8], mut error: [u8]) -> i64 = "mp_open_config"
     priv fn call(h: u64, op: u32, input: [u8], mut out: [u8]) -> i64 = "mp_call"
     priv fn close(h: u64) -> i32 = "mp_close"
+}
+
+priv const SET_ADDRESS: u16 = 0x0701
+priv const SET_LINK: u16 = 0x0702
+priv const SET_SOCKETS: u16 = 0x0703
+priv const SET_MDNS_BUFFERS: u16 = 0x0704
+
+priv const OP_SET_CLOCK: u32 = 0x0701
+priv const OP_PUT_PACKET: u32 = 0x0702
+priv const OP_TAKE_PACKET: u32 = 0x0703
+priv const OP_LISTEN_ON: u32 = 0x0704
+
+priv const REFUSED: i64 = -5
+
+/// The longest packet of a [[PortableEndpoint]] without [[Config.with_link]].
+pub const DEFAULT_MTU: u64 = 1500
+priv const MAX_MTU: u64 = 65_535
+
+/// Another address, as in [[PortableEndpoint.open]]. There can be two.
+pub fn Config.with_address(move c: Config, address: str) -> Config {
+    put_setting(mut c, SET_ADDRESS, address)
+    move c
+}
+
+/// The longest IP packet in bytes, and how many may wait in each direction: [[DEFAULT_MTU]] and 256
+/// without it. The least MTU is 576, or 1280 with an IPv6 address. Only for [[PortableEndpoint]].
+pub fn Config.with_link(move c: Config, mtu: u32, packets: u32) -> Config {
+    let value = std.bytes.Bytes.new()
+    value.push_u32_le(mtu)
+    value.push_u32_le(packets)
+    put_setting(mut c, SET_LINK, value)
+    move c
+}
+
+/// The memory and number of a [[PortableEndpoint]]'s TCP sockets.
+@derive(Copy, Eq, Show)
+pub struct SocketLimits {
+    /// Bytes each socket has to receive into. It bounds what the peer can send in one round trip.
+    pub rx_buffer: u32,
+    /// Bytes each socket has to send from.
+    pub tx_buffer: u32,
+    /// How many connections can arrive at once at each listen address.
+    pub backlog: u32,
+    /// Most sockets at a time, with the ones waiting for a connection or closing.
+    pub max_sockets: u32,
+    /// How long a TCP handshake may take, or `.None` for as long as it needs.
+    pub connect_timeout_ms: Option<u64>,
+    /// The local ports for dialing and for listening on port 0, from first to last.
+    pub first_port: u16,
+    pub last_port: u16,
+}
+
+/// The limits without [[Config.with_socket_limits]].
+pub fn SocketLimits.default() -> SocketLimits {
+    SocketLimits {
+        rx_buffer: 8192,
+        tx_buffer: 8192,
+        backlog: 2,
+        max_sockets: 16,
+        connect_timeout_ms: .Some(10_000),
+        first_port: 49_152,
+        last_port: 65_535,
+    }
+}
+
+/// Only for [[PortableEndpoint]].
+pub fn Config.with_socket_limits(move c: Config, limits: SocketLimits) -> Config {
+    let value = std.bytes.Bytes.new()
+    value.push_u32_le(limits.rx_buffer)
+    value.push_u32_le(limits.tx_buffer)
+    value.push_u32_le(limits.backlog)
+    value.push_u32_le(limits.max_sockets)
+    if limits.connect_timeout_ms is .Some(ms) {
+        value.push_byte(1)
+        value.push_u64_le(ms)
+    } else {
+        value.push_byte(0)
+    }
+    value.push_u16_le(limits.first_port)
+    value.push_u16_le(limits.last_port)
+    put_setting(mut c, SET_SOCKETS, value)
+    move c
+}
+
+/// The memory of mDNS on a [[PortableEndpoint]]. A datagram that doesn't fit is dropped.
+@derive(Copy, Eq, Show)
+pub struct MdnsBuffers {
+    /// Bytes for datagrams waiting to be read, for each IP version.
+    pub rx_bytes: u32,
+    /// Bytes for datagrams waiting to go out, likewise.
+    pub tx_bytes: u32,
+    /// Most datagrams waiting in each direction.
+    pub datagrams: u32,
+}
+
+/// The memory without [[Config.with_mdns_buffers]].
+pub fn MdnsBuffers.default() -> MdnsBuffers { MdnsBuffers { rx_bytes: 4096, tx_bytes: 4096, datagrams: 4 } }
+
+/// Only for [[PortableEndpoint]], and with [[Config.with_mdns]]. mDNS works by multicast: deliver such
+/// packets to every endpoint on the link.
+pub fn Config.with_mdns_buffers(move c: Config, buffers: MdnsBuffers) -> Config {
+    let value = std.bytes.Bytes.new()
+    value.push_u32_le(buffers.rx_bytes)
+    value.push_u32_le(buffers.tx_bytes)
+    value.push_u32_le(buffers.datagrams)
+    put_setting(mut c, SET_MDNS_BUFFERS, value)
+    move c
+}
+
+/// One reading of the caller's clock.
+@derive(Copy, Eq, Show)
+pub struct Now {
+    /// Milliseconds since any fixed moment. The clock starts at 0.
+    pub monotonic_ms: u64,
+    /// Seconds since 1970, if known. Relays tell peers with it when a reservation ends.
+    pub unix_seconds: Option<u64>,
+}
+
+/// A reading without the time of day.
+pub fn Now.from_millis(monotonic_ms: u64) -> Now { Now { monotonic_ms, unix_seconds: .None } }
+
+/// A libp2p endpoint over IP packets: TCP, with no socket of the system's. It works on one thread, the
+/// one that opened it, and ends with it. Spend it with [[PortableEndpoint.close]].
+///
+/// The functions that [[Endpoint]] has too do the same here, at the time last set.
+pub linear struct PortableEndpoint { priv inner: Endpoint }
+
+/// Opens an endpoint at `address`, an IP address and prefix length such as `10.0.0.1/24`. `config`
+/// needs at least one [[Config.with_listen]], such as `/ip4/10.0.0.1/tcp/4001`.
+pub fn PortableEndpoint.open(
+    address: str,
+    config: Config,
+) -> PortableEndpoint needs { PortableNative, Native } fails { ConfigError } {
+    let portable = Config.new().with_address(address)
+    portable.fields.push_bytes(config.fields)
+    PortableEndpoint { inner: Endpoint.open_config(portable)? }
+}
+
+/// Frees the endpoint. Packets not taken yet are lost, so peers aren't told. To tell them,
+/// [[PortableEndpoint.disconnect]] each connection first, then poll and deliver what
+/// [[PortableEndpoint.take_packet]] returns.
+pub fn PortableEndpoint.close(move e: PortableEndpoint) needs { PortableNative } {
+    let PortableEndpoint { inner } = move e
+    let Endpoint { handle } = move inner
+    // The handle is gone whatever the answer, so there is nothing for a caller to do about it.
+    let _ = PortableNative.close(handle)
+}
+
+/// Sets the clock, which never runs by itself. It can't go back: that fails with
+/// [[Reason.InvalidArgument]] and changes nothing.
+pub fn PortableEndpoint.set_clock(mut e: PortableEndpoint, now: Now) needs { PortableNative } fails { Error } {
+    let input = std.bytes.Bytes.new()
+    input.push_u64_le(now.monotonic_ms)
+    if now.unix_seconds is .Some(seconds) { input.push_u64_le(seconds) }
+    let none = std.bytes.Bytes.zeroed(1)
+    let code = PortableNative.call(e.inner.handle, OP_SET_CLOCK, input, mut none.slice_mut(0, 0))
+    let _ = checked("set_clock", code)?
+}
+
+/// Hands over one IP packet that arrived. `false` means that the queue is full and the packet wasn't
+/// taken: poll and take packets, then try again, or drop it as a router would.
+pub fn PortableEndpoint.put_packet(mut e: PortableEndpoint, packet: [u8]) -> bool needs { PortableNative } fails { Error } {
+    let none = std.bytes.Bytes.zeroed(1)
+    let code = PortableNative.call(e.inner.handle, OP_PUT_PACKET, packet, mut none.slice_mut(0, 0))
+    if code == REFUSED { return false }
+    let _ = checked("put_packet", code)?
+    true
+}
+
+/// Replaces the contents of `packet` with the next IP packet to deliver. `false` means that there is
+/// none. While the queue of them is full, the endpoint can neither send nor receive.
+pub fn PortableEndpoint.take_packet(mut e: PortableEndpoint, mut packet: std.bytes.Bytes) -> bool needs { PortableNative } fails { Error } {
+    let capacity = DEFAULT_MTU
+    packet.resize(capacity, 0)
+    let code = PortableNative.call(e.inner.handle, OP_TAKE_PACKET, b"", mut packet.slice_mut(0, capacity))
+    if code == BUFFER_TOO_SMALL {
+        capacity = MAX_MTU
+        packet.resize(capacity, 0)
+        code = PortableNative.call(e.inner.handle, OP_TAKE_PACKET, b"", mut packet.slice_mut(0, capacity))
+    }
+    if code < 0 { packet.clear() }
+    let len = checked("take_packet", code)?
+    if len > capacity { fail .MalformedBatch }
+    packet.resize(len, 0)
+    len > 0
+}
+
+/// How many milliseconds after the time last set the endpoint has to be polled again. `.None` is not
+/// before a packet arrives. Take every packet first: while some wait, it can stay 0 however often the
+/// endpoint is polled.
+pub fn PortableEndpoint.timeout_ms(e: PortableEndpoint) -> Option<u64> needs { PortableNative, Native } fails { Error } {
+    let .Some(ns) = e.inner.timeout_ns()? else { return .None }
+    .Some(ns / 1_000_000)
+}
+
+/// Listens on another `/tcp` address of this endpoint, and returns what a peer can dial. Port 0 picks
+/// one of [[SocketLimits]].
+pub fn PortableEndpoint.listen_on(mut e: PortableEndpoint, address: str) -> str needs { PortableNative, Native } fails { Error } {
+    std.text.from_utf8_lossy(query(e.inner.handle, "listen_on", OP_LISTEN_ON, address)?)
+}
+
+/// Runs `body` on this as an [[Endpoint]], for the functions of every other feature. They fail as they
+/// do there:
+///
+/// ```blood
+/// endpoint.with({ e => e.publish("news", b"hello")? })?
+/// ```
+///
+/// [[Endpoint.register]] always fails with [[Reason.Refused]]: there is no descriptor.
+pub fn PortableEndpoint.with<T>(
+    mut e: PortableEndpoint,
+    body: (mut Endpoint) -> T fails E,
+) -> T needs { PortableNative } fails E {
+    body(mut e.inner)?
+}
+
+/// As [[Endpoint.listen_addrs]].
+pub fn PortableEndpoint.listen_addrs(e: PortableEndpoint) -> Vec<str> needs { PortableNative, Native } fails { Error } {
+    e.inner.listen_addrs()?
+}
+
+/// As [[Endpoint.peer_id]].
+pub fn PortableEndpoint.peer_id(e: PortableEndpoint, conn: u64) -> str needs { PortableNative, Native } fails { Error } {
+    e.inner.peer_id(conn)?
+}
+
+/// As [[Endpoint.connect]].
+pub fn PortableEndpoint.connect(mut e: PortableEndpoint, addr: str) -> ConnectId needs { PortableNative, Native } fails { Error } {
+    e.inner.connect(addr)?
+}
+
+/// As [[Endpoint.open_stream]].
+pub fn PortableEndpoint.open_stream(mut e: PortableEndpoint, conn: u64) -> StreamKey needs { PortableNative, Native } fails { Error } {
+    e.inner.open_stream(conn)?
+}
+
+/// As [[Endpoint.open_stream_on]].
+pub fn PortableEndpoint.open_stream_on(mut e: PortableEndpoint, conn: u64, protocol: str) -> StreamKey needs { PortableNative, Native } fails { Error } {
+    e.inner.open_stream_on(conn, protocol)?
+}
+
+/// As [[Endpoint.send]].
+pub fn PortableEndpoint.send(mut e: PortableEndpoint, key: StreamKey, data: [u8]) -> u64 needs { PortableNative, Native } fails { Error } {
+    e.inner.send(key, data)?
+}
+
+/// As [[Endpoint.consumed]].
+pub fn PortableEndpoint.consumed(mut e: PortableEndpoint, key: StreamKey, n: u64) needs { PortableNative, Native } fails { Error } {
+    e.inner.consumed(key, n)?
+}
+
+/// As [[Endpoint.finish]].
+pub fn PortableEndpoint.finish(mut e: PortableEndpoint, key: StreamKey) needs { PortableNative, Native } fails { Error } {
+    e.inner.finish(key)?
+}
+
+/// As [[Endpoint.reset]].
+pub fn PortableEndpoint.reset(mut e: PortableEndpoint, key: StreamKey) needs { PortableNative, Native } fails { Error } {
+    e.inner.reset(key)?
+}
+
+/// As [[Endpoint.disconnect]].
+pub fn PortableEndpoint.disconnect(mut e: PortableEndpoint, conn: u64) needs { PortableNative, Native } fails { Error } {
+    e.inner.disconnect(conn)?
+}
+
+/// As [[Endpoint.has_pending]].
+pub fn PortableEndpoint.has_pending(e: PortableEndpoint) -> bool needs { PortableNative, Native } fails { Error } {
+    e.inner.has_pending()?
+}
+
+/// As [[Endpoint.poll]]. Read the batch with [[Batch.all_events]].
+pub fn PortableEndpoint.poll(mut e: PortableEndpoint, mut batch: Batch) -> bool needs { PortableNative, Native } fails { Error } {
+    e.inner.poll(mut batch)?
+}
+
+/// As [[Endpoint.last_error]].
+pub fn PortableEndpoint.last_error(e: PortableEndpoint) -> str needs { PortableNative, Native } fails { Error } {
+    e.inner.last_error()?
 }

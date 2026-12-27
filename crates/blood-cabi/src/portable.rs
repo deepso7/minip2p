@@ -12,41 +12,68 @@ use std::time::Duration;
 use minip2p::smoltcp::iface::{Config, Interface};
 use minip2p::smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use minip2p::smoltcp::time::Instant;
-use minip2p::smoltcp::wire::{HardwareAddress, IpCidr};
+use minip2p::smoltcp::wire::{HardwareAddress, IpAddress, IpCidr};
 use minip2p::{
-    Clock, Ed25519Keypair, Endpoint, EntropySource, Keypair, ManualClock, Now, PortableBuildError,
-    PortableEndpointBuilder, SharedEntropy, SmoltcpStack, SmoltcpTransport,
+    Clock, Ed25519Keypair, Endpoint, EntropySource, Keypair, ManualClock, Multiaddr, Now, PeerAddr,
+    PortableBuildError, PortableEndpointBuilder, SharedEntropy, SmoltcpConfig, SmoltcpMdnsConfig,
+    SmoltcpStack, SmoltcpTransport,
 };
 use minip2p_core::platform::StdEntropy;
 
 use crate::host::{self, Host, HostPlatform, Status};
 use crate::lane::{self, Failure, Lane, Out, Settings};
-use crate::wire::{Malformed, Reader};
+use crate::wire::Reader;
 
-/// This endpoint's address and prefix, such as `10.0.0.1/24`, as raw UTF-8;
-/// repeat the key for more. Its presence makes the endpoint portable.
+/// This endpoint's unicast address and prefix, such as `10.0.0.1/24`, as raw
+/// UTF-8; repeat the key for a second. Its presence makes the endpoint
+/// portable, so it comes before the other keys here.
 pub(crate) const ADDRESS: u16 = 0x0701;
+/// `mtu: u32, packets: u32`: the longest IP packet, and how many may wait in
+/// each direction.
+pub(crate) const LINK: u16 = 0x0702;
+/// `rx_buffer: u32, tx_buffer: u32, backlog: u32, max_sockets: u32,
+/// connect_timeout_ms: optional u64, first_port: u16, last_port: u16`: a
+/// [`SmoltcpConfig`].
+pub(crate) const SOCKETS: u16 = 0x0703;
+/// `rx_payload_bytes: u32, tx_payload_bytes: u32, packet_slots: u32`: the
+/// buffers of a [`SmoltcpMdnsConfig`], for [`crate::discovery::MDNS`].
+pub(crate) const MDNS_BUFFERS: u16 = 0x0704;
 
-/// `monotonic_ms: u64`: sets the clock, which never runs by itself.
+/// `monotonic_ms: u64`, then the `unix_seconds: u64` if they are known: sets
+/// the clock, which never runs by itself.
 pub(crate) const SET_CLOCK: u32 = 0x0701;
 /// Hands over one received IP packet, the whole input. [`Status::Refused`]
 /// means that the queue is full: poll first.
 pub(crate) const PUT_PACKET: u32 = 0x0702;
-/// Returns the next IP packet to deliver, or nothing. Needs room for
-/// [`MTU`] bytes.
+/// Returns the next IP packet to deliver, or nothing. Room for the MTU is
+/// always enough.
 pub(crate) const TAKE_PACKET: u32 = 0x0703;
+/// A `/tcp` listen address, as raw UTF-8: listens on it too, and returns it
+/// as [`LISTEN_ADDRS`](crate::transport::LISTEN_ADDRS) does, unframed.
+/// Needs room for [`MAX_ADDRESS`] bytes.
+pub(crate) const LISTEN_ON: u32 = 0x0704;
 
+/// The MTU unless [`LINK`] says otherwise.
 pub(crate) const MTU: usize = 1500;
-/// Most packets waiting in one direction.
-const MAX_PACKETS: usize = 256;
+/// Most packets waiting in one direction, likewise.
+const PACKETS: usize = 256;
+/// The shortest MTU each IP version allows, and the longest packet of both.
+const MIN_MTU_V4: usize = 576;
+const MIN_MTU_V6: usize = 1280;
+const MAX_MTU: usize = 65_535;
+/// Largest socket buffer smoltcp takes; it panics above.
+const MAX_SOCKET_BUFFER: usize = 1 << 30;
+pub(crate) const MAX_ADDRESS: usize = 512;
 
 pub(crate) type PortablePlatform =
     minip2p::Portable<SmoltcpTransport<Link, StdEntropy>, SharedEntropy<StdEntropy>, ManualClock>;
 
 /// The packets on their way in and out of the stack. None is dropped for want
 /// of room: a full queue holds up whoever fills it.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Link {
+    mtu: usize,
+    limit: usize,
     received: VecDeque<Vec<u8>>,
     sent: VecDeque<Vec<u8>>,
     /// The stack wanted to send since the last poll and had no room, which
@@ -54,9 +81,28 @@ pub(crate) struct Link {
     starved: bool,
 }
 
+impl Default for Link {
+    fn default() -> Self {
+        Self {
+            mtu: MTU,
+            limit: PACKETS,
+            received: VecDeque::new(),
+            sent: VecDeque::new(),
+            starved: false,
+        }
+    }
+}
+
 impl Link {
     fn has_room(&self) -> bool {
-        self.sent.len() < MAX_PACKETS
+        self.sent.len() < self.limit
+    }
+
+    fn sender(&mut self) -> Sender<'_> {
+        Sender {
+            queue: &mut self.sent,
+            mtu: self.mtu,
+        }
     }
 
     /// Whether a poll would get further now.
@@ -73,13 +119,20 @@ impl RxToken for Received {
     }
 }
 
-pub(crate) struct Sender<'a>(&'a mut VecDeque<Vec<u8>>);
+pub(crate) struct Sender<'a> {
+    queue: &'a mut VecDeque<Vec<u8>>,
+    mtu: usize,
+}
 
 impl TxToken for Sender<'_> {
     fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, len: usize, write: F) -> R {
         let mut packet = vec![0; len];
         let result = write(&mut packet);
-        self.0.push_back(packet);
+        // TCP keeps to the MTU. A longer datagram is lost, as on a real link:
+        // the stack has no way to be told.
+        if len <= self.mtu {
+            self.queue.push_back(packet);
+        }
         result
     }
 }
@@ -95,7 +148,7 @@ impl Device for Link {
         }
         self.transmit(now)?;
         let packet = self.received.pop_front()?;
-        Some((Received(packet), Sender(&mut self.sent)))
+        Some((Received(packet), self.sender()))
     }
 
     fn transmit(&mut self, _now: Instant) -> Option<Sender<'_>> {
@@ -103,13 +156,13 @@ impl Device for Link {
             self.starved = true;
             return None;
         }
-        Some(Sender(&mut self.sent))
+        Some(self.sender())
     }
 
     fn capabilities(&self) -> DeviceCapabilities {
         let mut capabilities = DeviceCapabilities::default();
         capabilities.medium = Medium::Ip;
-        capabilities.max_transmission_unit = MTU;
+        capabilities.max_transmission_unit = self.mtu;
         capabilities
     }
 }
@@ -117,21 +170,72 @@ impl Device for Link {
 #[derive(Default)]
 pub(crate) struct Portable {
     pub(crate) addresses: Vec<IpCidr>,
+    link: Link,
+    sockets: SmoltcpConfig,
+    mdns_buffers: Option<SmoltcpMdnsConfig>,
+}
+
+/// A `u32` that sizes something, which 0 can't.
+fn size(value: &mut Reader<'_>) -> Result<usize, Failure> {
+    match usize::try_from(value.u32()?) {
+        Ok(0) | Err(_) => Err(Failure::invalid("a size or count must be at least 1")),
+        Ok(size) => Ok(size),
+    }
+}
+
+fn read_sockets(value: &mut Reader<'_>) -> Result<SmoltcpConfig, Failure> {
+    let config = SmoltcpConfig {
+        rx_buffer: size(value)?,
+        tx_buffer: size(value)?,
+        backlog: size(value)?,
+        max_sockets: size(value)?,
+        connect_timeout_ms: value.bool()?.then(|| value.u64()).transpose()?,
+        ephemeral_ports: value.u16()?..=value.u16()?,
+    };
+    if config.rx_buffer.max(config.tx_buffer) > MAX_SOCKET_BUFFER {
+        return Err(Failure::invalid("a socket buffer is over 1 GiB"));
+    }
+    if config.ephemeral_ports.is_empty() || config.ephemeral_ports.contains(&0) {
+        return Err(Failure::invalid("the ports to dial from are not a range"));
+    }
+    Ok(config)
 }
 
 impl Lane for Portable {
     fn set(&mut self, key: u16, value: &mut Reader<'_>) -> Result<(), Failure> {
+        if key != ADDRESS && self.addresses.is_empty() {
+            return Err(Failure::invalid(
+                "only for a portable endpoint: its address comes first",
+            ));
+        }
         match key {
             ADDRESS => {
                 let text = core::str::from_utf8(value.rest()).map_err(Failure::invalid)?;
-                let address = text
+                let address: IpCidr = text
                     .parse()
                     .map_err(|()| Failure::invalid("not an IP address with a prefix length"))?;
+                // The stack panics on any other.
+                if !address.address().is_unicast() {
+                    return Err(Failure::invalid("not a unicast address"));
+                }
                 self.addresses.push(address);
-                Ok(())
             }
-            _ => Err(Failure::invalid("unknown setting")),
+            LINK => {
+                self.link.mtu = size(value)?;
+                self.link.limit = size(value)?;
+            }
+            SOCKETS => self.sockets = read_sockets(value)?,
+            MDNS_BUFFERS => {
+                self.mdns_buffers = Some(SmoltcpMdnsConfig {
+                    rx_payload_bytes: size(value)?,
+                    tx_payload_bytes: size(value)?,
+                    packet_slots: size(value)?,
+                    ..SmoltcpMdnsConfig::default()
+                });
+            }
+            _ => return Err(Failure::invalid("unknown setting")),
         }
+        Ok(())
     }
 }
 
@@ -144,31 +248,47 @@ impl Portable {
     ) -> Result<(), Failure> {
         match op {
             SET_CLOCK => {
-                let now = input.u64()?;
+                let mut now = Now::from_millis(input.u64()?);
+                if !input.is_empty() {
+                    now = now.with_unix_seconds(input.u64()?);
+                }
                 input.end()?;
+                if now.monotonic_ms > Now::MAX_MONOTONIC_MS {
+                    return Err(Failure::invalid("the clock ends before that"));
+                }
                 let clock = host.endpoint.clock_mut();
-                if now < clock.now().monotonic_ms {
+                if now.monotonic_ms < clock.now().monotonic_ms {
                     return Err(Failure::invalid("the clock can't go back"));
                 }
-                clock.set(Now::from_millis(now));
+                clock.set(now);
             }
             PUT_PACKET => {
                 let packet = input.rest();
-                if packet.is_empty() || packet.len() > MTU {
-                    return Err(Malformed.into());
+                let link = &mut host.extra.borrow_mut().device;
+                if packet.is_empty() || packet.len() > link.mtu {
+                    return Err(Failure::invalid("not between 1 byte and the MTU"));
                 }
-                let received = &mut host.extra.borrow_mut().device.received;
-                if received.len() >= MAX_PACKETS {
+                if link.received.len() >= link.limit {
                     return Err(Failure::refused("the packet queue is full"));
                 }
-                received.push_back(packet.to_vec());
+                link.received.push_back(packet.to_vec());
             }
             TAKE_PACKET => {
                 input.end()?;
-                out.reserve(MTU)?;
-                if let Some(packet) = host.extra.borrow_mut().device.sent.pop_front() {
+                let sent = &mut host.extra.borrow_mut().device.sent;
+                out.reserve(sent.front().map_or(0, Vec::len))?;
+                if let Some(packet) = sent.pop_front() {
                     out.fields.raw(&packet);
                 }
+            }
+            LISTEN_ON => {
+                let text = core::str::from_utf8(input.rest()).map_err(Failure::invalid)?;
+                let address: Multiaddr = text.parse().map_err(Failure::invalid)?;
+                out.reserve(MAX_ADDRESS)?;
+                let own = *host.endpoint.peer_id();
+                let bound = host.endpoint.listen_on(&address)?;
+                let bound = PeerAddr::new(bound, own).map_err(Failure::refused)?;
+                out.fields.raw(bound.to_string().as_bytes());
             }
             _ => return Err(Failure::invalid(format!("unknown operation {op:#06x}"))),
         }
@@ -192,7 +312,10 @@ impl HostPlatform for PortablePlatform {
         if host.extra.borrow().device.is_runnable() {
             return Some(Duration::ZERO);
         }
-        let due = host.endpoint.next_deadline()?;
+        let due = host
+            .endpoint
+            .next_deadline()
+            .filter(|due| !due.is_never())?;
         let now = host.endpoint.clock_mut().now();
         Some(Duration::from_millis(due.millis_until(now)))
     }
@@ -213,13 +336,25 @@ pub(crate) fn bind(mut settings: Settings) -> Result<Host<PortablePlatform>, Fai
         Some(identity) => Keypair::from(identity),
         None => Ed25519Keypair::generate().into(),
     };
-    let mut link = Link::default();
+    let portable = core::mem::take(&mut settings.portable);
+    let mut link = portable.link;
+    let has_v6 = |address: &IpCidr| matches!(address.address(), IpAddress::Ipv6(_));
+    let min_mtu = if portable.addresses.iter().any(has_v6) {
+        MIN_MTU_V6
+    } else {
+        MIN_MTU_V4
+    };
+    if !(min_mtu..=MAX_MTU).contains(&link.mtu) {
+        return Err(Failure::invalid(format!(
+            "the MTU must be between {min_mtu} and {MAX_MTU}"
+        )));
+    }
     let mut config = Config::new(HardwareAddress::Ip);
     config.random_seed = StdEntropy.next_u64().map_err(Failure::refused)?;
     let mut interface = Interface::new(config, &mut link, Instant::ZERO);
     let mut fits = true;
     interface.update_ip_addrs(|room| {
-        for address in &settings.portable.addresses {
+        for address in &portable.addresses {
             fits &= room.push(*address).is_ok();
         }
     });
@@ -233,7 +368,19 @@ pub(crate) fn bind(mut settings: Settings) -> Result<Host<PortablePlatform>, Fai
             StdEntropy,
             ManualClock::default(),
         ))?
-        .smoltcp(stack.clone());
+        .smoltcp(stack.clone())
+        .smoltcp_config(portable.sockets);
+    match (settings.discovery.mdns.take(), portable.mdns_buffers) {
+        (Some(config), buffers) => {
+            let carrier = SmoltcpMdnsConfig {
+                enable_ipv6: config.enable_ipv6,
+                ..buffers.unwrap_or_default()
+            };
+            builder = builder.mdns_config(config).mdns_carrier_config(carrier);
+        }
+        (None, Some(_)) => return Err(Failure::invalid("mDNS has buffers but isn't on")),
+        (None, None) => {}
+    }
     for address in &settings.transport.listen {
         builder = builder.listen(address.to_string());
     }
@@ -300,7 +447,7 @@ mod tests {
     #[test]
     fn a_full_link_holds_packets_back_until_one_is_taken() {
         let mut link = Link::default();
-        for _ in 0..MAX_PACKETS {
+        for _ in 0..PACKETS {
             let sender = link.transmit(Instant::ZERO).expect("room");
             sender.consume(1, |packet| packet.fill(1));
         }
@@ -311,5 +458,15 @@ mod tests {
         link.received.clear();
         link.sent.pop_front();
         assert!(link.is_runnable(), "it was refused room before");
+    }
+
+    #[test]
+    fn a_packet_over_the_mtu_is_lost_on_the_way_out() {
+        let mut link = Link::default();
+        for (len, kept) in [(MTU + 1, 0), (MTU, 1)] {
+            let sender = link.transmit(Instant::ZERO).expect("room");
+            sender.consume(len, |packet| packet.fill(1));
+            assert_eq!(link.sent.len(), kept);
+        }
     }
 }
