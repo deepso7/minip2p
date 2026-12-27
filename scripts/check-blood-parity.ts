@@ -5,8 +5,8 @@
  * `minip2p` crate root exports, every public method and trait impl of
  * `Endpoint` and `EndpointBuilder` on each platform, and the public fields and
  * variants of each exported type the mapping calls covered or partial (a
- * variant's fields once the variant is). Every item needs exactly one row, so a new Rust API fails CI until someone decides
- * what Blood does about it.
+ * variant's fields once the variant is). Every item needs exactly one row, so a
+ * new Rust API fails CI until someone decides what Blood does about it.
  *
  * What it can't tell is whether a covered row behaves the same, or whether a
  * signature changed: those are for the binding's compiler, tests and reviewers.
@@ -20,13 +20,7 @@ import path from "node:path";
 
 import { Data, Effect } from "effect";
 
-import {
-  escapeRegExp,
-  isFile,
-  readText,
-  sortedStrings,
-  splitLines,
-} from "./runtime.ts";
+import { isFile, readText, sortedStrings, splitLines } from "./runtime.ts";
 import type { FileError } from "./runtime.ts";
 
 /** The checked mapping. */
@@ -35,7 +29,6 @@ const ENDPOINT_ROOT = "crates/minip2p/src/lib.rs";
 const ENDPOINT_PACKAGE = "minip2p-rs";
 const CABI_ROOT = "crates/blood-cabi/src/lib.rs";
 const BLOOD_DIR = "bindings/blood/minip2p";
-const EVENT_TYPE = "EndpointEvent";
 /** Exported names that no workspace crate defines. */
 const EXTERNAL_EXPORTS: ReadonlySet<string> = new Set(["Bytes", "smoltcp"]);
 
@@ -64,15 +57,12 @@ export interface CrateDir {
   readonly name: string;
 }
 
-/** A public type and the fields or variants a caller can name. */
-type Members = ReadonlyMap<string, readonly string[]>;
-
 /** The public Rust surface. */
 export interface RustSurface {
   /** Names exported by the crate root. */
   readonly exports: ReadonlySet<string>;
   /** Members of each exported struct and enum. */
-  readonly members: Members;
+  readonly members: ReadonlyMap<string, readonly string[]>;
   /** `Endpoint::poll`, `EndpointBuilder<Std>::bind`, `Endpoint<Std>: AsRawFd`. */
   readonly methods: ReadonlySet<string>;
 }
@@ -289,6 +279,10 @@ const importLeaves = (
   return [[alias?.trim() ?? last, full]];
 };
 
+/** The import tree of a `use` item, whose braces were read as its body. */
+const importTree = ({ body, head, name }: Item): string =>
+  name + head + (body && `{${body}}`);
+
 /** Crate-root exports and where each comes from: a path, or `""` if local. */
 const exportsOf = (
   file: string,
@@ -303,9 +297,7 @@ const exportsOf = (
       found.set(item.name, "");
       continue;
     }
-    // `use` trees have braces, so the item split them into head and body.
-    const tree = item.name + item.head + (item.body && `{${item.body}}`);
-    for (const [name, source] of importLeaves(tree)) {
+    for (const [name, source] of importLeaves(importTree(item))) {
       if (name !== "*") {
         found.set(name, source);
         continue;
@@ -334,7 +326,7 @@ const fieldsOf = (body: string, prefix: string, all: boolean): string[] =>
       : [];
   });
 
-/** `Type.field`, `Type::Variant` and `Type::Variant.field` of a definition. */
+/** `Type.field`, `Type::Variant` and `Type::Variant.field` of a struct or enum. */
 const membersOf = (item: Item, name: string, separator = "::"): string[] =>
   item.kind === "enum"
     ? splitCommas(item.body).flatMap((part) => {
@@ -415,13 +407,15 @@ const methodsOf = (items: readonly Item[]): string[] =>
       .map((member) => `${owner}::${member.name}`);
   });
 
-/** The crate `name` and every workspace crate it depends on. */
+/**
+ * The crate `name` and every workspace crate it depends on, however deep: a
+ * set also yields the names added while it is iterated.
+ */
 const dependencyClosure = (
   crates: readonly CrateDir[],
   name: string
 ): CrateDir[] => {
   const names = new Set([name]);
-  // A set yields what is added while it is iterated.
   for (const next of names) {
     for (const dep of crates.find((crate) => crate.name === next)?.deps ?? []) {
       names.add(dep);
@@ -453,8 +447,7 @@ export const rustSurface = (
               strip
             );
       for (const item of [...found.values()].flatMap(({ items }) => items)) {
-        const named = /^(?:struct|enum|union|trait|type|const|static|fn|mod)$/u;
-        if (item.public && named.test(item.kind)) {
+        if (item.public && item.kind !== "use") {
           for (const key of [
             `${crate.name.replaceAll("-", "_")}::${item.name}`,
             item.name,
@@ -479,13 +472,7 @@ export const rustSurface = (
           fail(`blood-parity: can't find the definition of export ${name}`);
         }
         members.set(name, [
-          ...new Set(
-            found.flatMap((item) =>
-              item.kind === "struct" || item.kind === "enum"
-                ? membersOf(item, name)
-                : []
-            )
-          ),
+          ...new Set(found.flatMap((item) => membersOf(item, name))),
         ]);
       }
       return {
@@ -505,12 +492,10 @@ export const bloodSurface = (bare: string): BloodSurface => {
   for (const item of itemsOf(bare).filter((entry) => entry.public)) {
     all.add(item.name);
     required.add(item.name);
-    if (item.kind === "struct" || item.kind === "enum") {
-      for (const member of membersOf(item, item.name, ".")) {
-        all.add(member);
-        if (item.name === "Event" && member.split(".").length === 2) {
-          required.add(member);
-        }
+    for (const member of membersOf(item, item.name, ".")) {
+      all.add(member);
+      if (/^Event\.\w+$/u.test(member)) {
+        required.add(member);
       }
     }
   }
@@ -559,6 +544,26 @@ export const parityRows = (text: string): ParityRow[] => {
   return rows;
 };
 
+const METHOD = /^Endpoint(?:Builder)?(?:<\w+>)?::(?<name>\w+)$/u;
+const EVENT = /^EndpointEvent::\w+$/u;
+
+/**
+ * Whether the native library's source calls the method or names the event
+ * `name`, as it must for Blood to reach it. Other names count as used.
+ */
+const isUsed = (name: string, cabi: string): boolean => {
+  const method = METHOD.exec(name)?.groups?.name;
+  if (method !== undefined) {
+    return new RegExp(
+      String.raw`(?:\.|\bEndpoint(?:Builder)?::)${method}\s*\(`,
+      "u"
+    ).test(cabi);
+  }
+  return (
+    !EVENT.test(name) || new RegExp(String.raw`\b${name}\b`, "u").test(cabi)
+  );
+};
+
 const rowErrors = (
   row: ParityRow,
   blood: BloodSurface,
@@ -583,27 +588,34 @@ const rowErrors = (
     errors.push(`a \`${status}\` row needs a note`);
   }
   if (BOUND.has(status)) {
-    // The native library has to use what the row says Blood reaches.
-    for (const name of row.rust) {
-      const method = /^Endpoint(?:Builder)?(?:<\w+>)?::(?<name>\w+)$/u.exec(
-        name
-      );
-      const event = new RegExp(String.raw`^${EVENT_TYPE}::\w+$`, "u").test(
-        name
-      );
-      const use = method
-        ? new RegExp(
-            String.raw`(?:\.|\bEndpoint(?:Builder)?::)${method.groups?.name}\s*\(`,
-            "u"
-          )
-        : new RegExp(String.raw`\b${escapeRegExp(name)}\b`, "u");
-      if ((method || event) && !use.test(cabi)) {
-        errors.push(`crates/blood-cabi never uses \`${name}\``);
-      }
-    }
+    errors.push(
+      ...row.rust
+        .filter((name) => !isUsed(name, cabi))
+        .map((name) => `crates/blood-cabi never uses \`${name}\``)
+    );
   }
   return errors;
 };
+
+/**
+ * Every Rust name that needs a row. A type's fields and variants do once Blood
+ * has the type, and a variant's fields once Blood has the variant.
+ */
+const expectedNames = (
+  rust: RustSurface,
+  isBound: (name: string) => boolean
+): Set<string> =>
+  new Set([
+    ...rust.exports,
+    ...rust.methods,
+    ...[...rust.members].flatMap(([type, members]) =>
+      members.filter(
+        (member) =>
+          isBound(type) &&
+          (!member.includes(".") || isBound(member.split(".", 1)[0] ?? ""))
+      )
+    ),
+  ]);
 
 /** Every way `rows` disagrees with the two surfaces. */
 export const parityErrors = (
@@ -629,18 +641,9 @@ export const parityErrors = (
       listed.set(name, row);
     }
   }
-  const expected = new Set([...rust.exports, ...rust.methods]);
-  const isBound = (name: string): boolean =>
-    BOUND.has(listed.get(name)?.status ?? "");
-  for (const [name, members] of rust.members) {
-    for (const member of isBound(name) ? members : []) {
-      // A variant's fields matter once Blood has the variant.
-      const variant = /^(?<owner>\w+::\w+)\./u.exec(member)?.groups?.owner;
-      if (variant === undefined || isBound(variant)) {
-        expected.add(member);
-      }
-    }
-  }
+  const expected = expectedNames(rust, (name) =>
+    BOUND.has(listed.get(name)?.status ?? "")
+  );
   for (const name of sortedStrings(expected)) {
     if (!listed.has(name)) {
       errors.push(

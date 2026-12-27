@@ -31,20 +31,22 @@ const strip = (source: string): string => {
 const run = <A, E>(effect: Effect.Effect<A, E>): Promise<A> =>
   Effect.runPromise(effect);
 
-/** The real repository's errors, with `from` replaced by `to` in its source. */
+/**
+ * The real repository's errors, with `from` replaced by `to` in its source.
+ * Fails if `from` is nowhere in it, as the case would then test nothing.
+ */
 const checkRepo = async (from = "", to = ""): Promise<string[]> => {
-  let edits = 0;
+  let edited = false;
   const errors = await run(
     checkBloodParity(REPO, packages, (source) => {
       if (from === "" || !source.includes(from)) {
         return strip(source);
       }
-      edits += 1;
+      edited = true;
       return strip(source.replace(from, to));
     })
   );
-  // The check may read a file twice, but the edit must have landed.
-  expect(edits > 0).toBe(from !== "");
+  expect(edited).toBe(from !== "");
   return errors;
 };
 
