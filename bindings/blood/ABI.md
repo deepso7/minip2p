@@ -165,6 +165,50 @@ These events have `conn` 0 and `stream` 2^64-1. Peers are peer ids.
 | 83 | something for a peer was dropped before it was sent | `peer: str, reason: str` |
 | 84 | a peer sent something invalid | `peer: str, reason: str` |
 
+### Discovery and mDNS
+
+| Key | Value |
+| --- | --- |
+| `0x0601` | Turns signed beacons on, and Gossipsub with them. Only once |
+| `0x0602` | What happens with the peers that beacons and mDNS find. Only once; it finds none by itself |
+| `0x0603` | Turns mDNS on. Only once |
+
+Every field in them is optional, and one left out has its default. They are `u64` unless given otherwise:
+
+- `0x0601`: `topic: str`, `beacon_interval_ms`, `max_announced_addrs`. `BeaconConfig` in `crates/discovery` describes them.
+- `0x0602`: `max_known_peers`, `max_addrs_per_peer`, `auto_dial: bool`, `dial_tie_break: bool`, `redial_backoff_ms`, `beacon_peer_ttl_ms`, `max_observed_ttl_ms`, `mdns_dial_window_ms`, `max_mdns_dials_per_window`, `max_mdns_dials_per_window_global`, `max_pending_violations`. The last three have to be below 2^32. `PeerDiscoveryConfig` in `crates/discovery` describes them.
+- `0x0603`: `enable_ipv6: bool`, `ttl_ms`, `query_interval_ms`, `max_packet_bytes`, `max_announced_addrs`, `interface_refresh_ms`. `MdnsConfig` in `crates/mdns` describes them.
+
+| Op | Input | Result |
+| --- | --- | --- |
+| `0x0601` | none | list of known peers, each `peer: str`; three lists of `str`: all addresses, those from beacons and those from mDNS; `beacon_last_seen_ms`, `mdns_last_seen_ms`: optional `u64`; `connected: bool` |
+| `0x0602` | none | optional `u64`: the time now on the clock of those times, absent without beacons and mDNS |
+| `0x0603` | none | none; says goodbye and ends mDNS for good. -5 means that a goodbye could not be sent: mDNS has ended all the same |
+
+**Addresses from mDNS are not proven to be the peer's**: anyone on the local network can claim them.
+
+These events have `conn` 0 and `stream` 2^64-1. `source` is a `u8`: 0 for a signed beacon, 1 for mDNS.
+
+| Kind | Event | Payload |
+| --- | --- | --- |
+| 96 | a peer was found | `source, peer: str`, list of `str`: its addresses |
+| 97 | its addresses or their sources changed | as for kind 96 |
+| 98 | a peer left the book: unheard for too long, or pushed out | `peer: str` |
+| 99 | a dial that discovery started failed; it has no kind 8 | `peer: str, reason: str` |
+| 100 | something invalid was received | `source`, optional `str`: the claimed peer; `reason: str, suppressed: u32`: how many more there were |
+| 101 | mDNS failed. It tries again by itself, and only a different failure is reported again | `message: str, error: u32`, and more for errors 5 and 7 |
+| 102 | mDNS works again | empty |
+
+| Error | Meaning |
+| --- | --- |
+| 1 | multicast is unsupported here |
+| 2 | an interface has no usable address |
+| 3 | the interface is gone |
+| 4 | the interface has no room for a packet now |
+| 5 | the packet can never fit. Then `len: u64, capacity: u64` |
+| 6 | out of interface ids |
+| 7 | the system refused an operation. Then `operation: u32, kind: str`, the operation being 1 list interfaces, 2 open, 3 configure, 4 bind, 5 join the group, 6 register, 7 send, 8 receive, 9 poll, 0 any other |
+
 ### Portable endpoints
 
 A portable endpoint has no sockets: TCP runs over IP packets that the caller moves, on a clock that the caller sets. It belongs to the thread that opened it, and ends with it. `mp_fd` is -5. To drive it, set the clock, hand over what arrived, call `mp_poll_batch` until it returns 0, take every packet, then ask `mp_deadline_ms`, which counts from the clock last set. While 256 packets wait to be taken, the endpoint can't get further.

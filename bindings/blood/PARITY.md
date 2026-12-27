@@ -191,12 +191,38 @@ Feature `relay-server`, which `crates/blood-cabi` doesn't enable.
 
 ## Discovery and mDNS
 
-Features `discovery` and `mdns`, which `crates/blood-cabi` doesn't enable.
-
 | Rust | Blood | Status | Notes |
 | --- | --- | --- | --- |
-| `EndpointBuilder::{discovery, discovery_config, peer_discovery_config}`, `Endpoint::{known_peers, discovery_now_ms}`, `EndpointEvent::Discovery`, `BeaconConfig`, `DISCOVERY_TOPIC`, `DiscoveryConfigError`, `DiscoveryEvent`, `DiscoverySource`, `KnownPeer`, `PeerDiscoveryConfig` |  | gap |  |
-| `EndpointBuilder<Std>::{mdns, mdns_config}`, `Endpoint::shutdown_mdns`, `EndpointEvent::{MdnsFailed, MdnsRecovered}`, `MDNS_FAILURE_RETRY`, `MdnsConfig`, `MdnsConfigError`, `MdnsError`, `MdnsIoOperation` |  | gap |  |
+| `EndpointBuilder::discovery` | `Config.with_discovery` | equivalent | `discovery_config` with the defaults |
+| `EndpointBuilder::discovery_config` | `Config.with_discovery_config` | covered |  |
+| `BeaconConfig`, `BeaconConfig.{topic, beacon_interval_ms, max_announced_addrs}` | `BeaconConfig`, `BeaconConfig.{new, topic, beacon_interval_ms, max_announced_addrs}` | covered |  |
+| `DISCOVERY_TOPIC` | `DISCOVERY_TOPIC` | covered |  |
+| `EndpointBuilder::peer_discovery_config` | `Config.with_peer_discovery_config` | covered |  |
+| `PeerDiscoveryConfig`, `PeerDiscoveryConfig.{max_known_peers, max_addrs_per_peer, auto_dial, dial_tie_break, redial_backoff_ms, beacon_peer_ttl_ms, max_observed_ttl_ms, mdns_dial_window_ms, max_mdns_dials_per_window, max_mdns_dials_per_window_global, max_pending_violations}` | `PeerDiscoveryConfig`, `PeerDiscoveryConfig.{new, max_known_peers, max_addrs_per_peer, auto_dial, dial_tie_break, redial_backoff_ms, beacon_peer_ttl_ms, max_observed_ttl_ms, mdns_dial_window_ms, max_mdns_dials_per_window, max_mdns_dials_per_window_global, max_pending_violations}` | covered |  |
+| `DiscoveryConfigError`, `MdnsConfigError` | `ConfigError` | equivalent | `Reason.InvalidArgument` with the same words |
+| `Endpoint::known_peers` | `Endpoint.known_peers` | covered |  |
+| `KnownPeer`, `KnownPeer.{peer, addrs, beacon_addrs, mdns_addrs, beacon_last_seen_ms, mdns_last_seen_ms, connected}` | `KnownPeer`, `KnownPeer.{peer, addrs, beacon_addrs, mdns_addrs, beacon_last_seen_ms, mdns_last_seen_ms, connected}` | covered |  |
+| `Endpoint::discovery_now_ms` | `Endpoint.discovery_now_ms` | covered |  |
+| `EndpointEvent::Discovery`, `DiscoveryEvent` | `DiscoveryEvent` | covered |  |
+| `DiscoveryEvent::PeerDiscovered`, `DiscoveryEvent::PeerDiscovered.{peer, addrs, source}` | `DiscoveryEvent.PeerDiscovered`, `DiscoveryEvent.PeerDiscovered.{peer, addrs, source}` | covered |  |
+| `DiscoveryEvent::PeerUpdated`, `DiscoveryEvent::PeerUpdated.{peer, addrs, source}` | `DiscoveryEvent.PeerUpdated`, `DiscoveryEvent.PeerUpdated.{peer, addrs, source}` | covered |  |
+| `DiscoveryEvent::PeerExpired`, `DiscoveryEvent::PeerExpired.peer` | `DiscoveryEvent.PeerExpired`, `DiscoveryEvent.PeerExpired.peer` | covered |  |
+| `DiscoveryEvent::DialFailed`, `DiscoveryEvent::DialFailed.{peer, reason}` | `DiscoveryEvent.DialFailed`, `DiscoveryEvent.DialFailed.{peer, reason}` | covered |  |
+| `DiscoveryEvent::ProtocolViolation`, `DiscoveryEvent::ProtocolViolation.{peer, source, reason, suppressed}` | `DiscoveryEvent.ProtocolViolation`, `DiscoveryEvent.ProtocolViolation.{peer, source, reason, suppressed}` | covered |  |
+| `DiscoverySource`, `DiscoverySource::{SignedBeacon, Mdns}` | `DiscoverySource`, `DiscoverySource.{SignedBeacon, Mdns}` | covered |  |
+| `EndpointBuilder<Std>::mdns` | `Config.with_mdns` | equivalent | `mdns_config` with the defaults |
+| `EndpointBuilder<Std>::mdns_config` | `Config.with_mdns_config` | covered |  |
+| `MdnsConfig`, `MdnsConfig.{enable_ipv6, ttl_ms, query_interval_ms, max_packet_bytes, max_announced_addrs, interface_refresh_ms}` | `MdnsConfig`, `MdnsConfig.{new, enable_ipv6, ttl_ms, query_interval_ms, max_packet_bytes, max_announced_addrs, interface_refresh_ms}` | covered |  |
+| `Endpoint::shutdown_mdns` | `Endpoint.shutdown_mdns` | covered | The typed error comes with `DiscoveryEvent.MdnsFailed` |
+| `EndpointEvent::MdnsFailed`, `EndpointEvent::MdnsFailed.error` | `DiscoveryEvent.MdnsFailed`, `DiscoveryEvent.MdnsFailed.{error, message}` | covered |  |
+| `EndpointEvent::MdnsRecovered` | `DiscoveryEvent.MdnsRecovered` | covered |  |
+| `MDNS_FAILURE_RETRY` | `MDNS_FAILURE_RETRY_MS` | covered |  |
+| `MdnsError`, `MdnsError::{Unsupported, InterfaceIdsExhausted}` | `MdnsError`, `MdnsError.{Unsupported, InterfaceIdsExhausted, Other, Other.code}` | covered |  |
+| `MdnsError::{NoInterfaceAddress, UnknownInterface, Congested, Oversized, Io}` | `MdnsError.{NoInterfaceAddress, UnknownInterface, Congested, Oversized, Io}` | partial | The interface is only in the message |
+| `MdnsError::{NoInterfaceAddress.interface, UnknownInterface.interface, Congested.interface, Oversized.interface, Io.interface, Io.detail}` | `DiscoveryEvent.MdnsFailed.message` | equivalent | In words |
+| `MdnsError::Oversized.{len, capacity}` | `MdnsError.Oversized.{len, capacity}` | covered |  |
+| `MdnsError::Io.{operation, kind}` | `MdnsError.Io.{operation, kind}` | covered | `kind` is text |
+| `MdnsIoOperation`, `MdnsIoOperation::{EnumerateInterfaces, OpenSocket, ConfigureSocket, Bind, JoinGroup, Register, Send, Receive, Poll}` | `MdnsIoOperation`, `MdnsIoOperation.{EnumerateInterfaces, OpenSocket, ConfigureSocket, Bind, JoinGroup, Register, Send, Receive, Poll, Other, Other.code}` | covered |  |
 
 ## Only for Rust
 
@@ -215,6 +241,6 @@ Features `discovery` and `mdns`, which `crates/blood-cabi` doesn't enable.
 |  | `MIN_BATCH_CAPACITY`, `Native` | blood-only | The buffer and functions of the C ABI |
 |  | `ConfigError`, `Endpoint.last_error` | blood-only | Why the native library refused something, in words |
 |  | `Batch.all_events`, `AllEvents`, `AllEvents.next`, `Texts`, `Texts.{len, next}` | blood-only | Reading a batch in place |
-|  | `EndpointEvent`, `ControlEvent`, `TransportEvent`, `NatEvent`, `RelayServerEvent`, `PubsubEvent`, `DiscoveryEvent` | blood-only | Groups of the events above; all but the first two are still empty |
+|  | `EndpointEvent`, `ControlEvent`, `TransportEvent`, `NatEvent`, `RelayServerEvent`, `PubsubEvent` | blood-only | Groups of the events above; `TransportEvent` and `NatEvent` are still empty |
 |  | `PortableNative` | blood-only | The functions of the C ABI for an endpoint without sockets; nothing uses it yet |
 |  | `sooner` | blood-only | One wait over several endpoints |
