@@ -179,6 +179,8 @@ const withoutAttributes = (text: string): string => {
 interface Item {
   /** The text in the item's own braces; empty if it has none. */
   readonly body: string;
+  /** Whether it has braces, even empty ones: `mod a {}`, not `mod a;`. */
+  readonly braced: boolean;
   /** From the name to the body or `;`. */
   readonly head: string;
   readonly kind: string;
@@ -218,6 +220,7 @@ const itemsOf = (source: string): Item[] => {
     return {
       body:
         text[end] === "{" ? text.slice(end + 1, closeOf(text, end) - 1) : "",
+      braced: text[end] === "{",
       head: text.slice(start, end),
       kind: match.groups?.kind ?? "",
       name: match.groups?.name ?? "",
@@ -234,6 +237,24 @@ interface Module {
   readonly source: string;
 }
 
+/** Fails on a `mod b;` in an inline module: its file would go unread. */
+const rejectNestedFiles = (items: readonly Item[], where: string): void => {
+  for (const item of items) {
+    if (item.kind !== "mod" || !item.braced) {
+      continue;
+    }
+    const inner = itemsOf(item.body);
+    for (const { braced, kind, name } of inner) {
+      if (kind === "mod" && !braced) {
+        fail(
+          `blood-parity: can't follow \`mod ${name};\` inside inline \`mod ${item.name}\` of ${where}; move \`${item.name}\` to its own file`
+        );
+      }
+    }
+    rejectNestedFiles(inner, where);
+  }
+};
+
 /** Every module in the crate rooted at `file`, by file, with stripped source. */
 const crateModules = (
   file: string,
@@ -246,13 +267,14 @@ const crateModules = (
       const current = next;
       const source = strip(yield* readText(current));
       const items = yield* attempt(() => itemsOf(source));
+      yield* attempt(() => rejectNestedFiles(items, current));
       found.set(current, { items, source });
       const owns = ["lib.rs", "mod.rs"].includes(path.basename(current));
       const dir = owns
         ? path.dirname(current)
         : current.slice(0, -path.extname(current).length);
       for (const item of items) {
-        if (item.kind === "mod" && item.body === "") {
+        if (item.kind === "mod" && !item.braced) {
           const child = moduleFile(dir, item.name);
           if (child === undefined) {
             return yield* new ParityError({

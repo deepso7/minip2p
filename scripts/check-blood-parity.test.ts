@@ -257,9 +257,13 @@ describe("rustSurface", () => {
         '    const TEXT: &str =\n        concat!("a", "b");',
         "    fn run() {\n        local!();\n    }",
         "    // setters!();",
+        "    // mod gone;",
+        "    #[cfg(test)]\n    mod tests;",
+        "    mod empty {}",
         "    #[cfg(test)]\n    setters!();",
         "    impl Endpoint {\n        pub fn one() {\n            local!();\n        }\n    }",
         "}",
+        "mod empty {}",
       ].join("\n")
     );
     expect([...found.methods]).toEqual(["Endpoint<Std>::one"]);
@@ -282,6 +286,11 @@ describe("rustSurface", () => {
       ["impl Endpoint<Wasm> {\n    pub fn a() {}\n}", "unknown platform"],
       ["pub auto trait A {}", "can't read public item"],
       ["mod gone;", "no file for `mod gone`"],
+      ["mod a {\n    mod b;\n}", "can't follow `mod b;` inside inline `mod a`"],
+      [
+        "mod a {\n    pub mod b {\n        pub(crate) mod c;\n    }\n}",
+        "can't follow `mod c;` inside inline `mod b`",
+      ],
     ];
     for (const [source, message] of failing) {
       // oxlint-disable-next-line no-await-in-loop -- Each case rewrites the same fixture.
