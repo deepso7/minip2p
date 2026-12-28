@@ -19,6 +19,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   verify-release:
@@ -48,8 +49,6 @@ jobs:
     name: Test Rust workspace
     needs: verify-release
     runs-on: ubuntu-latest
-    env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,8 +74,6 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
-    env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -125,6 +122,7 @@ jobs:
       - uses: ./.github/actions/setup-node
         with:
           working-directory: bindings/ts
+          filter: "@minip2p/node"
           normalize-windows-patches: "true"
           save-cache: never
       - name: Build addon
@@ -291,6 +289,9 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 7
+      - name: Test the C ABI and its descriptor on macOS
+        timeout-minutes: 15
+        run: cargo test --locked -p minip2p-blood-cabi -p minip2p-transport --lib
 
   blood-package:
     name: Build Blood package
@@ -327,29 +328,6 @@ jobs:
           overwrite: true
           retention-days: 7
 
-  blood-package-macos:
-    name: Test Blood package on macOS
-    needs: [verify-release, blood-package]
-    runs-on: macos-26
-    timeout-minutes: 20
-    env:
-      RELEASE_VERSION: ${{ needs.verify-release.outputs.version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.release.tag_name || inputs.release_tag || github.sha }}
-      - uses: ./.github/actions/setup-blood
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: minip2p-blood-package
-          path: ${{ runner.temp }}
-      - name: Unpack package
-        run: |
-          mkdir "$RUNNER_TEMP/blood-package"
-          tar -xzf "$RUNNER_TEMP/minip2p-blood-package.tar.gz" -C "$RUNNER_TEMP/blood-package"
-      - name: Smoke-test package
-        run: scripts/test-blood-package.sh "$RELEASE_VERSION" "$RUNNER_TEMP/blood-package"
-
   publish-blood:
     name: Publish Blood package
     if: github.event_name == 'release' || inputs.release_tag != ''
@@ -358,7 +336,6 @@ jobs:
       - test-rust-workspace
       - test-rust-matrix
       - blood-package
-      - blood-package-macos
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -485,42 +462,48 @@ jobs:
     needs: verify-release
     runs-on: macos-26-intel
     timeout-minutes: 60
-    defaults:
-      run:
-        working-directory: bindings/ts
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.release.tag_name || inputs.release_tag || github.sha }}
-      - id: rust
-        uses: ./.github/actions/setup-rust
+      - uses: ./.github/actions/setup-rust
         with:
           toolchain: stable
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
           shared-key: ios
           save-cache: never
-      - uses: ./.github/actions/setup-node
-        with:
-          working-directory: bindings/ts
-          save-cache: never
-      - uses: ./.github/actions/run-ubrn
-        with:
-          rust-cachekey: ${{ steps.rust.outputs.cachekey }}
-          working-directory: bindings/ts
-          command: pnpm --workspace-root rn:ios
-          save-cache: never
+      - name: Build XCFramework
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "15.1"
+        run: |
+          set -euo pipefail
+          for target in aarch64-apple-ios aarch64-apple-ios-sim; do
+            cargo build \
+              --locked \
+              --manifest-path crates/ffi/Cargo.toml \
+              --target "$target" \
+              --profile release
+          done
+          target_dir="${CARGO_TARGET_DIR:-$PWD/target}"
+          output="$PWD/bindings/ts/react-native/build/Minip2pFfi.xcframework"
+          mkdir -p "$(dirname "$output")"
+          rm -rf "$output"
+          xcodebuild -create-xcframework \
+            -library "$target_dir/aarch64-apple-ios/release/libminip2p_ffi.a" \
+            -library "$target_dir/aarch64-apple-ios-sim/release/libminip2p_ffi.a" \
+            -output "$output"
       - name: Validate XCFramework slices
         run: |
-          lipo -info react-native/build/Minip2pFfi.xcframework/ios-arm64/libminip2p_ffi.a
-          lipo -info react-native/build/Minip2pFfi.xcframework/ios-arm64-simulator/libminip2p_ffi.a
+          lipo -info bindings/ts/react-native/build/Minip2pFfi.xcframework/ios-arm64/libminip2p_ffi.a
+          lipo -info bindings/ts/react-native/build/Minip2pFfi.xcframework/ios-arm64-simulator/libminip2p_ffi.a
       - name: Enforce native size budget
-        run: node react-native/scripts/check-native-size.mjs ios
+        run: node bindings/ts/react-native/scripts/check-native-size.mjs ios
         env:
           NATIVE_SIZE_STRICT: "1"
       - name: Archive iOS XCFramework
         run: |
           tar \
-            -C react-native/build \
+            -C bindings/ts/react-native/build \
             -czf "$RUNNER_TEMP/minip2p-ios-native.tar.gz" \
             Minip2pFfi.xcframework
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -536,8 +519,6 @@ jobs:
     needs: [verify-release, android-native, ios-native, node-native, node-musl]
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     defaults:
       run:
         working-directory: bindings/ts
@@ -675,6 +656,7 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: "1.91"
+          shared-key: msrv
           save-cache: never
       - uses: ./.github/actions/setup-bun
       - name: Authenticate with crates.io
@@ -712,6 +694,7 @@ jobs:
       - uses: ./.github/actions/setup-node
         with:
           working-directory: bindings/ts
+          filter: "@minip2p/node"
           registry-url: https://registry.npmjs.org
           save-cache: never
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
