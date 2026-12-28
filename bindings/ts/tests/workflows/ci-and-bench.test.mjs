@@ -82,6 +82,8 @@ test("CI gate job covers every verification job in ci.yml", async () => {
   );
   assert.deepEqual([...ci.jobs.ci.needs].toSorted(), workerJobs.toSorted());
   assert.equal(ci.concurrency["cancel-in-progress"], true);
+  assert.match(ci.concurrency.group, /chore: prepare v/u);
+  assert.match(ci.concurrency.group, /ci-release-/u);
   for (const [name, job] of Object.entries(ci.jobs)) {
     assert.notEqual(
       job["runs-on"],
