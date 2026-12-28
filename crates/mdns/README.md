@@ -63,7 +63,7 @@ Three errors are not failures at all: `UnknownInterface` (the packet is dropped 
 
 On Linux it opens one socket per interface and address family, bound to the mDNS group on that interface, and both receives and sends with it. Other programs on the host keep the unicast sent to their own port 5353 sockets. Unicast sent to port 5353 for minip2p is not received, and its queries never ask for a unicast response. Over IPv6 its packets come from the interface's link-local address.
 
-On macOS and other Apple systems the same kind of socket receives, but the system refuses to send from it. Each send opens a socket bound to the interface's address and closes it again: held open, it would take the unicast replies meant for mDNSResponder and delay lookups by about a second.
+On macOS and other Apple systems the same kind of socket receives, but the system refuses to send from it. Each send opens a socket on the wildcard address and closes it again. A socket bound to the interface's address would take the unicast replies meant for mDNSResponder and delay lookups by about a second, and macOS refuses that bind unless the same user already holds the port. The system therefore picks the source address: on an interface with several IPv4 addresses that may not be the selected one, and over IPv6 it is the link-local address.
 
 Other systems use two sockets: one bound to the wildcard address to receive, and one bound to the interface's address to send.
 
