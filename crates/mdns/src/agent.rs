@@ -817,14 +817,27 @@ mod tests {
         let local = peer(1);
         let mut agent = MdnsAgent::new(local, MdnsConfig::default(), [7; 32]).unwrap();
         agent.set_interfaces(&[iface(1)], 0);
+        for at_ms in [0, 1_000, 3_000, 7_000] {
+            agent.handle_tick(at_ms);
+        }
         let from = SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 2), MDNS_PORT).into();
-        agent.handle_packet(InterfaceId::new(1), from, &response_from(&local, 120), 1);
+        agent.handle_packet(
+            InterfaceId::new(1),
+            from,
+            &response_from(&local, 120),
+            7_001,
+        );
         assert!(agent.poll_event().is_none());
         assert!(matches!(
             agent.links[0].schedule,
             QuerySchedule::Fast { .. }
         ));
-        agent.handle_packet(InterfaceId::new(1), from, &response_from(&peer(2), 0), 2);
+        agent.handle_packet(
+            InterfaceId::new(1),
+            from,
+            &response_from(&peer(2), 0),
+            7_002,
+        );
         assert!(matches!(
             agent.poll_event(),
             Some(MdnsEvent::PeerObserved { .. })

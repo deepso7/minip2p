@@ -15,10 +15,12 @@ pub struct MdnsConfig {
     pub enable_ipv6: bool,
     /// Positive record lifetime advertised on the wire, in milliseconds.
     pub ttl_ms: u64,
-    /// Steady-state query interval after startup probing, which sends at least
-    /// four queries over about 7 s and then stops at the next peer's answer.
-    /// An answer lost for longer than that is asked for again one interval
-    /// later.
+    /// Steady-state query interval after startup probing.
+    ///
+    /// Probing sends at least four queries, spaced by 1, 2 and 4 s or by this
+    /// interval if it is shorter. It then keeps doubling the delay, up to this
+    /// interval, until a peer answers. A peer whose answers were all lost by
+    /// then is asked again one interval later.
     pub query_interval_ms: u64,
     /// Maximum DNS/UDP payload emitted by the encoder, from 512 through 4096 bytes.
     pub max_packet_bytes: usize,
