@@ -141,7 +141,8 @@ impl Registration {
 /// to a group. They also refuse a bind to the interface's address unless the
 /// same user already holds the port, and such a socket takes mDNSResponder's
 /// unicast. So each send opens a socket on the wildcard address and closes it
-/// again, and the system picks which of the interface's addresses it uses.
+/// again. It is tied to the interface, because unicast answers would otherwise
+/// follow the system's routes; the system picks which of its addresses to use.
 ///
 /// Other systems use a wildcard receive socket and a send socket bound to the
 /// interface's address.
@@ -512,6 +513,15 @@ fn create_send_socket(snapshot: &InterfaceSnapshot) -> Result<UdpSocket, MdnsErr
     let id = snapshot.id;
     let socket = open_socket(snapshot)?;
     configure_multicast_send(&socket, snapshot)?;
+    #[cfg(target_vendor = "apple")]
+    {
+        let index = core::num::NonZeroU32::new(snapshot.index);
+        match snapshot.family {
+            IpFamily::V4 => socket.bind_device_by_index_v4(index),
+            IpFamily::V6 => socket.bind_device_by_index_v6(index),
+        }
+        .map_err(io_error(id, ConfigureSocket))?;
+    }
     #[cfg(target_vendor = "apple")]
     let bind = wildcard(snapshot);
     #[cfg(not(target_vendor = "apple"))]
