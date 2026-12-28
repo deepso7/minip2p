@@ -24,6 +24,9 @@ use crate::{
 };
 
 const MDNS_PORT: u16 = 5353;
+/// Startup queries (at 0, 1, 3 and 7 s) that no answer cuts short: one peer's
+/// answer doesn't mean every other peer's arrived.
+const STARTUP_QUERIES: u8 = 4;
 const MIN_RESPONSE_JITTER_MS: u64 = 20;
 const RESPONSE_JITTER_SPAN_MS: u64 = 101;
 const TXT_PREFIX: &[u8] = b"dnsaddr=";
@@ -81,8 +84,8 @@ impl DeterministicRng {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum QuerySchedule {
     /// Startup probing: each delay doubles from one second up to the query
-    /// interval, until a peer answers.
-    Fast { next_delay_ms: u64 },
+    /// interval, until a peer answers once [`STARTUP_QUERIES`] were sent.
+    Fast { next_delay_ms: u64, sent: u8 },
     /// A peer answered: query once per interval.
     Steady,
 }
@@ -90,6 +93,7 @@ enum QuerySchedule {
 impl QuerySchedule {
     const START: Self = Self::Fast {
         next_delay_ms: 1_000,
+        sent: 0,
     };
 }
 
@@ -274,7 +278,11 @@ impl MdnsAgent {
                 });
             }
             let delay = match &mut link.schedule {
-                QuerySchedule::Fast { next_delay_ms } => {
+                QuerySchedule::Fast {
+                    next_delay_ms,
+                    sent,
+                } => {
+                    *sent = sent.saturating_add(1);
                     let delay = (*next_delay_ms).min(interval);
                     *next_delay_ms = delay.saturating_mul(2).min(interval);
                     delay
@@ -360,7 +368,8 @@ impl MdnsAgent {
         }
     }
 
-    /// Stops startup probing on `iface`, where a peer has answered.
+    /// Stops startup probing on `iface`, where a peer has answered and the
+    /// startup queries are done.
     pub(crate) fn settle(&mut self, iface: InterfaceId, now_ms: u64) {
         let interval = self.config.query_interval_ms;
         for link in &mut self.links {
@@ -515,7 +524,11 @@ impl MdnsAgent {
         if peer == self.peer_id {
             return;
         }
-        if observed.iter().any(|(_, ttl_ms)| *ttl_ms > 0) {
+        let starting = self.links.iter().any(|link| {
+            link.snapshot.id == iface
+                && matches!(link.schedule, QuerySchedule::Fast { sent, .. } if sent < STARTUP_QUERIES)
+        });
+        if !starting && observed.iter().any(|(_, ttl_ms)| *ttl_ms > 0) {
             self.settle(iface, now_ms);
         }
         self.events.push_back(MdnsEvent::PeerObserved {
@@ -774,22 +787,29 @@ mod tests {
     }
 
     #[test]
-    fn accepted_non_self_response_ends_fast_phase() {
-        let remote = peer(2);
-        let mut agent = MdnsAgent::new(peer(1), MdnsConfig::default(), [7; 32]).unwrap();
+    fn a_peers_answer_does_not_cut_the_startup_queries_short() {
+        let config = MdnsConfig::default();
+        let interval = config.query_interval_ms;
+        let mut agent = MdnsAgent::new(peer(1), config, [7; 32]).unwrap();
         agent.set_interfaces(&[iface(1)], 0);
-        agent.handle_packet(
-            InterfaceId::new(1),
-            SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 2), MDNS_PORT).into(),
-            &response_from(&remote, 120),
-            10,
-        );
-        assert!(matches!(
-            agent.poll_event(),
-            Some(MdnsEvent::PeerObserved { peer, addrs })
-                if peer == remote && addrs[0].1 == 120_000
-        ));
-        assert_eq!(agent.links[0].schedule, QuerySchedule::Steady);
+        let from = SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 2), MDNS_PORT).into();
+        let mut queried_at = Vec::new();
+        while queried_at.len() < 5 {
+            let now = agent
+                .next_deadline(Now::from_millis(0))
+                .unwrap()
+                .as_millis();
+            agent.handle_tick(now);
+            assert!(agent.poll_action().is_some());
+            queried_at.push(now);
+            agent.handle_packet(
+                InterfaceId::new(1),
+                from,
+                &response_from(&peer(2), 120),
+                now + 100,
+            );
+        }
+        assert_eq!(queried_at, [0, 1_000, 3_000, 7_000, 7_100 + interval]);
     }
 
     #[test]
@@ -797,14 +817,27 @@ mod tests {
         let local = peer(1);
         let mut agent = MdnsAgent::new(local, MdnsConfig::default(), [7; 32]).unwrap();
         agent.set_interfaces(&[iface(1)], 0);
+        for at_ms in [0, 1_000, 3_000, 7_000] {
+            agent.handle_tick(at_ms);
+        }
         let from = SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 2), MDNS_PORT).into();
-        agent.handle_packet(InterfaceId::new(1), from, &response_from(&local, 120), 1);
+        agent.handle_packet(
+            InterfaceId::new(1),
+            from,
+            &response_from(&local, 120),
+            7_001,
+        );
         assert!(agent.poll_event().is_none());
         assert!(matches!(
             agent.links[0].schedule,
             QuerySchedule::Fast { .. }
         ));
-        agent.handle_packet(InterfaceId::new(1), from, &response_from(&peer(2), 0), 2);
+        agent.handle_packet(
+            InterfaceId::new(1),
+            from,
+            &response_from(&peer(2), 0),
+            7_002,
+        );
         assert!(matches!(
             agent.poll_event(),
             Some(MdnsEvent::PeerObserved { .. })
