@@ -70,7 +70,8 @@ impl InterfaceRegistry {
 
 /// One interface's sockets for one address family.
 ///
-/// On Linux a single socket bound to the multicast group does both jobs.
+/// On Linux a single socket bound to the multicast group does both jobs. On
+/// Apple systems that socket only receives, and each send opens its own.
 /// Elsewhere a wildcard socket receives and one bound to the interface's
 /// address sends.
 #[derive(Debug)]
@@ -78,7 +79,7 @@ struct SocketPair {
     snapshot: InterfaceSnapshot,
     /// Registered with the host's shared poll, once attached.
     receive: mio::net::UdpSocket,
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
     send: UdpSocket,
 }
 
@@ -134,8 +135,14 @@ impl Registration {
 /// On Linux each interface and address family has one socket, bound to the
 /// mDNS group on that interface, so other programs on the host keep the
 /// unicast sent to their own port 5353 sockets. Unicast sent to this one is
-/// not received; minip2p's queries never ask for a unicast response. Other
-/// systems use a wildcard receive socket and a send socket bound to the
+/// not received; minip2p's queries never ask for a unicast response.
+///
+/// Apple systems receive the same way but refuse to send from a socket bound
+/// to a group. A socket bound to the interface's address can send, but takes
+/// that address's unicast from mDNSResponder while it is open, so each send
+/// opens one and closes it again.
+///
+/// Other systems use a wildcard receive socket and a send socket bound to the
 /// interface's address.
 ///
 /// The sockets are a list rather than a map: there are a handful of them, a
@@ -324,8 +331,6 @@ impl MdnsIo for MdnsSockets {
             MdnsTarget::Unicast { to } => *to,
         };
         pair.send_to(payload, destination)
-            .map_err(|error| send_error(*interface, error))?;
-        Ok(())
     }
 }
 
@@ -359,18 +364,23 @@ impl SocketPair {
         let receive = create_receive_socket(&snapshot)?;
         Ok(Self {
             receive: mio::net::UdpSocket::from_std(receive),
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
             send: create_send_socket(&snapshot)?,
             snapshot,
         })
     }
 
-    fn send_to(&self, payload: &[u8], destination: SocketAddr) -> io::Result<usize> {
+    fn send_to(&self, payload: &[u8], destination: SocketAddr) -> Result<(), MdnsError> {
         #[cfg(target_os = "linux")]
         let socket = &self.receive;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_vendor = "apple")]
+        let socket = create_send_socket(&self.snapshot)?;
+        #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
         let socket = &self.send;
-        socket.send_to(payload, destination)
+        socket
+            .send_to(payload, destination)
+            .map_err(|error| send_error(self.snapshot.id, error))?;
+        Ok(())
     }
 }
 
@@ -479,6 +489,9 @@ fn create_receive_socket(snapshot: &InterfaceSnapshot) -> Result<UdpSocket, Mdns
     use MdnsIoOperation::{Bind, ConfigureSocket, JoinGroup};
     let id = snapshot.id;
     let socket = open_socket(snapshot)?;
+    #[cfg(target_vendor = "apple")]
+    let bind = multicast_group(snapshot);
+    #[cfg(not(target_vendor = "apple"))]
     let bind = match snapshot.family {
         IpFamily::V4 => SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, MDNS_PORT)),
         IpFamily::V6 => SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, MDNS_PORT, 0, 0)),
@@ -683,7 +696,7 @@ mod tests {
             SocketPair {
                 snapshot,
                 receive,
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
                 send: UdpSocket::bind("127.0.0.1:0").expect("a loopback socket"),
             },
             addr,
@@ -865,6 +878,46 @@ mod tests {
             ],
             "each read starts where the last one stopped"
         );
+    }
+
+    /// The listener stands in for mDNSResponder, which can't be observed. A
+    /// socket of ours held on the address would take every one of its packets.
+    /// The packet is retried because another test's endpoint may be sending
+    /// just then.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn another_listener_keeps_its_unicast_on_apple_systems() {
+        let loopback = if_addrs::get_if_addrs()
+            .expect("interfaces")
+            .into_iter()
+            .find(|iface| iface.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST))
+            .expect("loopback");
+        let snapshot = InterfaceSnapshot {
+            id: InterfaceId::new(1),
+            index: loopback.index.expect("index"),
+            family: IpFamily::V4,
+            addrs: vec![net(IpAddr::V4(Ipv4Addr::LOCALHOST), 8)],
+        };
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, MDNS_PORT));
+        let listener = open_socket(&snapshot).expect("socket");
+        listener.bind(&address.into()).expect("bind");
+        let listener: UdpSocket = listener.into();
+        listener
+            .set_read_timeout(Some(std::time::Duration::from_millis(100)))
+            .expect("timeout");
+
+        let pair = SocketPair::new(snapshot).expect("mDNS sockets");
+        let sender = UdpSocket::bind("127.0.0.1:0").expect("sender");
+        let mut buffer = [0; 64];
+        let heard = (0..20).any(|_| {
+            pair.send_to(b"minip2p test", multicast_group(&pair.snapshot))
+                .expect("mDNS send");
+            sender.send_to(b"minip2p reply", address).expect("send");
+            matches!(listener.recv(&mut buffer), Ok(len) if buffer.starts_with(b"minip2p reply") && len == 13)
+        });
+        assert!(heard, "the listener lost its unicast");
+        let received = std::iter::from_fn(|| pair.receive.recv_from(&mut buffer).ok()).count();
+        assert!(received > 0, "our own multicast loops back");
     }
 
     #[test]

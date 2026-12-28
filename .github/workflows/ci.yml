@@ -303,9 +303,9 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 7
-      - name: Test the C ABI and its descriptor on macOS
+      - name: Test the C ABI, its descriptor and mDNS sockets on macOS
         timeout-minutes: 15
-        run: cargo test --locked -p minip2p-blood-cabi -p minip2p-transport --lib
+        run: cargo test --locked -p minip2p-blood-cabi -p minip2p-transport -p minip2p-mdns --lib
 
   blood-package:
     needs: [plan, blood-macos-library]
