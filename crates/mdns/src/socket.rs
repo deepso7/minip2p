@@ -916,8 +916,12 @@ mod tests {
             matches!(listener.recv(&mut buffer), Ok(len) if buffer.starts_with(b"minip2p reply") && len == 13)
         });
         assert!(heard, "the listener lost its unicast");
-        let received = std::iter::from_fn(|| pair.receive.recv_from(&mut buffer).ok()).count();
-        assert!(received > 0, "our own multicast loops back");
+        let looped_back = std::iter::from_fn(|| {
+            let (len, _) = pair.receive.recv_from(&mut buffer).ok()?;
+            Some(buffer.get(..len) == Some(b"minip2p test".as_slice()))
+        })
+        .any(|ours| ours);
+        assert!(looped_back, "our own multicast loops back");
     }
 
     #[test]
