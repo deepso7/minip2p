@@ -46,7 +46,8 @@ pub struct MdnsConfig {
     /// Of an interface's addresses only the selected ones count: a wildcard
     /// listen address is announced as those, and peers are heard from their
     /// subnets and, over IPv6, from link-local addresses. `MdnsSockets` also
-    /// sends IPv4 from one of them. If several interfaces hold a selected
+    /// sends IPv4 from one of them, except on Apple systems, which pick the
+    /// interface's address themselves. If several interfaces hold a selected
     /// address, all of them are used. Any other listen address is still
     /// announced on every interface in use, whichever interface holds it.
     ///
