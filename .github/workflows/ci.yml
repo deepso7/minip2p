@@ -9,8 +9,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: >-
+    ${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore: prepare v') && format('ci-release-{0}', github.sha) || format('ci-{0}', github.ref) }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -303,6 +304,7 @@ jobs:
           overwrite: true
           retention-days: 7
       - name: Test the C ABI and its descriptor on macOS
+        timeout-minutes: 15
         run: cargo test --locked -p minip2p-blood-cabi -p minip2p-transport --lib
 
   blood-package:
@@ -332,28 +334,6 @@ jobs:
         env:
           LIBRARY_PATH: ${{ runner.temp }}/blood-package/lib/linux-x86_64
         run: blood test
-
-  # Blood has no Intel macOS build, so this can't run where the library is built.
-  blood-macos-test:
-    needs: [plan, blood-macos-library]
-    if: needs.plan.outputs.blood_package == 'true'
-    runs-on: macos-26
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup-blood
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: minip2p-blood-macos-library
-          path: ${{ runner.temp }}/blood-library
-      - name: Run the echo program and the binding's tests
-        working-directory: bindings/blood
-        env:
-          LIBRARY_PATH: ${{ runner.temp }}/blood-library
-        run: |
-          blood build echo.main -o "$RUNNER_TEMP/echo"
-          "$RUNNER_TEMP/echo"
-          blood test
 
   docs-site:
     needs: plan
@@ -489,7 +469,6 @@ jobs:
       - fuzz-smoke
       - relay-container
       - blood-macos-library
-      - blood-macos-test
       - blood-package
       - docs-site
       - ts-bindings

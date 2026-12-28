@@ -119,6 +119,22 @@ test("weekly Android setup does not request the removed tools package", () => {
   assert.equal(androidAction.with.packages, "platform-tools");
 });
 
+test("weekly iOS build warms the Intel macOS cache without ubrn", () => {
+  const { ios } = workflow.jobs;
+  assert.equal(ios["runs-on"], "macos-26-intel");
+  const buildStep = ios.steps.find(({ name }) => name === "Build XCFramework");
+  assert.equal(buildStep.env.IPHONEOS_DEPLOYMENT_TARGET, "15.1");
+  assert.match(buildStep.run, /aarch64-apple-ios aarch64-apple-ios-sim/u);
+  assert.match(buildStep.run, /xcodebuild -create-xcframework/u);
+  assert.ok(
+    ios.steps.every(
+      ({ uses }) =>
+        uses !== "./.github/actions/run-ubrn" &&
+        uses !== "./.github/actions/setup-node"
+    )
+  );
+});
+
 test("weekly Windows setup keeps pnpm patches on LF line endings", () => {
   const normalizePatches = setupNode.runs.steps.find(
     ({ name }) => name === "Normalize pnpm patches on Windows"

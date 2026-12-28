@@ -17,6 +17,10 @@ concurrency:
   group: bindings-native-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
   node-native:
     name: Build and test Node addon (${{ matrix.target }})
@@ -153,34 +157,42 @@ jobs:
 
   ios:
     if: github.event_name == 'schedule' || inputs.include_mobile
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 60
-    defaults:
-      run:
-        working-directory: bindings/ts
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - id: rust
-        uses: ./.github/actions/setup-rust
+      - uses: ./.github/actions/setup-rust
         with:
           toolchain: stable
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
           shared-key: ios
           save-cache: always
-      - uses: ./.github/actions/setup-node
-        with:
-          working-directory: bindings/ts
-      - uses: ./.github/actions/run-ubrn
-        with:
-          rust-cachekey: ${{ steps.rust.outputs.cachekey }}
-          working-directory: bindings/ts
-          command: pnpm --workspace-root rn:ios
+      - name: Build XCFramework
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "15.1"
+        run: |
+          set -euo pipefail
+          for target in aarch64-apple-ios aarch64-apple-ios-sim; do
+            cargo build \
+              --locked \
+              --manifest-path crates/ffi/Cargo.toml \
+              --target "$target" \
+              --profile release
+          done
+          target_dir="${CARGO_TARGET_DIR:-$PWD/target}"
+          output="$PWD/bindings/ts/react-native/build/Minip2pFfi.xcframework"
+          mkdir -p "$(dirname "$output")"
+          rm -rf "$output"
+          xcodebuild -create-xcframework \
+            -library "$target_dir/aarch64-apple-ios/release/libminip2p_ffi.a" \
+            -library "$target_dir/aarch64-apple-ios-sim/release/libminip2p_ffi.a" \
+            -output "$output"
       - name: Validate XCFramework slices
         run: |
-          lipo -info react-native/build/Minip2pFfi.xcframework/ios-arm64/libminip2p_ffi.a
-          lipo -info react-native/build/Minip2pFfi.xcframework/ios-arm64-simulator/libminip2p_ffi.a
+          lipo -info bindings/ts/react-native/build/Minip2pFfi.xcframework/ios-arm64/libminip2p_ffi.a
+          lipo -info bindings/ts/react-native/build/Minip2pFfi.xcframework/ios-arm64-simulator/libminip2p_ffi.a
       - name: Monitor native sizes
-        run: node react-native/scripts/check-native-size.mjs ios
+        run: node bindings/ts/react-native/scripts/check-native-size.mjs ios
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: minip2p-ios-xcframework

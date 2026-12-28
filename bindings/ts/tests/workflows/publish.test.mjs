@@ -58,6 +58,7 @@ test("release native setup is portable across Windows and Android", () => {
   const setupNodeStep = nativeSteps.find(
     ({ uses }) => uses === "./.github/actions/setup-node"
   );
+  assert.equal(setupNodeStep.with.filter, "@minip2p/node");
   assert.equal(setupNodeStep.with["normalize-windows-patches"], "true");
 
   const install = setupNode.runs.steps.find(
@@ -169,11 +170,17 @@ const stepIndex = (job, text) => {
 };
 
 test("the tested Blood package is published, and only the push sees the deploy key", () => {
+  const macosLib = workflow.jobs["blood-macos-library"];
   const build = workflow.jobs["blood-package"];
   const publish = workflow.jobs["publish-blood"];
   assert.equal(build.if, undefined);
   assert.ok(publish.needs.includes("blood-package"));
-  assert.ok(publish.needs.includes("blood-package-macos"));
+  assert.equal(workflow.jobs["blood-package-macos"], undefined);
+  assert.ok(
+    macosLib.steps.some(({ run }) =>
+      run?.includes("cargo test --locked -p minip2p-blood-cabi")
+    )
+  );
 
   const archive = stepIndex(build, "tar -C");
   assert.ok(stepIndex(build, "scripts/package-blood.sh") < archive);
@@ -199,6 +206,48 @@ test("the tested Blood package is published, and only the push sees the deploy k
     JSON.stringify(workflow).split("secrets.BLOOD_DEPLOY_KEY").length,
     2
   );
+});
+
+test("release workflow avoids macos-26 arm64 queues and unnecessary iOS/publish setup", () => {
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    assert.notEqual(
+      job["runs-on"],
+      "macos-26",
+      `job ${name} must not block releases on starved macos-26 arm64 runners`
+    );
+    for (const entry of job.strategy?.matrix?.include ?? []) {
+      assert.notEqual(
+        entry.runner,
+        "macos-26",
+        `job ${name} matrix must not block releases on starved macos-26 arm64 runners`
+      );
+    }
+  }
+
+  const iosSteps = workflow.jobs["ios-native"].steps;
+  const iosBuildStep = iosSteps.find(
+    ({ name }) => name === "Build XCFramework"
+  );
+  assert.equal(iosBuildStep.env.IPHONEOS_DEPLOYMENT_TARGET, "15.1");
+  assert.match(iosBuildStep.run, /aarch64-apple-ios aarch64-apple-ios-sim/u);
+  assert.match(iosBuildStep.run, /xcodebuild -create-xcframework/u);
+  assert.ok(
+    iosSteps.every(
+      ({ uses }) =>
+        uses !== "./.github/actions/run-ubrn" &&
+        uses !== "./.github/actions/setup-node"
+    )
+  );
+
+  const cratesRustStep = workflow.jobs["publish-crates"].steps.find(
+    ({ uses }) => uses === "./.github/actions/setup-rust"
+  );
+  assert.equal(cratesRustStep.with["shared-key"], "msrv");
+
+  const nodePublishNodeStep = workflow.jobs[
+    "publish-node-platforms"
+  ].steps.find(({ uses }) => uses === "./.github/actions/setup-node");
+  assert.equal(nodePublishNodeStep.with.filter, "@minip2p/node");
 });
 
 test("Node platform packages carry npm provenance repository metadata", async () => {

@@ -81,6 +81,16 @@ test("CI gate job covers every verification job in ci.yml", async () => {
     (name) => name !== "ci" && name !== "prune-caches"
   );
   assert.deepEqual([...ci.jobs.ci.needs].toSorted(), workerJobs.toSorted());
+  assert.equal(ci.concurrency["cancel-in-progress"], true);
+  assert.match(ci.concurrency.group, /chore: prepare v/u);
+  assert.match(ci.concurrency.group, /ci-release-/u);
+  for (const [name, job] of Object.entries(ci.jobs)) {
+    assert.notEqual(
+      job["runs-on"],
+      "macos-26",
+      `ci job ${name} must not block CI on starved macos-26 arm64 runners`
+    );
+  }
 });
 
 test("Bench workflow keeps self-hosted bench job read-only and comments on ubuntu-latest", async () => {
@@ -290,8 +300,8 @@ test(
   }
 );
 
-test("publish package-typescript matches ci ts-bindings rust-cache env and step order", async () => {
-  const [ci, publish] = await Promise.all([
+test("publish and bindings-native match ci rust-cache env and package-typescript step order", async () => {
+  const [ci, publish, bindingsNative] = await Promise.all([
     readFile(path.join(repoRoot, ".github/workflows/ci.yml"), "utf-8").then(
       parse
     ),
@@ -299,9 +309,17 @@ test("publish package-typescript matches ci ts-bindings rust-cache env and step 
       path.join(repoRoot, ".github/workflows/publish.yml"),
       "utf-8"
     ).then(parse),
+    readFile(
+      path.join(repoRoot, ".github/workflows/bindings-native.yml"),
+      "utf-8"
+    ).then(parse),
   ]);
   assert.equal(
-    publish.jobs["package-typescript"].env.CARGO_PROFILE_DEV_DEBUG,
+    publish.env.CARGO_PROFILE_DEV_DEBUG,
+    ci.env.CARGO_PROFILE_DEV_DEBUG
+  );
+  assert.equal(
+    bindingsNative.env.CARGO_PROFILE_DEV_DEBUG,
     ci.env.CARGO_PROFILE_DEV_DEBUG
   );
   for (const steps of [
