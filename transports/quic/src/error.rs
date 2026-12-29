@@ -10,8 +10,11 @@ use minip2p_core::platform::IoErrorKind;
 /// Configuration mistakes ([`PqPolicy`](Self::PqPolicy),
 /// [`InvalidLimit`](Self::InvalidLimit),
 /// [`InvalidAddress`](Self::InvalidAddress),
-/// [`AddressFamilies`](Self::AddressFamilies)) are caught before any socket
-/// is bound; [`Socket`](Self::Socket) is the platform refusing one.
+/// [`AddressFamilies`](Self::AddressFamilies)) and interface setup failures
+/// ([`InterfaceNotFound`](Self::InterfaceNotFound),
+/// [`InterfaceUnsupported`](Self::InterfaceUnsupported),
+/// [`Interface`](Self::Interface)) are caught before any UDP socket is bound;
+/// [`Socket`](Self::Socket) is the platform refusing one.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum QuicBindError {
@@ -74,6 +77,32 @@ pub enum QuicBindError {
         /// The platform's own description, for diagnostics.
         detail: String,
     },
+    /// The configured network interface does not exist.
+    #[error("QUIC interface `{interface}` was not found")]
+    InterfaceNotFound {
+        /// The interface name as configured.
+        interface: String,
+    },
+    /// Interface pinning cannot be enforced on this platform or kernel.
+    #[error("QUIC interface `{interface}` cannot be enforced on this platform: {reason}")]
+    InterfaceUnsupported {
+        /// The interface name as configured.
+        interface: String,
+        /// Why enforcement is unavailable here.
+        reason: &'static str,
+    },
+    /// Configuring, validating, or querying the pinned network interface failed.
+    #[error("QUIC interface `{interface}`: {operation} failed ({kind}): {detail}")]
+    Interface {
+        /// The interface name as configured.
+        interface: String,
+        /// What was being done with the interface.
+        operation: &'static str,
+        /// What kind of failure occurred.
+        kind: IoErrorKind,
+        /// The platform or validation description, for diagnostics.
+        detail: String,
+    },
 }
 
 /// Why a running transport could not replace its WebTransport certificate.
@@ -134,6 +163,19 @@ impl QuicBindError {
     ) -> Self {
         Self::Socket {
             addr,
+            operation,
+            kind: error.kind().into(),
+            detail: error.to_string(),
+        }
+    }
+
+    pub(crate) fn interface(
+        interface: String,
+        operation: &'static str,
+        error: &std::io::Error,
+    ) -> Self {
+        Self::Interface {
+            interface,
             operation,
             kind: error.kind().into(),
             detail: error.to_string(),

@@ -1359,6 +1359,7 @@ dependencies = [
  "quinn-proto",
  "quinn-udp",
  "rand_core",
+ "rustix",
  "rustls",
  "socket2",
  "thiserror",

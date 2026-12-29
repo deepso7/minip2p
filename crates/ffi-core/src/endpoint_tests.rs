@@ -756,6 +756,53 @@ fn bind_failures_route_by_what_failed() {
             ..
         }
     ));
+    let invalid_interface = BindError::Quic(QuicBindError::Interface {
+        interface: String::new(),
+        operation: "validate",
+        kind: IoErrorKind::InvalidInput,
+        detail: "interface name must not be empty".into(),
+    });
+    assert!(matches!(
+        map_bind_error(invalid_interface),
+        FfiError::InvalidConfig {
+            capability: ConfigCapability::Transport,
+            ..
+        }
+    ));
+    let missing_interface = BindError::Quic(QuicBindError::InterfaceNotFound {
+        interface: "eth99".into(),
+    });
+    assert!(matches!(
+        map_bind_error(missing_interface),
+        FfiError::Transport { .. }
+    ));
+    let unsupported_interface = BindError::Quic(QuicBindError::InterfaceUnsupported {
+        interface: "eth0".into(),
+        reason: "only supported on Linux",
+    });
+    assert!(matches!(
+        map_bind_error(unsupported_interface),
+        FfiError::Transport { .. }
+    ));
+    let refused_interface = BindError::Quic(QuicBindError::Interface {
+        interface: "eth0".into(),
+        operation: "bind socket to interface",
+        kind: IoErrorKind::PermissionDenied,
+        detail: "operation not permitted".into(),
+    });
+    assert!(matches!(
+        map_bind_error(refused_interface),
+        FfiError::Transport { .. }
+    ));
+    let interface_without_listener =
+        BindError::Options(EndpointOptionsError::QuicInterfaceWithoutListener);
+    assert!(matches!(
+        map_bind_error(interface_without_listener),
+        FfiError::InvalidConfig {
+            capability: ConfigCapability::Options,
+            ..
+        }
+    ));
     let listen = BindError::Listen(TransportError::ResourceExhausted { resource: "socket" });
     assert!(matches!(map_bind_error(listen), FfiError::Transport { .. }));
     let invariant = BindError::Invariant { reason: "test" };

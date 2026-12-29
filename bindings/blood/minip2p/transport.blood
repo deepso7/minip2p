@@ -6,6 +6,7 @@ priv const SET_LISTEN_DEFAULT: u16 = 0x0202
 priv const SET_QUIC_LIMITS: u16 = 0x0203
 priv const SET_TCP_CONFIG: u16 = 0x0204
 priv const SET_WEBTRANSPORT_CERTIFICATE: u16 = 0x0205
+priv const SET_QUIC_INTERFACE: u16 = 0x0206
 
 priv const OP_LISTEN_ADDRS: u32 = 0x0201
 priv const OP_BOUND_ADDRS: u32 = 0x0202
@@ -157,16 +158,49 @@ pub fn Config.with_webtransport_certificate(move c: Config, chain_pem: [u8], key
     move c
 }
 
+/// Pins all QUIC traffic of the endpoint to a single network interface by name (opt-in, Linux only,
+/// fail-closed).
+///
+/// Covers all QUIC traffic — dials, inbound and stateless replies, hole punching, and the
+/// relay-mesh backbone when configured — while respecting OS routing policy (VPN rules,
+/// source/port rules, blackhole/unreachable/prohibit routes). Does not cover TCP listeners or
+/// dials, relayed connections over TCP, DNS name resolution, or mDNS.
+///
+/// Needs at least one QUIC listen address or a relay mesh, and fails closed with
+/// [[OpenCause.InterfaceUnavailable]] if the interface does not exist, cannot be enforced on this
+/// platform or kernel, or cannot be configured. On wildcard listen addresses (`0.0.0.0` / `::`),
+/// sends resolve the route's preferred source, re-check source-based policy rules with it, pin it
+/// on the send, and fail closed if the preferred source cannot be determined; a concrete listen
+/// address on the pinned interface is still recommended so other interfaces' addresses are not
+/// advertised.
+///
+/// At runtime, bringing the pinned interface admin-down emits [[TransportEvent.ListenerFailed]]
+/// with [[IoErrorKind.NetworkUnreachable]] and recovers with [[TransportEvent.ListenerRecovered]]
+/// when it returns; deleting the interface emits `ListenerFailed` with [[IoErrorKind.NotFound]],
+/// closes active QUIC connections, and fails closed permanently even if another interface takes the
+/// same name — close and reopen the endpoint after `NotFound`.
+///
+/// Call this at most once. Not supported on a [[PortableEndpoint]].
+pub fn Config.with_quic_interface(move c: Config, interface: str) -> Config {
+    put_setting(mut c, SET_QUIC_INTERFACE, interface)
+    move c
+}
+
 /// What happened to the listeners. All text is UTF-8.
 @derive(Copy)
 pub enum TransportEvent {
     /// [[Endpoint.listen_addrs]] now returns `addrs`, all of them. This happens when the endpoint
     /// replaces its own WebTransport certificate: tell browsers the new addresses.
     ListenAddressesChanged { addrs: Texts },
-    /// The listener on `addr` can't accept connections, as when the process has too many open files.
-    /// It keeps trying, and reports this only once until [[TransportEvent.ListenerRecovered]].
+    /// The listener on `addr` can't accept connections, as when the process has too many open files
+    /// or a pinned QUIC interface is down ([[IoErrorKind.NetworkUnreachable]]) or deleted
+    /// ([[IoErrorKind.NotFound]]). Transient failures keep trying and report once until
+    /// [[TransportEvent.ListenerRecovered]]; permanent deletion of a pinned QUIC interface does not
+    /// recover — close and reopen the endpoint.
     ListenerFailed { addr: [u8], message: [u8], error: TransportError },
-    /// The listener on `addr` accepts connections again.
+    /// The listener on `addr` accepts connections again after a transient
+    /// [[TransportEvent.ListenerFailed]]. Permanent deletion of a pinned QUIC interface never emits
+    /// this.
     ListenerRecovered { addr: [u8] },
     /// A kind this version doesn't know.
     Unknown { kind: u32 },

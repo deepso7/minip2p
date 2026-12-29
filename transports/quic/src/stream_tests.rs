@@ -35,7 +35,7 @@ fn stream_events(events: &[TransportEvent], stream: u64) -> Vec<TransportEvent> 
 /// more for the rest of a flight.
 fn await_input(server: &mut QuicTransport) {
     let start = Instant::now();
-    while !socket::has_queued_input(&server.socket().udp) {
+    while !server.socket().has_queued_input() {
         assert!(start.elapsed() < Duration::from_secs(5), "nothing arrived");
         std::thread::sleep(Duration::from_millis(1));
     }

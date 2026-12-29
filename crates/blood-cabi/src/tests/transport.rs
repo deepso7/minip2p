@@ -9,10 +9,11 @@ use super::configured::Config;
 use super::*;
 use crate::batch::{Kind, Queue, Writer};
 use crate::control::{DIAL_OUTCOME, IDENTIFIED, PEER_READY, PROTOCOL as PROTOCOL_KEY};
+use crate::lane::OpenCause;
 use crate::portable::ADDRESS;
 use crate::transport::{
     self, BOUND_ADDRS, LISTEN, LISTEN_ADDRS, LISTEN_ADDRS_CHANGED, LISTEN_DEFAULT, LISTENER_FAILED,
-    LISTENER_RECOVERED, QUIC_LIMITS, SET_WEBTRANSPORT_CERTIFICATE, TCP_CONFIG,
+    LISTENER_RECOVERED, QUIC_INTERFACE, QUIC_LIMITS, SET_WEBTRANSPORT_CERTIFICATE, TCP_CONFIG,
     WEBTRANSPORT_CERTIFICATE,
 };
 use crate::wire::{Encoder, Reader};
@@ -401,6 +402,7 @@ fn a_portable_endpoint_takes_tcp_limits_but_no_quic_ones() {
         (LISTEN_DEFAULT, Vec::new()),
         (QUIC_LIMITS, vec![0; 15]),
         (WEBTRANSPORT_CERTIFICATE, pem(LEAF, LEAF_KEY)),
+        (QUIC_INTERFACE, b"lo".to_vec()),
     ] {
         let refused = portable().with(key, value).open().map(|_node| ());
         let (status, message) = refused.expect_err("refused");
@@ -415,6 +417,55 @@ fn a_portable_endpoint_takes_tcp_limits_but_no_quic_ones() {
     let swap = node.call(SET_WEBTRANSPORT_CERTIFICATE, &pem(LEAF, LEAF_KEY), 0);
     assert_eq!(swap, Err(Status::InvalidArgument.code().into()));
     assert_eq!(texts(&node, BOUND_ADDRS), ["/ip4/10.0.0.1/tcp/4001"]);
+}
+
+#[test]
+fn quic_interface_validates_settings_and_reports_unavailable_interfaces() {
+    let invalid = Status::InvalidArgument.code().into();
+    let refused = Status::Refused.code().into();
+    let other = OpenCause::Other as u8;
+    let unavailable = OpenCause::InterfaceUnavailable as u8;
+
+    for (config, expected_text) in [
+        (
+            on(LOOPBACK)
+                .with(QUIC_INTERFACE, "lo")
+                .with(QUIC_INTERFACE, "lo"),
+            "0x0206: given twice",
+        ),
+        (on(LOOPBACK).with(QUIC_INTERFACE, [0xff]), "0x0206:"),
+        (on(LOOPBACK).with(QUIC_INTERFACE, ""), "empty"),
+        (on(LOOPBACK).with(QUIC_INTERFACE, "lo\0bad"), "NUL"),
+        (on(TCP).with(QUIC_INTERFACE, "lo"), "QUIC"),
+    ] {
+        let (status, message, cause) = config.refusal();
+        assert_eq!((status, cause), (invalid, other), "{message}");
+        assert!(
+            message.contains(expected_text),
+            "{message:?} has no {expected_text:?}"
+        );
+    }
+
+    let (status, message, cause) = on(LOOPBACK)
+        .with(QUIC_INTERFACE, "minip2p_no_such_if0")
+        .refusal();
+    assert_eq!((status, cause), (refused, unavailable), "{message}");
+    assert!(message.contains("minip2p_no_such_if0"), "{message}");
+
+    #[cfg(target_os = "linux")]
+    {
+        let server = on(LOOPBACK)
+            .with(QUIC_INTERFACE, "lo")
+            .open()
+            .expect("open");
+        let address = texts(&server, LISTEN_ADDRS).remove(0);
+        let client = on(LOOPBACK)
+            .with(QUIC_INTERFACE, "lo")
+            .open()
+            .expect("open");
+        let link = Link::open(client, &server, &address);
+        let _ = echo(&server, &[link], 4096);
+    }
 }
 
 /// The one record `push` queues, as a caller gets it.

@@ -102,11 +102,11 @@ fn open_node(seed: [u8]) -> minip2p.Endpoint needs { minip2p.Native } fails { mi
 
 ### Errors
 
-- **Opening:** `ConfigError.cause` is for your program to act on, `message` for people to read. `AddressInUse`, `AddressNotAvailable` and `PermissionDenied` are about your `with_listen` addresses, and `TooManyEndpoints` means that 64 are open. For `Other`, read the message.
+- **Opening:** `ConfigError.cause` is for your program to act on, `message` for people to read. `AddressInUse`, `AddressNotAvailable` and `PermissionDenied` are about your `with_listen` addresses, `InterfaceUnavailable` is about `with_quic_interface`, and `TooManyEndpoints` means that 64 are open. For `Other`, read the message.
 - **Later calls:** an `Error.Native` has only a `Reason`. `last_error()` says more in words, and `last_driver_error()` as a value, such as `.Swarm { error: .RemoteDoesNotSupport }`. It is `.None` if no driver error was behind the failure, as for an address that doesn't parse or a connection that is gone.
 - **Ask right after the failure**, before you close the endpoint. Both are about the last call on it that failed: the next failure replaces them, but a success doesn't clear them. So they never tell whether a call failed.
 - **Trying again:** if `error.is_retryable()`, the stream is full: make the same call again after its `Writable`. Other errors need something else first. For `StreamNotReady`, wait for `StreamOpened`. For `ResourceExhausted`, wait until something has ended, such as a connection. After `RemoteDoesNotSupport`, trying again won't help. A `send` that returns less than you gave it, or 0, hasn't failed.
-- **`ListenerFailed`** has a `TransportError` in `error`, such as `.Io { kind }`. The listener keeps trying by itself: wait for `ListenerRecovered`.
+- **`ListenerFailed`** has a `TransportError` in `error`, such as `.Io { kind }`. Most listeners keep trying by itself and emit `ListenerRecovered` once they recover; permanent deletion of a pinned QUIC interface (`with_quic_interface`) instead emits `IoErrorKind.NotFound` and requires closing and reopening the endpoint.
 - **Closing:** each of `report.errors` has an `error`, a `DriverError`, and a `message`. `report.outcome` alone says how the close went: a peer that couldn't be told is among the errors too. Like all event data, the messages last only until the next poll.
 
 ### Events

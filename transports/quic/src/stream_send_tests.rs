@@ -629,7 +629,7 @@ fn a_peer_reset_retracts_a_writable_queued_before_the_poll() {
     peer.reset(reset.as_u64(), 5);
     peer.service();
     let start = Instant::now();
-    while !socket::has_queued_input(&server.socket().udp) {
+    while !server.socket().has_queued_input() {
         assert!(
             start.elapsed() < Duration::from_secs(10),
             "reset never arrived"

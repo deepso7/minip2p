@@ -35,6 +35,9 @@ pub enum OpenCause {
     PermissionDenied,
     /// 64 endpoints are open: close one first.
     TooManyEndpoints,
+    /// The interface named by [[Config.with_quic_interface]] does not exist, cannot be enforced on
+    /// this platform or kernel, or could not be configured.
+    InterfaceUnavailable,
     /// Anything else, such as wrong settings or a mesh or mDNS socket: [[ConfigError.message]] says what.
     Other,
 }
@@ -48,14 +51,15 @@ priv fn config_error(code: i64, data: [u8]) -> ConfigError {
         2 => .AddressNotAvailable,
         3 => .PermissionDenied,
         4 => .TooManyEndpoints,
+        5 => .InterfaceUnavailable,
         _ => .Other,
     }
     ConfigError { reason: reason_of(code), message, cause }
 }
 
 test "a failed open has a cause, unless it is unknown or didn't fit" {
-    let causes: [OpenCause; 6] = [.Other, .AddressInUse, .AddressNotAvailable, .PermissionDenied, .TooManyEndpoints, .Other]
-    for code in 0u8..6 {
+    let causes: [OpenCause; 7] = [.Other, .AddressInUse, .AddressNotAvailable, .PermissionDenied, .TooManyEndpoints, .InterfaceUnavailable, .Other]
+    for code in 0u8..7 {
         let data = std.bytes.Bytes.new()
         put_bytes(mut data, b"why")
         assert config_error(-5, data).cause == .Other

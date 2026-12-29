@@ -31,6 +31,7 @@ pub(crate) enum OpenCause {
     AddressNotAvailable = 2,
     PermissionDenied = 3,
     TooManyEndpoints = 4,
+    InterfaceUnavailable = 5,
 }
 
 impl From<IoErrorKind> for OpenCause {

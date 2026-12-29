@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BLOOD_VERSION=0.0.22
-BLOOD_SHA256=f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
-BLOOD_MACOS_SHA256=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
+BLOOD_VERSION=0.0.26
+BLOOD_SHA256=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+BLOOD_MACOS_SHA256=d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
 LLVM_VERSION=1:21.1.8-6ubuntu1
 DEBS="
 clang-21 792701d9c82e5f237879cc0bda552d8a127ea24b0c7d520e815aff14bd314b03
@@ -58,10 +58,13 @@ check_clang() {
   done
 }
 
-if [[ -f $pointer && -f $(<"$pointer")/.complete ]]; then
-  check_clang "$(<"$pointer")"
-  echo "already set up: $(<"$pointer")"
-  exit 0
+if [[ -f $pointer ]]; then
+  cached=$(<"$pointer")
+  if [[ -f $cached/.complete && $(<"$cached/.complete") == "$BLOOD_VERSION" ]]; then
+    check_clang "$cached"
+    echo "already set up: $cached"
+    exit 0
+  fi
 fi
 
 mkdir -p "$HOME/tmp"
@@ -96,6 +99,6 @@ tar -xzf "$root/$archive" -C "$root/blood"
 
 rm "${root:?}/${archive:?}"
 check_clang "$root"
-touch "$root/.complete"
+printf '%s\n' "$BLOOD_VERSION" >"$root/.complete"
 echo "$root" >"$pointer"
 echo "ready: $root"

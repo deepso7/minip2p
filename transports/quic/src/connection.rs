@@ -24,6 +24,7 @@ use quinn_proto::{
 
 use crate::close_window;
 use crate::diagnostics::ConnectionCounters;
+use crate::interface::InterfaceGuard;
 use crate::rotation::{SharedContext, current_context};
 use crate::socket::Sockets;
 use crate::webtransport::{ReadEnd, WtClose, WtEvent, WtSession};
@@ -44,6 +45,8 @@ pub(crate) struct Cx<'a> {
     pub(crate) endpoint: &'a mut quinn_proto::Endpoint,
     /// Each transmit leaves from the socket of its destination's family.
     pub(crate) sockets: &'a mut Sockets,
+    /// Optional pinned-interface guard checked before every transmit.
+    pub(crate) interface: Option<&'a mut InterfaceGuard>,
     /// Reused for every transmit.
     pub(crate) send_buf: &'a mut Vec<u8>,
     pub(crate) events: &'a mut Vec<TransportEvent>,
@@ -360,6 +363,31 @@ impl QuicConnection {
         }
     }
 
+    /// Immediately terminates the connection without sending any packets,
+    /// draining the engine and notifying `endpoint` so its state is cleaned up.
+    pub(crate) fn close_without_sending(
+        &mut self,
+        now: Instant,
+        reason: ConnectionCloseReason,
+        endpoint: &mut quinn_proto::Endpoint,
+    ) {
+        self.disarm_wt();
+        self.end_writes();
+        self.close_reason.get_or_insert(reason);
+        close_window::close(
+            &mut self.conn,
+            now,
+            VarInt::from_u32(0),
+            Bytes::from_static(b"interface deleted"),
+        );
+        self.state = ConnectionState::Closed;
+        self.surfaces_streams = false;
+        self.expire();
+        while let Some(event) = self.conn.poll_endpoint_events() {
+            drop(endpoint.handle_event(self.handle, event));
+        }
+    }
+
     /// Whether a close has begun, ending every write side.
     pub(crate) fn is_closing(&self) -> bool {
         matches!(
@@ -522,7 +550,7 @@ impl QuicConnection {
             ) else {
                 continue;
             };
-            match socket.send(&transmit, contents) {
+            match socket.send(&transmit, contents, cx.interface.as_deref_mut()) {
                 Ok(true) => {}
                 Ok(false) => {
                     self.unfinished = true;

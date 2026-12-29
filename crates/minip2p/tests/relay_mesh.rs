@@ -732,3 +732,24 @@ fn a_strict_mesh_links_hybrid_backbones_only() {
     drop(c);
     drop((a, b));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn quic_interface_pins_the_relay_mesh_backbone_on_loopback() {
+    let public = Keypair::generate_ed25519();
+    let (key_a, key_b) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
+    let a = Relay::spawn(
+        relay_builder(&public, &key_a, 0, Vec::new())
+            .quic_interface("lo")
+            .bind()
+            .unwrap(),
+    );
+    let b = Relay::spawn(
+        relay_builder(&public, &key_b, 0, vec![a.backbone.clone()])
+            .quic_interface("lo")
+            .bind()
+            .unwrap(),
+    );
+    a.expect_member_up(b.backbone.peer_id());
+    b.expect_member_up(a.backbone.peer_id());
+}

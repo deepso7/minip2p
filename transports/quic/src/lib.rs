@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
-use minip2p_core::platform::{Deadline, Now};
+use minip2p_core::platform::{Deadline, IoErrorKind, Now};
 use minip2p_core::{Multiaddr, PeerAddr, PeerId, Protocol, validate_pq_policy};
 use minip2p_identity::Keypair;
 use minip2p_transport::mio::{self, Interest, Registry, Waker, event::Event};
@@ -45,6 +45,7 @@ mod config;
 mod connection;
 mod diagnostics;
 mod error;
+mod interface;
 #[cfg(feature = "pq")]
 mod pq_kx;
 #[cfg(feature = "pq")]
@@ -87,6 +88,7 @@ pub use tls::kx_groups as tls_kx_groups;
 
 use connection::{Cx, QuicConnection};
 use diagnostics::{ConnectionCounters, DatagramTally};
+use interface::{InterfaceGuard, LinkState};
 use rotation::Certificates;
 pub use rotation::WebTransportCertificateHandle;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -526,6 +528,14 @@ pub struct QuicTransport {
     /// receive bound, which reports itself as due now), so readiness only
     /// has to wake the host.
     registered: Vec<mio::net::UdpSocket>,
+    /// Optional Linux interface-pinning guard (SO_BINDTOIFINDEX + per-transmit
+    /// RTM_GETROUTE check + RTMGRP_LINK watch).
+    interface: Option<InterfaceGuard>,
+    /// Listener addresses emitted on the active `Down` `ListenerError`, kept
+    /// so the paired `ListenerRecovered` (or a later `Deleted` error) names
+    /// the exact same addresses even across a WebTransport certificate
+    /// rotation.
+    failed_interface_addrs: Vec<Multiaddr>,
     /// Readiness was dispatched since the last poll. Reported as due now, so
     /// a host that skips this transport's poll for a turn (a `TransportSet`
     /// handing over held-back events first) cannot park on an edge that will
@@ -619,20 +629,40 @@ fn family_for_socket_addr(addr: SocketAddr) -> AddressFamily {
     }
 }
 
-/// Binds an IPv4 UDP socket to `addr`.
-fn bind_ipv4_udp(addr: SocketAddr) -> Result<UdpSocket, QuicBindError> {
-    UdpSocket::bind(addr).map_err(|e| QuicBindError::socket(addr, "bind", &e))
+/// Binds an IPv4 UDP socket to `addr`, applying `interface` before `bind`.
+fn bind_ipv4_udp(
+    addr: SocketAddr,
+    interface: Option<&InterfaceGuard>,
+) -> Result<UdpSocket, QuicBindError> {
+    let socket = RawSocket::new(Domain::IPV4, Type::DGRAM, Some(SocketProtocol::UDP))
+        .map_err(|e| QuicBindError::socket(addr, "create", &e))?;
+    if let Some(guard) = interface {
+        guard.bind_socket(&socket, false)?;
+    }
+    socket
+        .bind(&addr.into())
+        .map_err(|e| QuicBindError::socket(addr, "bind", &e))?;
+    Ok(socket.into())
 }
 
-/// Binds an IPv6-only UDP socket, so an IPv4 wildcard can share its port.
-fn bind_ipv6_only_udp(addr: SocketAddr) -> Result<UdpSocket, QuicBindError> {
-    RawSocket::new(Domain::IPV6, Type::DGRAM, Some(SocketProtocol::UDP))
-        .and_then(|socket| {
-            socket.set_only_v6(true)?;
-            socket.bind(&addr.into())?;
-            Ok(socket.into())
-        })
-        .map_err(|e| QuicBindError::socket(addr, "bind ipv6-only", &e))
+/// Binds an IPv6-only UDP socket, so an IPv4 wildcard can share its port,
+/// applying `interface` before `bind`.
+fn bind_ipv6_only_udp(
+    addr: SocketAddr,
+    interface: Option<&InterfaceGuard>,
+) -> Result<UdpSocket, QuicBindError> {
+    let socket = RawSocket::new(Domain::IPV6, Type::DGRAM, Some(SocketProtocol::UDP))
+        .map_err(|e| QuicBindError::socket(addr, "create", &e))?;
+    socket
+        .set_only_v6(true)
+        .map_err(|e| QuicBindError::socket(addr, "set ipv6-only", &e))?;
+    if let Some(guard) = interface {
+        guard.bind_socket(&socket, true)?;
+    }
+    socket
+        .bind(&addr.into())
+        .map_err(|e| QuicBindError::socket(addr, "bind ipv6-only", &e))?;
+    Ok(socket.into())
 }
 
 /// The address error for a target whose family has no bound socket.
@@ -729,18 +759,23 @@ impl QuicTransport {
             node_config.limits(),
             node_config.keypair(),
         );
+        let interface = node_config
+            .interface
+            .clone()
+            .map(InterfaceGuard::open)
+            .transpose()?;
         let sockets = binds
             .into_iter()
             .map(|(addr, quic_v1, webtransport)| {
                 let udp = if addr.is_ipv6() {
-                    bind_ipv6_only_udp(addr)?
+                    bind_ipv6_only_udp(addr, interface.as_ref())?
                 } else {
-                    bind_ipv4_udp(addr)?
+                    bind_ipv4_udp(addr, interface.as_ref())?
                 };
                 Ok((addr, udp, quic_v1, webtransport))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Self::from_sockets(node_config, transport_config, sockets)
+        Self::from_sockets(node_config, transport_config, sockets, interface)
     }
 
     /// Binds an IPv4 and an IPv6 wildcard socket, each on its own ephemeral
@@ -757,6 +792,7 @@ impl QuicTransport {
         node_config: QuicNodeConfig,
         transport_config: TransportConfig,
         udps: Vec<(SocketAddr, UdpSocket, bool, bool)>,
+        interface: Option<InterfaceGuard>,
     ) -> Result<Self, QuicBindError> {
         let transport_config = Arc::new(transport_config);
         let tally = DatagramTally::register(&node_config.peer_id());
@@ -856,6 +892,8 @@ impl QuicTransport {
         Ok(Self {
             sockets: Sockets::new(sockets),
             registered: Vec::new(),
+            interface,
+            failed_interface_addrs: Vec::new(),
             dispatched: false,
             endpoint: quinn_proto::Endpoint::new(
                 Arc::new(endpoint_config),
@@ -981,6 +1019,111 @@ impl QuicTransport {
             .chain(webtransport)
     }
 
+    /// Addresses reported for interface-level listener errors/recoveries: each
+    /// announced listening address of a listening socket, or the bound
+    /// `quic-v1` address of a socket that is not listening.
+    fn interface_event_addresses(&self) -> Vec<Multiaddr> {
+        let mut addrs = Vec::new();
+        for socket in self.sockets.iter() {
+            if socket.listening {
+                let quic = socket_addr_to_multiaddr(socket.local_addr);
+                if socket.announced.0 {
+                    addrs.push(quic.clone());
+                }
+                if socket.announced.1
+                    && let Some(wt) = self.webtransport.as_ref()
+                {
+                    addrs.push(webtransport_multiaddr(quic, wt.certificates.advertised()));
+                }
+            } else {
+                addrs.push(socket_addr_to_multiaddr(socket.local_addr));
+            }
+        }
+        addrs
+    }
+
+    /// Drains interface link notifications and translates state transitions
+    /// into listener events (and immediate silent connection teardown on
+    /// permanent interface deletion).
+    fn sync_interface_links(&mut self, now: Instant) {
+        let (transitions, name) = match self.interface.as_mut() {
+            Some(guard) => {
+                let transitions = guard.sync_links();
+                if transitions.is_empty() {
+                    return;
+                }
+                (transitions, guard.name().to_owned())
+            }
+            None => return,
+        };
+
+        for transition in transitions {
+            match transition {
+                LinkState::Down => {
+                    let addrs = self.interface_event_addresses();
+                    self.failed_interface_addrs.clone_from(&addrs);
+                    for addr in addrs {
+                        self.pending_events.push(TransportEvent::ListenerError {
+                            addr,
+                            error: Box::new(TransportError::Io {
+                                operation: "interface watch",
+                                kind: IoErrorKind::NetworkUnreachable,
+                                detail: format!("QUIC interface `{name}` is down"),
+                            }),
+                        });
+                    }
+                }
+                LinkState::Up => {
+                    let addrs = if self.failed_interface_addrs.is_empty() {
+                        self.interface_event_addresses()
+                    } else {
+                        std::mem::take(&mut self.failed_interface_addrs)
+                    };
+                    for addr in addrs {
+                        self.pending_events
+                            .push(TransportEvent::ListenerRecovered { addr });
+                    }
+                }
+                LinkState::Deleted => {
+                    let addrs = if self.failed_interface_addrs.is_empty() {
+                        self.interface_event_addresses()
+                    } else {
+                        std::mem::take(&mut self.failed_interface_addrs)
+                    };
+                    for addr in addrs {
+                        self.pending_events.push(TransportEvent::ListenerError {
+                            addr,
+                            error: Box::new(TransportError::Io {
+                                operation: "interface watch",
+                                kind: IoErrorKind::NotFound,
+                                detail: format!("QUIC interface `{name}` was deleted"),
+                            }),
+                        });
+                    }
+                    for socket in self.sockets.iter_mut() {
+                        socket.clear();
+                    }
+                    let ids: Vec<ConnectionId> = self.connections.keys().copied().collect();
+                    let reason = minip2p_transport::ConnectionCloseReason::Error(format!(
+                        "QUIC interface `{name}` was deleted"
+                    ));
+                    for id in ids {
+                        if let Some(conn) = self.connections.get_mut(&id) {
+                            conn.close_without_sending(now, reason.clone(), &mut self.endpoint);
+                        }
+                        self.pending_events.retain(|event| {
+                            !matches!(
+                                event,
+                                TransportEvent::StreamWritable { id: event_id, .. } if *event_id == id
+                            )
+                        });
+                        self.remove_connection(id);
+                    }
+                }
+            }
+        }
+    }
+
     /// Listens on every bound socket's address; returns them.
     ///
     /// Convenience wrapper around [`listen`](Transport::listen), avoiding
@@ -1090,10 +1233,16 @@ impl QuicTransport {
                     return Err(TransportError::io("receiving UDP datagrams", &e));
                 }
             }
+            let deleted = self
+                .interface
+                .as_ref()
+                .is_some_and(InterfaceGuard::is_deleted);
             for slot in slots.iter() {
                 datagrams += slot.datagrams();
-                for datagram in slot.datagrams_in(recv_buf) {
-                    self.handle_datagram(now, index, slot, datagram);
+                if !deleted {
+                    for datagram in slot.datagrams_in(recv_buf) {
+                        self.handle_datagram(now, index, slot, datagram);
+                    }
                 }
             }
         }
@@ -1140,7 +1289,7 @@ impl QuicTransport {
             }
             Some(DatagramEvent::Response(transmit)) => {
                 if let Some(socket) = self.sockets.get_mut(index).filter(|s| s.listening) {
-                    send_stateless(socket, &buf, &transmit);
+                    send_stateless(socket, &buf, &transmit, self.interface.as_mut());
                 }
             }
             None => {}
@@ -1165,7 +1314,7 @@ impl QuicTransport {
         };
         if limits.require_address_validation && !incoming.remote_address_validated() {
             match self.endpoint.retry(incoming, buf) {
-                Ok(transmit) => send_stateless(socket, buf, &transmit),
+                Ok(transmit) => send_stateless(socket, buf, &transmit, self.interface.as_mut()),
                 Err(error) => self.endpoint.ignore(error.into_incoming()),
             }
             return;
@@ -1210,7 +1359,7 @@ impl QuicTransport {
             }
             Err(error) => {
                 if let Some(transmit) = error.response {
-                    send_stateless(socket, buf, &transmit);
+                    send_stateless(socket, buf, &transmit, self.interface.as_mut());
                 }
             }
         }
@@ -1272,6 +1421,7 @@ impl QuicTransport {
         let mut cx = Cx {
             endpoint: &mut self.endpoint,
             sockets: &mut self.sockets,
+            interface: self.interface.as_mut(),
             send_buf: &mut self.send_buf,
             events: &mut self.pending_events,
         };
@@ -1347,14 +1497,21 @@ impl QuicTransport {
 }
 
 /// Sends a stateless reply the endpoint wrote into `buf`.
-fn send_stateless(socket: &mut Socket, buf: &[u8], transmit: &quinn_proto::Transmit) {
+fn send_stateless(
+    socket: &mut Socket,
+    buf: &[u8],
+    transmit: &quinn_proto::Transmit,
+    guard: Option<&mut InterfaceGuard>,
+) {
     if let Some(contents) = buf.get(..transmit.size) {
-        socket.send_stateless(transmit, contents);
+        socket.send_stateless(transmit, contents, guard);
     }
 }
 
 impl Transport for QuicTransport {
     fn dial(&mut self, addr: &PeerAddr) -> Result<ConnectionId, TransportError> {
+        let now = Instant::now();
+        self.sync_interface_links(now);
         if addr.transport().is_webtransport() {
             return Err(TransportError::Unsupported {
                 operation: "native WebTransport dialing; dial the peer's /quic-v1 address",
@@ -1374,7 +1531,6 @@ impl Transport for QuicTransport {
         }
         let id = socket.ids.allocate()?;
         let config = self.client_config(addr.peer_id())?;
-        let now = Instant::now();
         let (handle, conn) = self
             .endpoint
             .connect(now, config, peer_socket, SERVER_NAME)
@@ -1471,13 +1627,15 @@ impl Transport for QuicTransport {
     }
 
     fn open_stream(&mut self, id: ConnectionId) -> Result<StreamId, TransportError> {
+        let now = Instant::now();
+        self.sync_interface_links(now);
         let conn = self
             .connections
             .get_mut(&id)
             .ok_or(TransportError::ConnectionNotFound { id })?;
 
         let stream_id = conn.open_stream()?;
-        self.service(id, Instant::now());
+        self.service(id, now);
         Ok(stream_id)
     }
 
@@ -1487,13 +1645,15 @@ impl Transport for QuicTransport {
         stream_id: StreamId,
         data: Bytes,
     ) -> Result<(), TransportError> {
+        let now = Instant::now();
+        self.sync_interface_links(now);
         let conn = self
             .connections
             .get_mut(&id)
             .ok_or(TransportError::ConnectionNotFound { id })?;
 
         let result = conn.send_stream(stream_id, data, &mut self.pending_events);
-        self.service(id, Instant::now());
+        self.service(id, now);
         result
     }
 
@@ -1503,13 +1663,15 @@ impl Transport for QuicTransport {
         stream_id: StreamId,
         data: &[u8],
     ) -> Result<usize, TransportError> {
+        let now = Instant::now();
+        self.sync_interface_links(now);
         let conn = self
             .connections
             .get_mut(&id)
             .ok_or(TransportError::ConnectionNotFound { id })?;
 
         let result = conn.send_slice(stream_id, data, &mut self.pending_events);
-        self.service(id, Instant::now());
+        self.service(id, now);
         result
     }
 
@@ -1518,6 +1680,8 @@ impl Transport for QuicTransport {
         id: ConnectionId,
         stream_id: StreamId,
     ) -> Result<(), TransportError> {
+        let now = Instant::now();
+        self.sync_interface_links(now);
         let conn = self
             .connections
             .get_mut(&id)
@@ -1526,7 +1690,7 @@ impl Transport for QuicTransport {
         let result = conn.close_stream_write(stream_id);
         self.pending_events
             .retain(|event| *event != TransportEvent::StreamWritable { id, stream_id });
-        self.service(id, Instant::now());
+        self.service(id, now);
         result
     }
 
@@ -1535,6 +1699,8 @@ impl Transport for QuicTransport {
         id: ConnectionId,
         stream_id: StreamId,
     ) -> Result<(), TransportError> {
+        let now = Instant::now();
+        self.sync_interface_links(now);
         let Some(conn) = self.connections.get_mut(&id) else {
             if self.unsettled.abandon(id, stream_id) {
                 return Ok(());
@@ -1545,7 +1711,7 @@ impl Transport for QuicTransport {
         let result = conn.reset_stream(stream_id, &mut self.pending_events);
         self.pending_events
             .retain(|event| *event != TransportEvent::StreamWritable { id, stream_id });
-        self.service(id, Instant::now());
+        self.service(id, now);
         result
     }
 
@@ -1555,12 +1721,14 @@ impl Transport for QuicTransport {
         stream_id: StreamId,
         bytes: usize,
     ) -> Result<(), TransportError> {
+        let now = Instant::now();
+        self.sync_interface_links(now);
         let Some(conn) = self.connections.get_mut(&id) else {
             self.unsettled.ack(id, stream_id, bytes)?;
             return Ok(());
         };
         let result = conn.ack_stream(stream_id, bytes, &mut self.pending_events);
-        self.service(id, Instant::now());
+        self.service(id, now);
         result
     }
 
@@ -1571,16 +1739,18 @@ impl Transport for QuicTransport {
     }
 
     fn close(&mut self, id: ConnectionId) -> Result<(), TransportError> {
+        let now = Instant::now();
+        self.sync_interface_links(now);
         let conn = self
             .connections
             .get_mut(&id)
             .ok_or(TransportError::ConnectionNotFound { id })?;
 
-        conn.close(Instant::now());
+        conn.close(now);
         self.pending_events.retain(
             |event| !matches!(event, TransportEvent::StreamWritable { id: event_id, .. } if *event_id == id),
         );
-        self.service(id, Instant::now());
+        self.service(id, now);
         Ok(())
     }
 
@@ -1617,16 +1787,15 @@ impl Transport for QuicTransport {
     /// later QUIC packets will arrive on. `/dns*` hosts are rejected, so
     /// resolve names first.
     fn send_datagram(&mut self, target: &Multiaddr, payload: &[u8]) -> Result<(), TransportError> {
+        self.sync_interface_links(Instant::now());
         let addr = dial_socket_addr(target, "raw udp target")?;
         let socket = self
             .sockets
             .for_addr(addr)
             .ok_or_else(|| missing_family("raw udp target", addr))?;
         socket
-            .udp
-            .send_to(payload, addr)
+            .send_raw_datagram(addr, payload, self.interface.as_mut())
             .map_err(|e| TransportError::io("sending a raw UDP datagram", &e))?;
-        socket.tally.sent(1, payload.len());
         Ok(())
     }
 
@@ -1635,9 +1804,10 @@ impl Transport for QuicTransport {
         self.clock = Some((now, instant));
         self.host_time.set(now.unix_seconds);
         self.dispatched = false;
+        self.sync_interface_links(instant);
         self.rotate();
         for socket in self.sockets.iter_mut() {
-            socket.flush();
+            socket.flush(self.interface.as_mut());
         }
         let mut received = Ok(());
         for index in 0..self.sockets.len() {
@@ -1722,8 +1892,9 @@ fn deadline_for_timeout(now: Now, timeout: Duration) -> Deadline {
 
 impl Drop for QuicTransport {
     fn drop(&mut self) {
+        self.sync_interface_links(Instant::now());
         for socket in self.sockets.iter_mut() {
-            socket.flush();
+            socket.flush(self.interface.as_mut());
         }
         let ids: Vec<ConnectionId> = self.connections.keys().copied().collect();
         for id in ids {
@@ -1736,14 +1907,15 @@ impl Drop for QuicTransport {
             }
         }
         for socket in self.sockets.iter_mut() {
-            socket.flush();
+            socket.flush(self.interface.as_mut());
             socket.clear();
         }
     }
 }
 
 /// Registers a clone of every socket, one token each, and receives through
-/// it. Dispatch only records that something arrived: every poll reads every
+/// it (plus the pinned interface's link-watch socket when configured).
+/// Dispatch only records that something arrived: every poll reads every
 /// socket until `WouldBlock`, and until that poll runs `next_deadline` reports
 /// due now, as does a receive batch cut off by its bound, so an edge is never
 /// needed twice.
@@ -1763,9 +1935,18 @@ impl PollSource for QuicTransport {
                 let token = tokens
                     .token(index)
                     .ok_or_else(|| std::io::Error::other("no token left for a QUIC socket"))?;
-                let mut clone = mio::net::UdpSocket::from_std(socket.udp.try_clone()?);
+                let mut clone = mio::net::UdpSocket::from_std(socket.try_clone_udp()?);
                 registry.register(&mut clone, token, Interest::READABLE)?;
                 registered.push(clone);
+                Ok(())
+            })
+            .and_then(|()| {
+                if let Some(guard) = &self.interface {
+                    let token = tokens.token(self.sockets.len()).ok_or_else(|| {
+                        std::io::Error::other("no token left for the QUIC interface watch")
+                    })?;
+                    guard.register_watch(&registry, token)?;
+                }
                 Ok(())
             });
         if let Err(error) = result {
@@ -2070,10 +2251,7 @@ mod tests {
             sender.send_to(&[0u8; 8], destination).expect("send");
         }
 
-        let udp = socket(&mut transport, false)
-            .udp
-            .try_clone()
-            .expect("clone");
+        let udp = socket(&mut transport, false).clone_udp();
         let start = std::time::Instant::now();
         while !socket::has_queued_input(&udp) {
             assert!(
@@ -2229,7 +2407,7 @@ mod tests {
             .send_to(&[1u8; 4], loopback_addr(ipv6, port))
             .expect("send datagram");
         let start = std::time::Instant::now();
-        while !socket::has_queued_input(&socket.udp) {
+        while !socket.has_queued_input() {
             assert!(
                 start.elapsed() < Duration::from_secs(1),
                 "datagram never arrived"
@@ -2273,7 +2451,7 @@ mod tests {
 
                 assert!(events > 0, "ipv6 {ipv6}: woke without readiness");
                 latencies.push(woke.saturating_duration_since(sent));
-                assert!(socket::has_queued_input(&socket(&mut transport, ipv6).udp));
+                assert!(socket(&mut transport, ipv6).has_queued_input());
             }
             let best = latencies.iter().min().expect("three trials");
             assert!(
@@ -2325,7 +2503,7 @@ mod tests {
         transport.poll(Now::from_millis(0)).expect("poll");
         for ipv6 in [false, true] {
             assert!(
-                !socket::has_queued_input(&socket(&mut transport, ipv6).udp),
+                !socket(&mut transport, ipv6).has_queued_input(),
                 "ipv6 {ipv6}: left unread"
             );
         }
@@ -2561,5 +2739,47 @@ mod tests {
             longest <= max_gap,
             "the server went quiet for {longest:?}, longer than {max_gap:?}"
         );
+    }
+
+    #[test]
+    fn invalid_and_missing_interfaces_fail_closed_at_bind() {
+        let addr = quic_addr("127.0.0.1:0");
+
+        for bad in ["", "eth0\0bad"] {
+            let config = QuicNodeConfig::generate().with_interface(bad);
+            assert_eq!(config.interface(), Some(bad));
+            let err = QuicTransport::bind(config, std::slice::from_ref(&addr))
+                .err()
+                .expect("invalid interface name must fail");
+            assert!(
+                matches!(
+                    err,
+                    QuicBindError::Interface {
+                        operation: "validate",
+                        kind: IoErrorKind::InvalidInput,
+                        ..
+                    }
+                ),
+                "got {err:?}"
+            );
+        }
+
+        let missing = "minip2p-no-if0";
+        let config = QuicNodeConfig::generate().with_interface(missing);
+        let err = QuicTransport::bind(config, std::slice::from_ref(&addr))
+            .err()
+            .expect("missing interface must fail");
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            err,
+            QuicBindError::InterfaceNotFound {
+                interface: missing.to_owned()
+            }
+        );
+        #[cfg(not(target_os = "linux"))]
+        assert!(matches!(
+            err,
+            QuicBindError::InterfaceUnsupported { interface, .. } if interface == missing
+        ));
     }
 }
