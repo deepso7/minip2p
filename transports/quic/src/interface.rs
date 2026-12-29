@@ -79,10 +79,14 @@ mod netlink {
     pub(crate) const RTN_UNICAST: u8 = 1;
     pub(crate) const RTN_LOCAL: u8 = 2;
 
+    pub(crate) const IFLA_IFNAME: u16 = 3;
+    pub(crate) const IFNAMSIZ: usize = 16;
+
     pub(crate) const RTA_DST: u16 = 1;
     pub(crate) const RTA_SRC: u16 = 2;
     pub(crate) const RTA_OIF: u16 = 4;
     pub(crate) const RTA_PREFSRC: u16 = 7;
+    pub(crate) const RTA_UID: u16 = 25;
     pub(crate) const RTA_IP_PROTO: u16 = 27;
     pub(crate) const RTA_SPORT: u16 = 28;
     pub(crate) const RTA_DPORT: u16 = 29;
@@ -176,38 +180,38 @@ mod netlink {
         }
     }
 
-    pub(crate) fn encode_getlink_request(ifindex: i32, seq: u32) -> [u8; 32] {
-        let mut buf = [0u8; 32];
-        let total = 32u32.to_ne_bytes();
-        let msg_type = RTM_GETLINK.to_ne_bytes();
-        let flags = NLM_F_REQUEST.to_ne_bytes();
-        let seq_bytes = seq.to_ne_bytes();
-        let idx_bytes = ifindex.to_ne_bytes();
-        if let Some(slot) = buf.get_mut(0..4) {
-            slot.copy_from_slice(&total);
-        }
-        if let Some(slot) = buf.get_mut(4..6) {
-            slot.copy_from_slice(&msg_type);
-        }
-        if let Some(slot) = buf.get_mut(6..8) {
-            slot.copy_from_slice(&flags);
-        }
-        if let Some(slot) = buf.get_mut(8..12) {
-            slot.copy_from_slice(&seq_bytes);
-        }
-        if let Some(slot) = buf.get_mut(20..24) {
-            slot.copy_from_slice(&idx_bytes);
-        }
-        buf
+    pub(crate) fn encode_getlink_by_name_request(name: &str, seq: u32) -> io::Result<RequestBuf> {
+        let mut req = RequestBuf::new();
+        req.push_bytes(&0u32.to_ne_bytes())?;
+        req.push_bytes(&RTM_GETLINK.to_ne_bytes())?;
+        req.push_bytes(&NLM_F_REQUEST.to_ne_bytes())?;
+        req.push_bytes(&seq.to_ne_bytes())?;
+        req.push_bytes(&0u32.to_ne_bytes())?;
+        req.push_bytes(&[0u8; IFINFOMSG_LEN])?;
+        let mut nul_name = [0u8; IFNAMSIZ];
+        let name_bytes = name.as_bytes();
+        let slot = nul_name
+            .get_mut(..name_bytes.len())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "interface name too long"))?;
+        slot.copy_from_slice(name_bytes);
+        let with_nul = nul_name
+            .get(..name_bytes.len() + 1)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "interface name too long"))?;
+        req.push_rta(IFLA_IFNAME, with_nul)?;
+        req.finish()?;
+        Ok(req)
     }
 
     /// Encodes a normal-policy `RTM_GETROUTE` lookup for a UDP packet.
     ///
-    /// Includes `RTA_OIF` **only** for IPv6 link-local (`fe80::/10`)
+    /// Includes `RTA_UID` so `uidrange` policy rules evaluate against the UDP
+    /// socket owner's UID even after the process drops privileges, and
+    /// includes `RTA_OIF` **only** for IPv6 link-local (`fe80::/10`)
     /// destinations, rejecting any mismatched non-zero `scope_id`.
     pub(crate) fn encode_getroute_request(
         seq: u32,
         ifindex: NonZeroU32,
+        uid: u32,
         src: Option<IpAddr>,
         local_port: u16,
         dst: SocketAddr,
@@ -232,6 +236,7 @@ mod netlink {
                 if let Some(src_bytes) = matching_src {
                     req.push_rta(RTA_SRC, &src_bytes)?;
                 }
+                req.push_rta(RTA_UID, &uid.to_ne_bytes())?;
                 req.push_rta(RTA_IP_PROTO, &[IPPROTO_UDP])?;
                 if local_port != 0 {
                     req.push_rta(RTA_SPORT, &local_port.to_be_bytes())?;
@@ -263,6 +268,7 @@ mod netlink {
                 if let Some(src_bytes) = matching_src {
                     req.push_rta(RTA_SRC, &src_bytes)?;
                 }
+                req.push_rta(RTA_UID, &uid.to_ne_bytes())?;
                 req.push_rta(RTA_IP_PROTO, &[IPPROTO_UDP])?;
                 if local_port != 0 {
                     req.push_rta(RTA_SPORT, &local_port.to_be_bytes())?;
@@ -284,9 +290,13 @@ mod netlink {
     }
 
     #[derive(Debug, Eq, PartialEq)]
-    pub(crate) enum GetLinkReply {
+    pub(crate) enum GetLinkByNameReply {
         IgnoreSeq,
-        State(LinkState),
+        Found {
+            ifindex: NonZeroU32,
+            ifindex_i32: i32,
+            state: LinkState,
+        },
         NotFound,
     }
 
@@ -437,11 +447,10 @@ mod netlink {
         }
     }
 
-    pub(crate) fn parse_getlink_reply(
+    pub(crate) fn parse_getlink_by_name_reply(
         msg: &[u8],
         expected_seq: u32,
-        expected_ifindex: i32,
-    ) -> io::Result<GetLinkReply> {
+    ) -> io::Result<GetLinkByNameReply> {
         let nlmsg_len = read_u32_ne(msg, 0)
             .and_then(|n| usize::try_from(n).ok())
             .ok_or_else(|| io::Error::other("truncated netlink link header"))?;
@@ -453,7 +462,7 @@ mod netlink {
         let nlmsg_seq =
             read_u32_ne(msg, 8).ok_or_else(|| io::Error::other("truncated netlink link seq"))?;
         if nlmsg_seq != expected_seq {
-            return Ok(GetLinkReply::IgnoreSeq);
+            return Ok(GetLinkByNameReply::IgnoreSeq);
         }
 
         match nlmsg_type {
@@ -464,7 +473,7 @@ mod netlink {
                 let code = read_i32_ne(msg, NLMSG_HDR_LEN)
                     .ok_or_else(|| io::Error::other("truncated netlink error code"))?;
                 if code == -ENODEV {
-                    return Ok(GetLinkReply::NotFound);
+                    return Ok(GetLinkByNameReply::NotFound);
                 }
                 if code < 0 {
                     let errno = code
@@ -488,17 +497,24 @@ mod netlink {
                     read_i32_ne(info, 4).ok_or_else(|| io::Error::other("missing ifi_index"))?;
                 let ifi_flags =
                     read_u32_ne(info, 8).ok_or_else(|| io::Error::other("missing ifi_flags"))?;
-                if ifi_family != AF_UNSPEC || ifi_index != expected_ifindex {
+                if ifi_family != AF_UNSPEC {
                     return Err(io::Error::other(format!(
-                        "unexpected link reply family={ifi_family} index={ifi_index}"
+                        "unexpected link reply family={ifi_family}"
                     )));
                 }
+                let Some(ifindex) = u32::try_from(ifi_index).ok().and_then(NonZeroU32::new) else {
+                    return Ok(GetLinkByNameReply::NotFound);
+                };
                 let state = if (ifi_flags & IFF_UP) != 0 {
                     LinkState::Up
                 } else {
                     LinkState::Down
                 };
-                Ok(GetLinkReply::State(state))
+                Ok(GetLinkByNameReply::Found {
+                    ifindex,
+                    ifindex_i32: ifi_index,
+                    state,
+                })
             }
             other => Err(io::Error::other(format!(
                 "unexpected netlink message type {other} in link reply"
@@ -506,7 +522,8 @@ mod netlink {
         }
     }
 
-    /// Applies every netlink message in a `RTMGRP_LINK` datagram to `state`.
+    /// Applies every netlink message in a `RTMGRP_LINK` datagram to `state`,
+    /// recording each ordered state transition into `transitions`.
     ///
     /// Only `AF_UNSPEC` link notifications for `target_ifindex` are acted on
     /// (ignoring `AF_BRIDGE` bridge-port notifications), and `Deleted` is
@@ -515,6 +532,7 @@ mod netlink {
         datagram: &[u8],
         target_ifindex: i32,
         state: &mut LinkState,
+        transitions: &mut Vec<LinkState>,
     ) {
         let mut offset = 0usize;
         while offset.saturating_add(NLMSG_HDR_LEN) <= datagram.len() {
@@ -538,18 +556,22 @@ mod netlink {
                 let ifi_index = read_i32_ne(info, 4).unwrap_or(-1);
                 let ifi_flags = read_u32_ne(info, 8).unwrap_or(0);
                 if ifi_family == AF_UNSPEC && ifi_index == target_ifindex {
-                    match nlmsg_type {
-                        RTM_DELLINK => {
-                            *state = LinkState::Deleted;
-                        }
+                    let next = match nlmsg_type {
+                        RTM_DELLINK => Some(LinkState::Deleted),
                         RTM_NEWLINK if *state != LinkState::Deleted => {
-                            *state = if (ifi_flags & IFF_UP) != 0 {
+                            Some(if (ifi_flags & IFF_UP) != 0 {
                                 LinkState::Up
                             } else {
                                 LinkState::Down
-                            };
+                            })
                         }
-                        _ => {}
+                        _ => None,
+                    };
+                    if let Some(next) = next
+                        && next != *state
+                    {
+                        *state = next;
+                        transitions.push(next);
                     }
                 }
             }
@@ -573,15 +595,16 @@ mod platform {
     use rustix::io::{Errno, retry_on_intr};
     use rustix::net::netlink::SocketAddrNetlink;
     use rustix::net::{
-        AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, bind, netdevice, recvfrom,
-        sendto, socket_with,
+        AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, bind, recvfrom, sendto,
+        socket_with,
     };
+    use rustix::process::geteuid;
     use socket2::Socket as RawSocket;
 
     use super::netlink::{
-        ENOPROTOOPT, GetLinkReply, RTMGRP_LINK, RouteReply, apply_watch_datagram,
-        encode_getlink_request, encode_getroute_request, parse_getlink_reply, parse_route_reply,
-        sanitize_route_error,
+        ENOPROTOOPT, GetLinkByNameReply, IFNAMSIZ, RTMGRP_LINK, RouteReply, apply_watch_datagram,
+        encode_getlink_by_name_request, encode_getroute_request, parse_getlink_by_name_reply,
+        parse_route_reply, sanitize_route_error,
     };
     use super::{LinkState, validate_name};
     use crate::error::QuicBindError;
@@ -598,16 +621,20 @@ mod platform {
         name: String,
         ifindex: NonZeroU32,
         ifindex_i32: i32,
+        socket_uid: u32,
         query: OwnedFd,
         watch: OwnedFd,
         seq: u32,
         link_state: LinkState,
-        reported_state: LinkState,
+        initial_down_pending: bool,
     }
 
     impl InterfaceGuard {
         pub(crate) fn open(name: String) -> Result<Self, QuicBindError> {
             validate_name(&name)?;
+            if name.len() >= IFNAMSIZ {
+                return Err(QuicBindError::InterfaceNotFound { interface: name });
+            }
 
             let query = socket_with(
                 AddressFamily::NETLINK,
@@ -635,55 +662,30 @@ mod platform {
                 QuicBindError::interface(name.clone(), "bind link watch socket", &errno_to_io(e))
             })?;
 
-            let raw_index = netdevice::name_to_index(&query, &name).map_err(|e| {
-                if e == Errno::NODEV {
-                    QuicBindError::InterfaceNotFound {
-                        interface: name.clone(),
+            let seq = 1u32;
+            let (ifindex, ifindex_i32, link_state) = query_link_by_name(&query, &name, seq)
+                .map_err(|error| {
+                    if error.kind() == io::ErrorKind::NotFound {
+                        QuicBindError::InterfaceNotFound {
+                            interface: name.clone(),
+                        }
+                    } else {
+                        QuicBindError::interface(name.clone(), "resolve interface", &error)
                     }
-                } else {
-                    QuicBindError::interface(
-                        name.clone(),
-                        "resolve interface index",
-                        &errno_to_io(e),
-                    )
-                }
-            })?;
-            let Some(ifindex) = NonZeroU32::new(raw_index) else {
-                return Err(QuicBindError::InterfaceNotFound { interface: name });
-            };
-            let ifindex_i32 = i32::try_from(ifindex.get()).map_err(|_overflow| {
-                QuicBindError::interface(
-                    name.clone(),
-                    "convert interface index",
-                    &io::Error::new(io::ErrorKind::InvalidInput, "interface index out of range"),
-                )
-            })?;
+                })?;
 
-            let mut guard = Self {
+            let socket_uid = geteuid().as_raw();
+            Ok(Self {
                 name,
                 ifindex,
                 ifindex_i32,
+                socket_uid,
                 query,
                 watch,
-                seq: 0,
-                link_state: LinkState::Down,
-                reported_state: LinkState::Up,
-            };
-
-            match guard.query_link_state() {
-                Ok(Some(state)) => {
-                    guard.link_state = state;
-                    Ok(guard)
-                }
-                Ok(None) => Err(QuicBindError::InterfaceNotFound {
-                    interface: guard.name,
-                }),
-                Err(error) => Err(QuicBindError::interface(
-                    guard.name,
-                    "read initial link state",
-                    &error,
-                )),
-            }
+                seq,
+                link_state,
+                initial_down_pending: link_state == LinkState::Down,
+            })
         }
 
         pub(crate) fn name(&self) -> &str {
@@ -785,7 +787,7 @@ mod platform {
         ) -> io::Result<Option<IpAddr>> {
             let seq = self.next_seq();
             let (req, expected_family) =
-                encode_getroute_request(seq, self.ifindex, src, local_port, dst)?;
+                encode_getroute_request(seq, self.ifindex, self.socket_uid, src, local_port, dst)?;
             let kernel = SocketAddrNetlink::new(0, 0);
             retry_on_intr(|| sendto(&self.query, req.as_slice(), SendFlags::empty(), &kernel))
                 .map_err(|e| sanitize_route_error(errno_to_io(e)))?;
@@ -813,13 +815,21 @@ mod platform {
         }
 
         /// Drains pending link notifications until `WouldBlock` and returns the
-        /// new [`LinkState`] if it differs from the last reported state.
+        /// ordered sequence of [`LinkState`] transitions observed since the
+        /// last sync.
         ///
-        /// Because `reported_state` starts at [`LinkState::Up`], binding while
-        /// the interface is already admin-down reports [`LinkState::Down`] once
-        /// on the first sync so a later recovery is paired cleanly.
-        pub(crate) fn sync_links(&mut self) -> Option<LinkState> {
-            let mut need_resync = false;
+        /// Preserves transient `Down` -> `Up` flaps between polls as well as
+        /// an initial `Down` observed at bind time. Any watch gap (`ENOBUFS`,
+        /// truncated notification, or socket error) retires the guard
+        /// permanently as [`LinkState::Deleted`] because `RTM_DELLINK` followed
+        /// by an ifindex reuse cannot be ruled out.
+        pub(crate) fn sync_links(&mut self) -> Vec<LinkState> {
+            let mut transitions = Vec::new();
+            if std::mem::take(&mut self.initial_down_pending) {
+                transitions.push(LinkState::Down);
+            }
+
+            let mut lost_continuity = false;
             let mut buf = [0u8; 8192];
 
             loop {
@@ -829,38 +839,35 @@ mod platform {
                             continue;
                         }
                         if real_len > buf.len() {
-                            need_resync = true;
+                            lost_continuity = true;
                             continue;
                         }
                         if let Some(datagram) = buf.get(..init_len) {
-                            apply_watch_datagram(datagram, self.ifindex_i32, &mut self.link_state);
+                            apply_watch_datagram(
+                                datagram,
+                                self.ifindex_i32,
+                                &mut self.link_state,
+                                &mut transitions,
+                            );
                         }
                     }
                     Err(Errno::AGAIN) => break,
                     Err(Errno::NOBUFS) => {
-                        need_resync = true;
+                        lost_continuity = true;
                     }
                     Err(_) => {
-                        need_resync = true;
+                        lost_continuity = true;
                         break;
                     }
                 }
             }
 
-            if need_resync && self.link_state != LinkState::Deleted {
-                match self.query_link_state() {
-                    Ok(Some(state)) => self.link_state = state,
-                    Ok(None) => self.link_state = LinkState::Deleted,
-                    Err(_) => self.link_state = LinkState::Down,
-                }
+            if lost_continuity && self.link_state != LinkState::Deleted {
+                self.link_state = LinkState::Deleted;
+                transitions.push(LinkState::Deleted);
             }
 
-            if self.link_state != self.reported_state {
-                self.reported_state = self.link_state;
-                Some(self.link_state)
-            } else {
-                None
-            }
+            transitions
         }
 
         fn next_seq(&mut self) -> u32 {
@@ -870,35 +877,48 @@ mod platform {
             }
             self.seq
         }
+    }
 
-        /// Queries current link state via `RTM_GETLINK`. Returns `Ok(None)` if
-        /// the interface no longer exists (`ENODEV`).
-        fn query_link_state(&mut self) -> io::Result<Option<LinkState>> {
-            let seq = self.next_seq();
-            let req = encode_getlink_request(self.ifindex_i32, seq);
-            let kernel = SocketAddrNetlink::new(0, 0);
-            retry_on_intr(|| sendto(&self.query, &req, SendFlags::empty(), &kernel))
-                .map_err(errno_to_io)?;
+    /// Resolves an exact interface name and its initial [`LinkState`] via
+    /// `RTM_GETLINK` with `IFLA_IFNAME`, avoiding `SIOCGIFINDEX`'s `:alias`
+    /// truncation.
+    fn query_link_by_name(
+        query: &OwnedFd,
+        name: &str,
+        seq: u32,
+    ) -> io::Result<(NonZeroU32, i32, LinkState)> {
+        let req = encode_getlink_by_name_request(name, seq)?;
+        let kernel = SocketAddrNetlink::new(0, 0);
+        retry_on_intr(|| sendto(query, req.as_slice(), SendFlags::empty(), &kernel))
+            .map_err(errno_to_io)?;
 
-            let mut reply_buf = [0u8; 8192];
-            for _ in 0..MAX_QUERY_RECVS {
-                let (init_len, _real_len, from) =
-                    retry_on_intr(|| recvfrom(&self.query, &mut reply_buf[..], RecvFlags::TRUNC))
-                        .map_err(errno_to_io)?;
-                if !is_from_kernel(from) {
-                    continue;
-                }
-                let slice = reply_buf
-                    .get(..init_len)
-                    .ok_or_else(|| io::Error::other("invalid netlink link reply length"))?;
-                match parse_getlink_reply(slice, seq, self.ifindex_i32)? {
-                    GetLinkReply::IgnoreSeq => continue,
-                    GetLinkReply::State(state) => return Ok(Some(state)),
-                    GetLinkReply::NotFound => return Ok(None),
+        let mut reply_buf = [0u8; 8192];
+        for _ in 0..MAX_QUERY_RECVS {
+            let (init_len, _real_len, from) =
+                retry_on_intr(|| recvfrom(query, &mut reply_buf[..], RecvFlags::TRUNC))
+                    .map_err(errno_to_io)?;
+            if !is_from_kernel(from) {
+                continue;
+            }
+            let slice = reply_buf
+                .get(..init_len)
+                .ok_or_else(|| io::Error::other("invalid netlink link reply length"))?;
+            match parse_getlink_by_name_reply(slice, seq)? {
+                GetLinkByNameReply::IgnoreSeq => continue,
+                GetLinkByNameReply::Found {
+                    ifindex,
+                    ifindex_i32,
+                    state,
+                } => return Ok((ifindex, ifindex_i32, state)),
+                GetLinkByNameReply::NotFound => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("interface `{name}` not found"),
+                    ));
                 }
             }
-            Err(io::Error::other("no matching netlink link reply received"))
         }
+        Err(io::Error::other("no matching netlink link reply received"))
     }
 
     fn is_from_kernel(from: Option<rustix::net::SocketAddrAny>) -> bool {
@@ -975,8 +995,8 @@ mod platform {
             ))
         }
 
-        pub(crate) fn sync_links(&mut self) -> Option<LinkState> {
-            None
+        pub(crate) fn sync_links(&mut self) -> Vec<LinkState> {
+            Vec::new()
         }
     }
 }
@@ -990,12 +1010,13 @@ mod tests {
     use std::num::NonZeroU32;
 
     use super::netlink::{
-        AF_INET, AF_INET6, AF_UNSPEC, GetLinkReply, IFF_UP, IFINFOMSG_LEN, IPPROTO_UDP,
-        NLM_F_REQUEST, NLMSG_ERROR, NLMSG_HDR_LEN, RTA_DPORT, RTA_DST, RTA_IP_PROTO, RTA_OIF,
-        RTA_PREFSRC, RTA_SPORT, RTA_SRC, RTATTR_HDR_LEN, RTM_DELLINK, RTM_F_LOOKUP_TABLE,
-        RTM_GETROUTE, RTM_NEWLINK, RTM_NEWROUTE, RTMSG_LEN, RTN_LOCAL, RTN_UNICAST, RouteReply,
-        align4, apply_watch_datagram, encode_getlink_request, encode_getroute_request,
-        is_ipv6_link_local, parse_getlink_reply, parse_route_reply, sanitize_route_error,
+        AF_INET, AF_INET6, AF_UNSPEC, GetLinkByNameReply, IFF_UP, IFINFOMSG_LEN, IFLA_IFNAME,
+        IPPROTO_UDP, NLM_F_REQUEST, NLMSG_ERROR, NLMSG_HDR_LEN, RTA_DPORT, RTA_DST, RTA_IP_PROTO,
+        RTA_OIF, RTA_PREFSRC, RTA_SPORT, RTA_SRC, RTA_UID, RTATTR_HDR_LEN, RTM_DELLINK,
+        RTM_F_LOOKUP_TABLE, RTM_GETLINK, RTM_GETROUTE, RTM_NEWLINK, RTM_NEWROUTE, RTMSG_LEN,
+        RTN_LOCAL, RTN_UNICAST, RouteReply, align4, apply_watch_datagram,
+        encode_getlink_by_name_request, encode_getroute_request, is_ipv6_link_local,
+        parse_getlink_by_name_reply, parse_route_reply, sanitize_route_error,
     };
     use super::{LinkState, validate_name};
     use crate::error::QuicBindError;
@@ -1104,7 +1125,8 @@ mod tests {
         let ifindex = NonZeroU32::new(7).expect("nonzero");
         let dst = SocketAddr::from((Ipv4Addr::new(192, 168, 5, 20), 4001));
         let src = Some(IpAddr::V4(Ipv4Addr::new(192, 168, 5, 10)));
-        let (req, family) = encode_getroute_request(42, ifindex, src, 5555, dst).expect("encode");
+        let (req, family) =
+            encode_getroute_request(42, ifindex, 1000, src, 5555, dst).expect("encode");
         assert_eq!(family, AF_INET);
         let bytes = req.as_slice();
         assert_eq!(
@@ -1142,6 +1164,7 @@ mod tests {
             vec![
                 (RTA_DST, vec![192, 168, 5, 20]),
                 (RTA_SRC, vec![192, 168, 5, 10]),
+                (RTA_UID, 1000u32.to_ne_bytes().to_vec()),
                 (RTA_IP_PROTO, vec![IPPROTO_UDP]),
                 (RTA_SPORT, 5555u16.to_be_bytes().to_vec()),
                 (RTA_DPORT, 4001u16.to_be_bytes().to_vec()),
@@ -1159,14 +1182,15 @@ mod tests {
         )));
 
         let bad = SocketAddr::V6(SocketAddrV6::new(ll, 4001, 0, 3));
-        let err = encode_getroute_request(1, ifindex, None, 0, bad)
+        let err = encode_getroute_request(1, ifindex, 1000, None, 0, bad)
             .err()
             .expect("mismatched scope_id must fail");
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
 
         for scope in [0, 9] {
             let dst = SocketAddr::V6(SocketAddrV6::new(ll, 4001, 0, scope));
-            let (req, family) = encode_getroute_request(5, ifindex, None, 0, dst).expect("encode");
+            let (req, family) =
+                encode_getroute_request(5, ifindex, 1000, None, 0, dst).expect("encode");
             assert_eq!(family, AF_INET6);
             let attrs = decode_attrs(
                 req.as_slice()
@@ -1177,6 +1201,7 @@ mod tests {
                 attrs,
                 vec![
                     (RTA_DST, ll.octets().to_vec()),
+                    (RTA_UID, 1000u32.to_ne_bytes().to_vec()),
                     (RTA_IP_PROTO, vec![IPPROTO_UDP]),
                     (RTA_DPORT, 4001u16.to_be_bytes().to_vec()),
                     (RTA_OIF, 9u32.to_ne_bytes().to_vec()),
@@ -1186,7 +1211,7 @@ mod tests {
 
         let ula = Ipv6Addr::new(0xfd77, 0, 0, 0, 0, 0, 0, 2);
         let dst = SocketAddr::V6(SocketAddrV6::new(ula, 4001, 0, 0));
-        let (req, _) = encode_getroute_request(6, ifindex, None, 0, dst).expect("encode");
+        let (req, _) = encode_getroute_request(6, ifindex, 1000, None, 0, dst).expect("encode");
         let attrs = decode_attrs(
             req.as_slice()
                 .get(NLMSG_HDR_LEN + RTMSG_LEN..)
@@ -1286,59 +1311,83 @@ mod tests {
     #[test]
     fn watch_ignores_af_bridge_tracks_iff_up_and_makes_deleted_permanent() {
         let mut state = LinkState::Up;
+        let mut transitions = Vec::new();
 
         let bridge_del = build_link_msg(RTM_DELLINK, 0, AF_BRIDGE, 5, 0);
-        apply_watch_datagram(&bridge_del, 5, &mut state);
+        apply_watch_datagram(&bridge_del, 5, &mut state, &mut transitions);
         assert_eq!(state, LinkState::Up);
+        assert!(transitions.is_empty());
 
         let other_del = build_link_msg(RTM_DELLINK, 0, AF_UNSPEC, 6, 0);
-        apply_watch_datagram(&other_del, 5, &mut state);
+        apply_watch_datagram(&other_del, 5, &mut state, &mut transitions);
         assert_eq!(state, LinkState::Up);
+        assert!(transitions.is_empty());
 
-        let down = build_link_msg(RTM_NEWLINK, 0, AF_UNSPEC, 5, 0);
-        apply_watch_datagram(&down, 5, &mut state);
-        assert_eq!(state, LinkState::Down);
-
-        let up = build_link_msg(RTM_NEWLINK, 0, AF_UNSPEC, 5, IFF_UP);
-        apply_watch_datagram(&up, 5, &mut state);
+        let mut flap = build_link_msg(RTM_NEWLINK, 0, AF_UNSPEC, 5, 0);
+        flap.extend_from_slice(&build_link_msg(RTM_NEWLINK, 0, AF_UNSPEC, 5, IFF_UP));
+        apply_watch_datagram(&flap, 5, &mut state, &mut transitions);
         assert_eq!(state, LinkState::Up);
+        assert_eq!(transitions, vec![LinkState::Down, LinkState::Up]);
+        transitions.clear();
 
         let mut coalesced = build_link_msg(RTM_DELLINK, 0, AF_UNSPEC, 5, 0);
         coalesced.extend_from_slice(&build_link_msg(RTM_NEWLINK, 0, AF_UNSPEC, 5, IFF_UP));
-        apply_watch_datagram(&coalesced, 5, &mut state);
+        apply_watch_datagram(&coalesced, 5, &mut state, &mut transitions);
         assert_eq!(state, LinkState::Deleted);
+        assert_eq!(transitions, vec![LinkState::Deleted]);
     }
 
     #[test]
-    fn getlink_encode_and_decode_handles_up_down_and_enodev() {
-        let req = encode_getlink_request(7, 12);
+    fn getlink_by_name_encode_and_decode_handles_up_down_and_enodev() {
+        let req = encode_getlink_by_name_request("lan0", 12).expect("encode");
+        let bytes = req.as_slice();
         assert_eq!(
-            u32::from_ne_bytes(req.get(0..4).expect("len").try_into().expect("len")),
-            32
+            u16::from_ne_bytes(bytes.get(4..6).expect("type").try_into().expect("type")),
+            RTM_GETLINK
         );
         assert_eq!(
-            u32::from_ne_bytes(req.get(8..12).expect("seq").try_into().expect("seq")),
+            u32::from_ne_bytes(bytes.get(8..12).expect("seq").try_into().expect("seq")),
             12
         );
-        assert_eq!(
-            i32::from_ne_bytes(req.get(20..24).expect("idx").try_into().expect("idx")),
-            7
-        );
+        let attrs = decode_attrs(bytes.get(NLMSG_HDR_LEN + IFINFOMSG_LEN..).expect("attrs"));
+        assert_eq!(attrs, vec![(IFLA_IFNAME, b"lan0\0".to_vec())]);
 
         let up = build_link_msg(RTM_NEWLINK, 12, AF_UNSPEC, 7, IFF_UP);
         assert_eq!(
-            parse_getlink_reply(&up, 12, 7).expect("up"),
-            GetLinkReply::State(LinkState::Up)
+            parse_getlink_by_name_reply(&up, 12).expect("up"),
+            GetLinkByNameReply::Found {
+                ifindex: NonZeroU32::new(7).expect("nonzero"),
+                ifindex_i32: 7,
+                state: LinkState::Up,
+            }
         );
         let down = build_link_msg(RTM_NEWLINK, 12, AF_UNSPEC, 7, 0);
         assert_eq!(
-            parse_getlink_reply(&down, 12, 7).expect("down"),
-            GetLinkReply::State(LinkState::Down)
+            parse_getlink_by_name_reply(&down, 12).expect("down"),
+            GetLinkByNameReply::Found {
+                ifindex: NonZeroU32::new(7).expect("nonzero"),
+                ifindex_i32: 7,
+                state: LinkState::Down,
+            }
         );
         let enodev = build_nlmsg(NLMSG_ERROR, 0, 12, &(-19i32).to_ne_bytes());
         assert_eq!(
-            parse_getlink_reply(&enodev, 12, 7).expect("enodev"),
-            GetLinkReply::NotFound
+            parse_getlink_by_name_reply(&enodev, 12).expect("enodev"),
+            GetLinkByNameReply::NotFound
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn colon_alias_typo_does_not_match_loopback() {
+        let err = super::InterfaceGuard::open("lo:typo".to_owned())
+            .err()
+            .expect("lo:typo must not resolve to lo");
+        assert_eq!(
+            err,
+            QuicBindError::InterfaceNotFound {
+                interface: "lo:typo".to_owned()
+            }
         );
     }
 }

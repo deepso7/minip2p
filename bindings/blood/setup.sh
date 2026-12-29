@@ -58,10 +58,13 @@ check_clang() {
   done
 }
 
-if [[ -f $pointer && -f $(<"$pointer")/.complete ]]; then
-  check_clang "$(<"$pointer")"
-  echo "already set up: $(<"$pointer")"
-  exit 0
+if [[ -f $pointer ]]; then
+  cached=$(<"$pointer")
+  if [[ -f $cached/.complete && $(<"$cached/.complete") == "$BLOOD_VERSION" ]]; then
+    check_clang "$cached"
+    echo "already set up: $cached"
+    exit 0
+  fi
 fi
 
 mkdir -p "$HOME/tmp"
@@ -96,6 +99,6 @@ tar -xzf "$root/$archive" -C "$root/blood"
 
 rm "${root:?}/${archive:?}"
 check_clang "$root"
-touch "$root/.complete"
+printf '%s\n' "$BLOOD_VERSION" >"$root/.complete"
 echo "$root" >"$pointer"
 echo "ready: $root"

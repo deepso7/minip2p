@@ -421,9 +421,16 @@ fn run_incoming_listener(bind_ip: IpAddr, iface: &str, require_validation: bool)
     let mut clock = StdClock::new();
     eprintln!("ready {}", transport.local_peer_id());
 
+    let mut processed = false;
     while lo_alias() != "quit" {
-        drop(poll.harvest(&mut transport, Duration::from_millis(5)));
+        let ready = poll
+            .harvest(&mut transport, Duration::from_millis(5))
+            .unwrap_or(0);
         drop(transport.poll(clock.now()));
+        if ready > 0 && !processed {
+            processed = true;
+            eprintln!("processed");
+        }
     }
     eprintln!("done");
 }
@@ -431,7 +438,9 @@ fn run_incoming_listener(bind_ip: IpAddr, iface: &str, require_validation: bool)
 fn run_raw_dialer(bind_ip: IpAddr, target_ip: IpAddr, peer_id: PeerId) {
     let mut transport = bind_transport(bind_ip, 0, None, true).expect("bind raw dialer");
     let target = peer_addr(target_ip, QUIC_PORT, peer_id);
-    drop(transport.dial(&target));
+    transport
+        .dial(&target)
+        .expect("raw dialer must send Initial");
     let mut clock = StdClock::new();
     let end = Instant::now() + Duration::from_millis(300);
     while Instant::now() < end {
@@ -1060,9 +1069,22 @@ fn route_moved_mid_connection_leaks_zero_packets_on_vpn0() {
 
     lab.client
         .ip(&format!("rule add from {CLIENT_V4} lookup 100"));
+    lab.sync_lan("before_mid_conn_send");
+    let lan_after_move = lab.peer_obs.log_len();
     lab.client.set_alias("move-done");
     client.wait_for("done");
     lab.assert_no_vpn_udp("mid_conn");
+    lab.sync_lan("after_mid_conn_send");
+    let client_leaks: Vec<String> = lab
+        .peer_obs
+        .udp_lines_since(lan_after_move)
+        .into_iter()
+        .filter(|line| line.starts_with(&format!("udp {CLIENT_V4}:")))
+        .collect();
+    assert!(
+        client_leaks.is_empty(),
+        "mid-connection send leaked client packets on lan0 after route moved to vpn0: {client_leaks:?}"
+    );
 }
 
 /// 7. Incoming connection replies (including Retry stateless replies) under source rule: 0 packets on `vpn0` and 0 replies on `lan0`.
@@ -1084,15 +1106,22 @@ fn incoming_replies_including_retry_under_source_rule_leak_zero_packets() {
             NODE_USER,
             &format!("raw_dialer {PEER_V4} {CLIENT_V4} {listener_peer_id}"),
         );
+        listener.wait_for("processed");
         dialer.wait_for("done");
         lab.client.set_alias("quit");
         listener.wait_for("done");
 
         lab.assert_no_vpn_udp(&format!("incoming_vpn_{require_validation}"));
         lab.sync_lan(&format!("incoming_lan_{require_validation}"));
-        let replies: Vec<String> = lab
-            .peer_obs
-            .udp_lines_since(lan_start)
+        let captured = lab.peer_obs.udp_lines_since(lan_start);
+        assert!(
+            captured.iter().any(|line| {
+                line.starts_with(&format!("udp {PEER_V4}:"))
+                    && line.contains(&format!(" {CLIENT_V4}:{QUIC_PORT} "))
+            }),
+            "require_validation={require_validation}: expected dialer Initial on lan0; captured={captured:?}"
+        );
+        let replies: Vec<String> = captured
             .into_iter()
             .filter(|line| line.starts_with(&format!("udp {CLIENT_V4}:{QUIC_PORT} ")))
             .collect();

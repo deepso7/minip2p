@@ -531,6 +531,11 @@ pub struct QuicTransport {
     /// Optional Linux interface-pinning guard (SO_BINDTOIFINDEX + per-transmit
     /// RTM_GETROUTE check + RTMGRP_LINK watch).
     interface: Option<InterfaceGuard>,
+    /// Listener addresses emitted on the active `Down` `ListenerError`, kept
+    /// so the paired `ListenerRecovered` (or a later `Deleted` error) names
+    /// the exact same addresses even across a WebTransport certificate
+    /// rotation.
+    failed_interface_addrs: Vec<Multiaddr>,
     /// Readiness was dispatched since the last poll. Reported as due now, so
     /// a host that skips this transport's poll for a turn (a `TransportSet`
     /// handing over held-back events first) cannot park on an edge that will
@@ -888,6 +893,7 @@ impl QuicTransport {
             sockets: Sockets::new(sockets),
             registered: Vec::new(),
             interface,
+            failed_interface_addrs: Vec::new(),
             dispatched: false,
             endpoint: quinn_proto::Endpoint::new(
                 Arc::new(endpoint_config),
@@ -1040,63 +1046,79 @@ impl QuicTransport {
     /// into listener events (and immediate silent connection teardown on
     /// permanent interface deletion).
     fn sync_interface_links(&mut self, now: Instant) {
-        let (transition, name) = match self.interface.as_mut() {
-            Some(guard) => match guard.sync_links() {
-                Some(state) => (state, guard.name().to_owned()),
-                None => return,
-            },
+        let (transitions, name) = match self.interface.as_mut() {
+            Some(guard) => {
+                let transitions = guard.sync_links();
+                if transitions.is_empty() {
+                    return;
+                }
+                (transitions, guard.name().to_owned())
+            }
             None => return,
         };
 
-        let addrs = self.interface_event_addresses();
-        match transition {
-            LinkState::Down => {
-                for addr in addrs {
-                    self.pending_events.push(TransportEvent::ListenerError {
-                        addr,
-                        error: Box::new(TransportError::Io {
-                            operation: "interface watch",
-                            kind: IoErrorKind::NetworkUnreachable,
-                            detail: format!("QUIC interface `{name}` is down"),
-                        }),
-                    });
-                }
-            }
-            LinkState::Up => {
-                for addr in addrs {
-                    self.pending_events
-                        .push(TransportEvent::ListenerRecovered { addr });
-                }
-            }
-            LinkState::Deleted => {
-                for addr in addrs {
-                    self.pending_events.push(TransportEvent::ListenerError {
-                        addr,
-                        error: Box::new(TransportError::Io {
-                            operation: "interface watch",
-                            kind: IoErrorKind::NotFound,
-                            detail: format!("QUIC interface `{name}` was deleted"),
-                        }),
-                    });
-                }
-                for socket in self.sockets.iter_mut() {
-                    socket.clear();
-                }
-                let ids: Vec<ConnectionId> = self.connections.keys().copied().collect();
-                let reason = minip2p_transport::ConnectionCloseReason::Error(format!(
-                    "QUIC interface `{name}` was deleted"
-                ));
-                for id in ids {
-                    if let Some(conn) = self.connections.get_mut(&id) {
-                        conn.close_without_sending(now, reason.clone(), &mut self.endpoint);
+        for transition in transitions {
+            match transition {
+                LinkState::Down => {
+                    let addrs = self.interface_event_addresses();
+                    self.failed_interface_addrs.clone_from(&addrs);
+                    for addr in addrs {
+                        self.pending_events.push(TransportEvent::ListenerError {
+                            addr,
+                            error: Box::new(TransportError::Io {
+                                operation: "interface watch",
+                                kind: IoErrorKind::NetworkUnreachable,
+                                detail: format!("QUIC interface `{name}` is down"),
+                            }),
+                        });
                     }
-                    self.pending_events.retain(|event| {
-                        !matches!(
-                            event,
-                            TransportEvent::StreamWritable { id: event_id, .. } if *event_id == id
-                        )
-                    });
-                    self.remove_connection(id);
+                }
+                LinkState::Up => {
+                    let addrs = if self.failed_interface_addrs.is_empty() {
+                        self.interface_event_addresses()
+                    } else {
+                        std::mem::take(&mut self.failed_interface_addrs)
+                    };
+                    for addr in addrs {
+                        self.pending_events
+                            .push(TransportEvent::ListenerRecovered { addr });
+                    }
+                }
+                LinkState::Deleted => {
+                    let addrs = if self.failed_interface_addrs.is_empty() {
+                        self.interface_event_addresses()
+                    } else {
+                        std::mem::take(&mut self.failed_interface_addrs)
+                    };
+                    for addr in addrs {
+                        self.pending_events.push(TransportEvent::ListenerError {
+                            addr,
+                            error: Box::new(TransportError::Io {
+                                operation: "interface watch",
+                                kind: IoErrorKind::NotFound,
+                                detail: format!("QUIC interface `{name}` was deleted"),
+                            }),
+                        });
+                    }
+                    for socket in self.sockets.iter_mut() {
+                        socket.clear();
+                    }
+                    let ids: Vec<ConnectionId> = self.connections.keys().copied().collect();
+                    let reason = minip2p_transport::ConnectionCloseReason::Error(format!(
+                        "QUIC interface `{name}` was deleted"
+                    ));
+                    for id in ids {
+                        if let Some(conn) = self.connections.get_mut(&id) {
+                            conn.close_without_sending(now, reason.clone(), &mut self.endpoint);
+                        }
+                        self.pending_events.retain(|event| {
+                            !matches!(
+                                event,
+                                TransportEvent::StreamWritable { id: event_id, .. } if *event_id == id
+                            )
+                        });
+                        self.remove_connection(id);
+                    }
                 }
             }
         }

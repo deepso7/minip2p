@@ -229,7 +229,7 @@ test "a QUIC interface setting validates inputs, reports unavailable interfaces,
         match pinned {
             .Ok(addr) => { assert addr.contains("/quic-v1/") }
             .Err(e) => {
-                assert e.reason == .Refused && e.cause == .InterfaceUnavailable && e.message.contains("only supported on Linux")
+                assert e.reason == .Refused && e.cause == .InterfaceUnavailable && e.message.contains("supported on Linux only")
             }
         }
     }
