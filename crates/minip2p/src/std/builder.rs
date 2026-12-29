@@ -175,9 +175,13 @@ impl EndpointBuilder<StdBuilderState> {
     ///
     /// # Caveats
     ///
-    /// - **Prefer a concrete listen address** on the pinned interface rather
-    ///   than a wildcard (`0.0.0.0` / `::`) so source-based policy routing
-    ///   rules match the socket's source IP.
+    /// - **Wildcard listen addresses (`0.0.0.0` / `::`):** sends without an
+    ///   explicit source resolve the route's preferred source (`RTA_PREFSRC`),
+    ///   re-check source-based policy rules with that source, and pin it on
+    ///   the send, failing closed if the preferred source cannot be
+    ///   determined. A concrete listen address on the pinned interface is
+    ///   still recommended so the endpoint does not advertise addresses on
+    ///   other interfaces.
     /// - **Concurrent route changes:** a narrow TOCTOU window exists between
     ///   the per-transmit `RTM_GETROUTE` policy check and the UDP send;
     ///   kernel `SO_BINDTOIFINDEX` still guarantees no packet exits another

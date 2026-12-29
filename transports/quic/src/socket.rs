@@ -167,6 +167,9 @@ pub(crate) struct Socket {
     /// The most logical datagrams one transmit carried.
     #[cfg(test)]
     pub(crate) largest_transmit: usize,
+    /// Logical datagrams sent through `try_send`.
+    #[cfg(test)]
+    pub(crate) sent: usize,
     /// Logical datagrams received.
     #[cfg(test)]
     pub(crate) received: usize,
@@ -212,6 +215,8 @@ impl Socket {
             buffers,
             #[cfg(test)]
             largest_transmit: 0,
+            #[cfg(test)]
+            sent: 0,
             #[cfg(test)]
             received: 0,
             #[cfg(test)]
@@ -384,10 +389,12 @@ impl Socket {
             transmit
         };
         self.state.try_send((&self.udp).into(), transmit)?;
-        self.tally.sent(
-            datagram_count(transmit.contents.len(), transmit.segment_size),
-            transmit.contents.len(),
-        );
+        let count = datagram_count(transmit.contents.len(), transmit.segment_size);
+        self.tally.sent(count, transmit.contents.len());
+        #[cfg(test)]
+        {
+            self.sent += count;
+        }
         Ok(())
     }
 

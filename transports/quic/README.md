@@ -148,7 +148,7 @@ On Linux, binding enforces a two-layer guard:
 
 **Caveats:**
 
-- Bind a concrete listen address on the pinned interface rather than a wildcard (`0.0.0.0` / `::`) so source-based policy rules match the socket's source IP.
+- On wildcard binds (`0.0.0.0` / `::`), sends without an explicit source resolve the route's preferred source (`RTA_PREFSRC`), re-check source-based policy rules with that source, pin it on the send, and fail closed if the preferred source cannot be determined. A concrete listen address on the pinned interface is still recommended so other interfaces' addresses are not advertised.
 - A small TOCTOU race exists between the per-transmit `RTM_GETROUTE` query and the UDP send on concurrent route changes (`SO_BINDTOIFINDEX` still prevents packets from leaving any other interface).
 - `RTM_GETROUTE` cannot observe firewall marks (`fwmark`), IPsec (`xfrm`) policies, or `tc` egress redirects.
 - Local-host (`RTN_LOCAL`) traffic routes via `lo`; pinning to a non-`lo` interface rejects local-host sends unless they route through that interface, while pinning to `lo` allows `RTN_LOCAL` on `lo`.

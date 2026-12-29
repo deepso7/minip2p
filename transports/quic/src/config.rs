@@ -429,9 +429,13 @@ impl QuicNodeConfig {
     ///
     /// # Caveats
     ///
-    /// - **Bind a concrete listen address on that interface** rather than a
-    ///   wildcard (`0.0.0.0` / `::`), so the socket's source IP matches
-    ///   source-based policy routing rules.
+    /// - **Wildcard binds (`0.0.0.0` / `::`):** sends without an explicit
+    ///   source resolve the route's preferred source (`RTA_PREFSRC`), re-check
+    ///   source-based policy rules with that concrete source, and pin it on
+    ///   the outgoing datagram; if the preferred source cannot be determined,
+    ///   the send fails closed. Binding a concrete listen address on the
+    ///   pinned interface is still recommended so the transport does not
+    ///   advertise addresses on other interfaces.
     /// - **Concurrent route changes:** there is a small TOCTOU window between
     ///   the per-transmit `RTM_GETROUTE` check and the UDP send; kernel
     ///   `SO_BINDTOIFINDEX` still guarantees no packet can exit a different

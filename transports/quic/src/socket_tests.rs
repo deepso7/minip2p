@@ -268,4 +268,20 @@ fn flush_drops_retained_datagrams_refused_by_interface_guard() {
         0,
         "flush must drop retained datagrams refused by the interface guard rather than requeuing them"
     );
+    assert_eq!(
+        transport.socket().sent,
+        0,
+        "refused retained datagrams must never reach the UDP socket"
+    );
+
+    let allowed = transport.local_addr();
+    transport.socket().retain_datagram(b"allowed", allowed);
+    assert_eq!(transport.socket().retained(), 1);
+    transport.poll(now()).expect("poll");
+    assert_eq!(transport.socket().retained(), 0);
+    assert_eq!(
+        transport.socket().sent,
+        1,
+        "allowed retained datagrams on the pinned interface still flush normally"
+    );
 }
