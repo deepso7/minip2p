@@ -1211,10 +1211,16 @@ impl QuicTransport {
                     return Err(TransportError::io("receiving UDP datagrams", &e));
                 }
             }
+            let deleted = self
+                .interface
+                .as_ref()
+                .is_some_and(InterfaceGuard::is_deleted);
             for slot in slots.iter() {
                 datagrams += slot.datagrams();
-                for datagram in slot.datagrams_in(recv_buf) {
-                    self.handle_datagram(now, index, slot, datagram);
+                if !deleted {
+                    for datagram in slot.datagrams_in(recv_buf) {
+                        self.handle_datagram(now, index, slot, datagram);
+                    }
                 }
             }
         }
@@ -1599,13 +1605,15 @@ impl Transport for QuicTransport {
     }
 
     fn open_stream(&mut self, id: ConnectionId) -> Result<StreamId, TransportError> {
+        let now = Instant::now();
+        self.sync_interface_links(now);
         let conn = self
             .connections
             .get_mut(&id)
             .ok_or(TransportError::ConnectionNotFound { id })?;
 
         let stream_id = conn.open_stream()?;
-        self.service(id, Instant::now());
+        self.service(id, now);
         Ok(stream_id)
     }
 
@@ -1615,13 +1623,15 @@ impl Transport for QuicTransport {
         stream_id: StreamId,
         data: Bytes,
     ) -> Result<(), TransportError> {
+        let now = Instant::now();
+        self.sync_interface_links(now);
         let conn = self
             .connections
             .get_mut(&id)
             .ok_or(TransportError::ConnectionNotFound { id })?;
 
         let result = conn.send_stream(stream_id, data, &mut self.pending_events);
-        self.service(id, Instant::now());
+        self.service(id, now);
         result
     }
 
@@ -1631,13 +1641,15 @@ impl Transport for QuicTransport {
         stream_id: StreamId,
         data: &[u8],
     ) -> Result<usize, TransportError> {
+        let now = Instant::now();
+        self.sync_interface_links(now);
         let conn = self
             .connections
             .get_mut(&id)
             .ok_or(TransportError::ConnectionNotFound { id })?;
 
         let result = conn.send_slice(stream_id, data, &mut self.pending_events);
-        self.service(id, Instant::now());
+        self.service(id, now);
         result
     }
 
@@ -1646,6 +1658,8 @@ impl Transport for QuicTransport {
         id: ConnectionId,
         stream_id: StreamId,
     ) -> Result<(), TransportError> {
+        let now = Instant::now();
+        self.sync_interface_links(now);
         let conn = self
             .connections
             .get_mut(&id)
@@ -1654,7 +1668,7 @@ impl Transport for QuicTransport {
         let result = conn.close_stream_write(stream_id);
         self.pending_events
             .retain(|event| *event != TransportEvent::StreamWritable { id, stream_id });
-        self.service(id, Instant::now());
+        self.service(id, now);
         result
     }
 
@@ -1663,6 +1677,8 @@ impl Transport for QuicTransport {
         id: ConnectionId,
         stream_id: StreamId,
     ) -> Result<(), TransportError> {
+        let now = Instant::now();
+        self.sync_interface_links(now);
         let Some(conn) = self.connections.get_mut(&id) else {
             if self.unsettled.abandon(id, stream_id) {
                 return Ok(());
@@ -1673,7 +1689,7 @@ impl Transport for QuicTransport {
         let result = conn.reset_stream(stream_id, &mut self.pending_events);
         self.pending_events
             .retain(|event| *event != TransportEvent::StreamWritable { id, stream_id });
-        self.service(id, Instant::now());
+        self.service(id, now);
         result
     }
 
@@ -1683,12 +1699,14 @@ impl Transport for QuicTransport {
         stream_id: StreamId,
         bytes: usize,
     ) -> Result<(), TransportError> {
+        let now = Instant::now();
+        self.sync_interface_links(now);
         let Some(conn) = self.connections.get_mut(&id) else {
             self.unsettled.ack(id, stream_id, bytes)?;
             return Ok(());
         };
         let result = conn.ack_stream(stream_id, bytes, &mut self.pending_events);
-        self.service(id, Instant::now());
+        self.service(id, now);
         result
     }
 
@@ -1699,16 +1717,18 @@ impl Transport for QuicTransport {
     }
 
     fn close(&mut self, id: ConnectionId) -> Result<(), TransportError> {
+        let now = Instant::now();
+        self.sync_interface_links(now);
         let conn = self
             .connections
             .get_mut(&id)
             .ok_or(TransportError::ConnectionNotFound { id })?;
 
-        conn.close(Instant::now());
+        conn.close(now);
         self.pending_events.retain(
             |event| !matches!(event, TransportEvent::StreamWritable { id: event_id, .. } if *event_id == id),
         );
-        self.service(id, Instant::now());
+        self.service(id, now);
         Ok(())
     }
 

@@ -370,35 +370,46 @@ fn run_mid_conn_move(bind_ip: IpAddr, iface: &str, target_ip: IpAddr, peer_id: P
     eprintln!("done");
 }
 
-fn run_queued_flush_move(bind_ip: IpAddr, iface: &str, target_ip: IpAddr, peer_id: PeerId) {
-    let mut transport = bind_transport(bind_ip, 0, Some(iface), true).expect("bind pinned");
-    let target = peer_addr(target_ip, QUIC_PORT, peer_id);
-    // Warm up congestion window (>512 KiB) so paced bursts overflow SO_SNDBUF.
-    let (conn_id, stream_id) = dial_and_echo(&mut transport, &target, &vec![0x5a; 2 * 1024 * 1024]);
-    eprintln!("warmed");
-    wait_for_alias("fill-queue");
+fn run_bind_while_down(bind_ip: IpAddr, iface: &str, target_ip: IpAddr, peer_id: PeerId) {
+    let mut transport =
+        bind_transport(bind_ip, QUIC_PORT, Some(iface), true).expect("bind while down");
+    transport.listen_on_bound_addrs().expect("listen");
+    let mut poll = SharedPoll::new().expect("poll");
+    poll.attach(&mut transport).expect("attach");
 
     let mut clock = StdClock::new();
-    let chunk = vec![0xcd; 32 * 1024];
-    let deadline = Instant::now() + PATIENCE;
-    while !transport.has_pending_writes() {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for kernel EAGAIN to populate Socket::pending"
-        );
-        drop(transport.send_slice(conn_id, stream_id, &chunk));
-        drop(transport.poll(clock.now()));
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    eprintln!("queued");
-    wait_for_alias("flush-after-move");
+    let events = transport.poll(clock.now()).expect("first poll");
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            TransportEvent::ListenerError { error, .. }
+                if matches!(
+                    error.as_ref(),
+                    TransportError::Io {
+                        kind: IoErrorKind::NetworkUnreachable,
+                        ..
+                    }
+                )
+        )),
+        "binding while admin-down must emit initial ListenerError on first poll; got {events:?}"
+    );
+    eprintln!("initial_down");
 
-    for _ in 0..10 {
-        drop(transport.poll(clock.now()));
-        std::thread::sleep(Duration::from_millis(5));
+    let deadline = Instant::now() + PATIENCE;
+    let mut saw_up = false;
+    while !saw_up {
+        assert!(Instant::now() < deadline, "timed out waiting for recovery");
+        drop(poll.harvest(&mut transport, Duration::from_millis(50)));
+        for event in transport.poll(clock.now()).expect("poll up") {
+            if matches!(event, TransportEvent::ListenerRecovered { .. }) {
+                saw_up = true;
+            }
+        }
     }
-    drop(transport);
-    eprintln!("done");
+    eprintln!("recovered");
+    let target = peer_addr(target_ip, QUIC_PORT, peer_id);
+    dial_and_echo(&mut transport, &target, b"after-initial-down");
+    eprintln!("ok");
 }
 
 fn run_incoming_listener(bind_ip: IpAddr, iface: &str, require_validation: bool) {
@@ -440,7 +451,6 @@ fn run_bridge_survive(bind_ip: IpAddr, iface: &str, target_ip: IpAddr, peer_id: 
     eprintln!("ready");
     wait_for_alias("bridge-detached");
 
-    // Drain any link watch notifications (including AF_BRIDGE RTM_DELLINK).
     for _ in 0..10 {
         drop(poll.harvest(&mut transport, Duration::from_millis(5)));
         for event in transport.poll(clock.now()).expect("poll") {
@@ -471,11 +481,9 @@ fn run_admin_down_up(bind_ip: IpAddr, iface: &str, target_ip: IpAddr, peer_id: P
     let mut poll = SharedPoll::new().expect("poll");
     poll.attach(&mut transport).expect("attach");
     let mut clock = StdClock::new();
-    // Drain initial Listening event.
     drop(transport.poll(clock.now()).expect("initial poll"));
     eprintln!("ready");
 
-    // Wait for ListenerError(NetworkUnreachable) via SharedPoll wakeup.
     let deadline = Instant::now() + PATIENCE;
     let mut saw_down = false;
     while !saw_down {
@@ -495,13 +503,11 @@ fn run_admin_down_up(bind_ip: IpAddr, iface: &str, target_ip: IpAddr, peer_id: P
             }
         }
     }
-    // While down, sends fail closed.
     transport
         .send_datagram(&quic_multiaddr(target_ip, QUIC_PORT), b"while-down")
         .expect_err("send_datagram while down must fail");
     eprintln!("down");
 
-    // Wait for ListenerRecovered via SharedPoll wakeup.
     let mut saw_up = false;
     while !saw_up {
         assert!(Instant::now() < deadline, "timed out waiting for link up");
@@ -514,7 +520,6 @@ fn run_admin_down_up(bind_ip: IpAddr, iface: &str, target_ip: IpAddr, peer_id: P
     }
     eprintln!("recovered");
 
-    // Confirm dialing works again after admin up.
     let target = peer_addr(target_ip, QUIC_PORT, peer_id);
     dial_and_echo(&mut transport, &target, b"after-recovery");
     eprintln!("ok");
@@ -563,7 +568,6 @@ fn run_delete_and_recreate(bind_ip: IpAddr, iface: &str, target_ip: IpAddr, peer
     eprintln!("deleted_and_closed");
 
     wait_for_alias("recreated");
-    // Interface was recreated with same name & IP; pinned guard must stay dead.
     drop(poll.harvest(&mut transport, Duration::from_millis(10)));
     for event in transport.poll(clock.now()).expect("poll after recreate") {
         assert!(
@@ -592,7 +596,6 @@ fn run_missing_and_unpinned_repro(bind_ip: IpAddr, target_ip: IpAddr, peer_id: P
     );
     eprintln!("not_found");
 
-    // Without with_interface, traffic follows the OS source rule onto vpn0.
     let mut transport = bind_transport(bind_ip, 0, None, true).expect("bind unpinned");
     let target = peer_addr(target_ip, QUIC_PORT, peer_id);
     drop(transport.dial(&target));
@@ -648,8 +651,8 @@ fn program() {
                 peer_id.parse().expect("peer_id"),
             );
         }
-        ["queued_flush_move", bind_ip, iface, target_ip, peer_id] => {
-            run_queued_flush_move(
+        ["bind_while_down", bind_ip, iface, target_ip, peer_id] => {
+            run_bind_while_down(
                 bind_ip.parse().expect("bind_ip"),
                 iface,
                 target_ip.parse().expect("target_ip"),
@@ -723,20 +726,6 @@ impl Ns {
 
     fn ip(&self, args: &str) {
         ip(&format!("-n {} {args}", self.name));
-    }
-
-    fn tc(&self, args: &str) {
-        let output = Command::new("ip")
-            .args(["netns", "exec", &self.name, "tc"])
-            .args(args.split(' '))
-            .output()
-            .expect("run tc");
-        assert!(
-            output.status.success(),
-            "tc {args} in {}: {}",
-            self.name,
-            String::from_utf8_lossy(&output.stderr)
-        );
     }
 
     fn set_alias(&self, alias: &str) {
@@ -883,7 +872,6 @@ impl Lab {
         let peer = Ns::new("peer");
         let vpn = Ns::new("vpn");
 
-        // lan0: client <-> peer
         client.ip(&format!(
             "link add lan0 type veth peer name lan0 netns {}",
             peer.name
@@ -897,7 +885,6 @@ impl Lab {
         client.ip(&format!("addr add {CLIENT_V6}/64 dev lan0 nodad"));
         peer.ip(&format!("addr add {PEER_V6}/64 dev lan0 nodad"));
 
-        // vpn0: client <-> vpn
         client.ip(&format!(
             "link add vpn0 type veth peer name vpn0 netns {}",
             vpn.name
@@ -911,7 +898,6 @@ impl Lab {
         client.ip(&format!("addr add {CLIENT_VPN_V6}/64 dev vpn0 nodad"));
         vpn.ip(&format!("addr add {VPN_GW_V6}/64 dev vpn0 nodad"));
 
-        // Routing table 100 routes everything via vpn0 gateway.
         client.ip(&format!(
             "route add default via {VPN_GW_V4} dev vpn0 table 100"
         ));
@@ -931,7 +917,6 @@ impl Lab {
             vpn_obs,
             peer_obs,
         };
-        // Prime ARP caches on both links before tests install blackholes.
         lab.sync_lan("init");
         lab.sync_vpn("init");
         lab
@@ -981,21 +966,24 @@ impl Lab {
     }
 }
 
-/// 1. Plain LAN dial + stream succeeds (`vpn0` = 0 packets).
+/// 1. Plain LAN dial + stream succeeds for both concrete and wildcard binds (`vpn0` = 0 packets).
 #[test]
 #[ignore = "needs root for Linux network namespaces"]
 fn plain_lan_dial_and_stream_succeeds() {
     let lab = Lab::new();
     let (_server, peer_id) = lab.start_echo_server(PEER_V4);
-    let client = lab.client.start(
-        NODE_USER,
-        &format!("dial_ok {CLIENT_V4} lan0 {PEER_V4} {peer_id}"),
-    );
-    client.wait_for("ok");
+    for bind_ip in [CLIENT_V4, "0.0.0.0"] {
+        let client = lab.client.start(
+            NODE_USER,
+            &format!("dial_ok {bind_ip} lan0 {PEER_V4} {peer_id}"),
+        );
+        client.wait_for("ok");
+    }
     lab.assert_no_vpn_udp("plain");
 }
 
-/// 2. Source rule (`from 192.168.5.10 lookup 100 -> vpn0`) fails dial, 0 packets on both `lan0` and `vpn0`.
+/// 2. Source rule (`from 192.168.5.10 lookup 100 -> vpn0`) fails dial and
+///    `send_datagram` for both concrete and wildcard (`0.0.0.0`) binds, with 0 packets on both `lan0` and `vpn0`.
 #[test]
 #[ignore = "needs root for Linux network namespaces"]
 fn source_rule_fails_dial_with_zero_packets() {
@@ -1005,11 +993,17 @@ fn source_rule_fails_dial_with_zero_packets() {
         .ip(&format!("rule add from {CLIENT_V4} lookup 100"));
 
     let lan_start = lab.peer_obs.log_len();
-    let client = lab.client.start(
-        NODE_USER,
-        &format!("dial_err {CLIENT_V4} lan0 {PEER_V4} {peer_id}"),
-    );
-    client.wait_for("dial_err");
+    for bind_ip in [CLIENT_V4, "0.0.0.0"] {
+        let client = lab.client.start(
+            NODE_USER,
+            &format!("dial_err {bind_ip} lan0 {PEER_V4} {peer_id}"),
+        );
+        client.wait_for("dial_err");
+        let dgram = lab
+            .client
+            .start(NODE_USER, &format!("dgram_err {bind_ip} lan0 {PEER_V4}"));
+        dgram.wait_for("dgram_err");
+    }
     lab.assert_no_vpn_udp("src_rule_vpn");
     lab.assert_no_lan_udp_since(lan_start, "src_rule_lan");
 }
@@ -1071,53 +1065,6 @@ fn route_moved_mid_connection_leaks_zero_packets_on_vpn0() {
     lab.assert_no_vpn_udp("mid_conn");
 }
 
-/// 6. Queued packet flushed (`Socket::flush`) after route moves to `vpn0`: 0 packets on `vpn0` and `lan0`.
-#[test]
-#[ignore = "needs root for Linux network namespaces"]
-fn queued_packet_flushed_after_route_moves_leaks_zero_packets() {
-    let lab = Lab::new();
-    let (_server, peer_id) = lab.start_echo_server(PEER_V4);
-    let client = lab.client.start(
-        NODE_USER,
-        &format!("queued_flush_move {CLIENT_V4} lan0 {PEER_V4} {peer_id}"),
-    );
-    client.wait_for("warmed");
-
-    // Throttle lan0 with a deep tbf qdisc so sk_wmem_alloc fills SO_SNDBUF and
-    // triggers WouldBlock, populating Socket::pending.
-    lab.client
-        .tc("qdisc replace dev lan0 root tbf rate 8kbit burst 1600 limit 4mb");
-    lab.client.set_alias("fill-queue");
-    client.wait_for("queued");
-
-    // Move route to vpn0, drop the qdisc (which frees skbs queued before the
-    // route change and makes the socket writable again), sync lan0 observer,
-    // then let Socket::flush run.
-    lab.client
-        .ip(&format!("rule add from {CLIENT_V4} lookup 100"));
-    lab.client.tc("qdisc del dev lan0 root");
-    lab.sync_lan("before_flush");
-    let lan_after_move = lab.peer_obs.log_len();
-
-    lab.client.set_alias("flush-after-move");
-    client.wait_for("done");
-
-    lab.assert_no_vpn_udp("flush_vpn");
-    // Only filter packets sourced from CLIENT_V4 (peer's echo server might
-    // still send retransmissions toward CLIENT_V4).
-    lab.sync_lan("after_flush");
-    let client_leaks: Vec<String> = lab
-        .peer_obs
-        .udp_lines_since(lan_after_move)
-        .into_iter()
-        .filter(|line| line.starts_with(&format!("udp {CLIENT_V4}:")))
-        .collect();
-    assert!(
-        client_leaks.is_empty(),
-        "queued flush leaked packets from client on lan0: {client_leaks:?}"
-    );
-}
-
 /// 7. Incoming connection replies (including Retry stateless replies) under source rule: 0 packets on `vpn0` and 0 replies on `lan0`.
 #[test]
 #[ignore = "needs root for Linux network namespaces"]
@@ -1160,7 +1107,6 @@ fn incoming_replies_including_retry_under_source_rule_leak_zero_packets() {
 #[test]
 #[ignore = "needs root for Linux network namespaces"]
 fn send_datagram_under_source_rule_and_blackhole_fails_closed() {
-    // Source rule
     {
         let lab = Lab::new();
         lab.client
@@ -1174,7 +1120,6 @@ fn send_datagram_under_source_rule_and_blackhole_fails_closed() {
         lab.assert_no_lan_udp_since(lan_start, "dgram_src_lan");
     }
 
-    // Blackhole
     {
         let lab = Lab::new();
         lab.client
@@ -1189,43 +1134,44 @@ fn send_datagram_under_source_rule_and_blackhole_fails_closed() {
     }
 }
 
-/// 9. IPv6 ULA (`fd77::...`) plain + source rule + blackhole.
+/// 9. IPv6 ULA (`fd77::...`) plain + source rule + blackhole (concrete and wildcard `::` binds).
 #[test]
 #[ignore = "needs root for Linux network namespaces"]
 fn ipv6_ula_plain_source_rule_and_blackhole() {
-    // Plain IPv6 ULA succeeds with 0 packets on vpn0.
     {
         let lab = Lab::new();
         let (_server, peer_id) = lab.start_echo_server(PEER_V6);
-        let client = lab.client.start(
-            NODE_USER,
-            &format!("dial_ok {CLIENT_V6} lan0 {PEER_V6} {peer_id}"),
-        );
-        client.wait_for("ok");
+        for bind_ip in [CLIENT_V6, "::"] {
+            let client = lab.client.start(
+                NODE_USER,
+                &format!("dial_ok {bind_ip} lan0 {PEER_V6} {peer_id}"),
+            );
+            client.wait_for("ok");
+        }
         lab.assert_no_vpn_udp("v6_plain");
     }
 
-    // IPv6 source rule fails dial & send_datagram with 0 packets on both.
     {
         let lab = Lab::new();
         let (_server, peer_id) = lab.start_echo_server(PEER_V6);
         lab.client
             .ip(&format!("-6 rule add from {CLIENT_V6} lookup 100"));
         let lan_start = lab.peer_obs.log_len();
-        let client = lab.client.start(
-            NODE_USER,
-            &format!("dial_err {CLIENT_V6} lan0 {PEER_V6} {peer_id}"),
-        );
-        client.wait_for("dial_err");
-        let dgram = lab
-            .client
-            .start(NODE_USER, &format!("dgram_err {CLIENT_V6} lan0 {PEER_V6}"));
-        dgram.wait_for("dgram_err");
+        for bind_ip in [CLIENT_V6, "::"] {
+            let client = lab.client.start(
+                NODE_USER,
+                &format!("dial_err {bind_ip} lan0 {PEER_V6} {peer_id}"),
+            );
+            client.wait_for("dial_err");
+            let dgram = lab
+                .client
+                .start(NODE_USER, &format!("dgram_err {bind_ip} lan0 {PEER_V6}"));
+            dgram.wait_for("dgram_err");
+        }
         lab.assert_no_vpn_udp("v6_src_vpn");
         lab.assert_no_lan_udp_since(lan_start, "v6_src_lan");
     }
 
-    // IPv6 blackhole fails dial & send_datagram with 0 packets on both.
     {
         let lab = Lab::new();
         let (_server, peer_id) = lab.start_echo_server(PEER_V6);
@@ -1261,7 +1207,6 @@ fn bridge_port_removal_does_not_mark_interface_deleted() {
     lab.client.ip("link add br0 type bridge");
     lab.client.ip("link set br0 up");
     lab.client.ip("link set lan0 master br0");
-    // Detaching from bridge emits AF_BRIDGE RTM_DELLINK for lan0's ifindex.
     lab.client.ip("link set lan0 nomaster");
     lab.client.ip("link del br0");
 
@@ -1270,25 +1215,43 @@ fn bridge_port_removal_does_not_mark_interface_deleted() {
     lab.assert_no_vpn_udp("bridge");
 }
 
-/// 11. Interface admin down -> `ListenerError` (`NetworkUnreachable`) -> admin up -> `ListenerRecovered`.
+/// 11. Interface admin down -> `ListenerError` (`NetworkUnreachable`) -> admin up -> `ListenerRecovered`,
+///     including binding while already admin-down.
 #[test]
 #[ignore = "needs root for Linux network namespaces"]
 fn interface_admin_down_and_up_emits_listener_error_and_recovered() {
-    let lab = Lab::new();
-    let (_server, peer_id) = lab.start_echo_server(PEER_V4);
-    let client = lab.client.start(
-        NODE_USER,
-        &format!("admin_down_up {CLIENT_V4} lan0 {PEER_V4} {peer_id}"),
-    );
-    client.wait_for("ready");
+    {
+        let lab = Lab::new();
+        let (_server, peer_id) = lab.start_echo_server(PEER_V4);
+        let client = lab.client.start(
+            NODE_USER,
+            &format!("admin_down_up {CLIENT_V4} lan0 {PEER_V4} {peer_id}"),
+        );
+        client.wait_for("ready");
 
-    lab.client.ip("link set lan0 down");
-    client.wait_for("down");
+        lab.client.ip("link set lan0 down");
+        client.wait_for("down");
 
-    lab.client.ip("link set lan0 up");
-    client.wait_for("recovered");
-    client.wait_for("ok");
-    lab.assert_no_vpn_udp("down_up");
+        lab.client.ip("link set lan0 up");
+        client.wait_for("recovered");
+        client.wait_for("ok");
+        lab.assert_no_vpn_udp("down_up");
+    }
+
+    {
+        let lab = Lab::new();
+        let (_server, peer_id) = lab.start_echo_server(PEER_V4);
+        lab.client.ip("link set lan0 down");
+        let client = lab.client.start(
+            NODE_USER,
+            &format!("bind_while_down {CLIENT_V4} lan0 {PEER_V4} {peer_id}"),
+        );
+        client.wait_for("initial_down");
+        lab.client.ip("link set lan0 up");
+        client.wait_for("recovered");
+        client.wait_for("ok");
+        lab.assert_no_vpn_udp("bind_down_up");
+    }
 }
 
 /// 12. Interface deleted + recreated with same name -> `ListenerError` (`NotFound`), active connections closed immediately without sending, further sends fail closed (0 leaks).
@@ -1303,11 +1266,9 @@ fn interface_deleted_and_recreated_closes_connections_and_fails_closed() {
     );
     client.wait_for("established");
 
-    // Delete lan0 (also destroys peer's end of the veth pair).
     lab.client.ip("link del lan0");
     client.wait_for("deleted_and_closed");
 
-    // Recreate a brand-new veth named `lan0` with the exact same IP (new ifindex).
     lab.client.ip(&format!(
         "link add lan0 type veth peer name lan0 netns {}",
         lab.peer.name
@@ -1319,7 +1280,6 @@ fn interface_deleted_and_recreated_closes_connections_and_fails_closed() {
     lab.client.ip(&format!("addr add {CLIENT_V4}/24 dev lan0"));
     lab.peer.ip(&format!("addr add {PEER_V4}/24 dev lan0"));
 
-    // Drain pre-deletion handshake packets already buffered in peer_obs.
     lab.sync_lan("before_recreate_check");
     let lan_start = lab.peer_obs.log_len();
     lab.client.set_alias("recreated");

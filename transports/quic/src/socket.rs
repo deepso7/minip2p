@@ -273,11 +273,23 @@ impl Socket {
         payload: &[u8],
         guard: Option<&mut InterfaceGuard>,
     ) -> io::Result<()> {
+        let mut pinned_src = None;
         if let Some(guard) = guard {
             let src_ip = (!self.local_addr.ip().is_unspecified()).then_some(self.local_addr.ip());
-            guard.check_route(src_ip, self.local_addr.port(), destination)?;
+            pinned_src = guard.check_route(src_ip, self.local_addr.port(), destination)?;
         }
-        self.udp.send_to(payload, destination)?;
+        if let Some(src_ip) = pinned_src {
+            let transmit = quinn_udp::Transmit {
+                destination,
+                ecn: None,
+                contents: payload,
+                segment_size: None,
+                src_ip: Some(src_ip),
+            };
+            self.state.try_send((&self.udp).into(), &transmit)?;
+        } else {
+            self.udp.send_to(payload, destination)?;
+        }
         self.tally.sent(1, payload.len());
         Ok(())
     }
@@ -348,6 +360,7 @@ impl Socket {
         if self.blocked {
             return Err(io::ErrorKind::WouldBlock.into());
         }
+        let mut pinned_src = None;
         if let Some(guard) = guard {
             let src_ip = transmit
                 .src_ip
@@ -355,8 +368,21 @@ impl Socket {
                 .or_else(|| {
                     (!self.local_addr.ip().is_unspecified()).then_some(self.local_addr.ip())
                 });
-            guard.check_route(src_ip, self.local_addr.port(), transmit.destination)?;
+            pinned_src = guard.check_route(src_ip, self.local_addr.port(), transmit.destination)?;
         }
+        let transmit_with_src;
+        let transmit = if let Some(src_ip) = pinned_src {
+            transmit_with_src = quinn_udp::Transmit {
+                destination: transmit.destination,
+                ecn: transmit.ecn,
+                contents: transmit.contents,
+                segment_size: transmit.segment_size,
+                src_ip: Some(src_ip),
+            };
+            &transmit_with_src
+        } else {
+            transmit
+        };
         self.state.try_send((&self.udp).into(), transmit)?;
         self.tally.sent(
             datagram_count(transmit.contents.len(), transmit.segment_size),

@@ -82,6 +82,7 @@ mod netlink {
     pub(crate) const RTA_DST: u16 = 1;
     pub(crate) const RTA_SRC: u16 = 2;
     pub(crate) const RTA_OIF: u16 = 4;
+    pub(crate) const RTA_PREFSRC: u16 = 7;
     pub(crate) const RTA_IP_PROTO: u16 = 27;
     pub(crate) const RTA_SPORT: u16 = 28;
     pub(crate) const RTA_DPORT: u16 = 29;
@@ -194,7 +195,6 @@ mod netlink {
         if let Some(slot) = buf.get_mut(8..12) {
             slot.copy_from_slice(&seq_bytes);
         }
-        // ifinfomsg: family=AF_UNSPEC(0), pad=0, type=0, index at offset 16+4=20.
         if let Some(slot) = buf.get_mut(20..24) {
             slot.copy_from_slice(&idx_bytes);
         }
@@ -213,7 +213,6 @@ mod netlink {
         dst: SocketAddr,
     ) -> io::Result<(RequestBuf, u8)> {
         let mut req = RequestBuf::new();
-        // Placeholder length, filled by `finish`.
         req.push_bytes(&0u32.to_ne_bytes())?;
         req.push_bytes(&RTM_GETROUTE.to_ne_bytes())?;
         req.push_bytes(&NLM_F_REQUEST.to_ne_bytes())?;
@@ -281,7 +280,7 @@ mod netlink {
     #[derive(Debug, Eq, PartialEq)]
     pub(crate) enum RouteReply {
         IgnoreSeq,
-        Allowed,
+        Allowed { prefsrc: Option<IpAddr> },
     }
 
     #[derive(Debug, Eq, PartialEq)]
@@ -364,6 +363,7 @@ mod netlink {
                 }
 
                 let mut found_oif = None;
+                let mut prefsrc = None;
                 let mut offset = NLMSG_HDR_LEN + RTMSG_LEN;
                 while offset < nlmsg_len {
                     let rta_len = read_u16_ne(body, offset)
@@ -381,13 +381,46 @@ mod netlink {
                         let oif = read_u32_ne(body, offset + RTATTR_HDR_LEN)
                             .ok_or_else(|| io::Error::other("truncated RTA_OIF value"))?;
                         found_oif = Some(oif);
+                    } else if rta_type == RTA_PREFSRC {
+                        let val_start = offset + RTATTR_HDR_LEN;
+                        match expected_family {
+                            AF_INET if rta_len == RTATTR_HDR_LEN + 4 => {
+                                let bytes: [u8; 4] = body
+                                    .get(val_start..val_start + 4)
+                                    .and_then(|s| s.try_into().ok())
+                                    .ok_or_else(|| {
+                                        io::Error::other("truncated IPv4 RTA_PREFSRC")
+                                    })?;
+                                let ip = IpAddr::from(bytes);
+                                if !ip.is_unspecified() {
+                                    prefsrc = Some(ip);
+                                }
+                            }
+                            AF_INET6 if rta_len == RTATTR_HDR_LEN + 16 => {
+                                let bytes: [u8; 16] = body
+                                    .get(val_start..val_start + 16)
+                                    .and_then(|s| s.try_into().ok())
+                                    .ok_or_else(|| {
+                                        io::Error::other("truncated IPv6 RTA_PREFSRC")
+                                    })?;
+                                let ip = IpAddr::from(bytes);
+                                if !ip.is_unspecified() {
+                                    prefsrc = Some(ip);
+                                }
+                            }
+                            _ => {
+                                return Err(io::Error::other(
+                                    "malformed RTA_PREFSRC attribute length",
+                                ));
+                            }
+                        }
                     }
                     let step = align4(rta_len);
                     offset = offset.saturating_add(step);
                 }
 
                 if found_oif == Some(expected_ifindex.get()) {
-                    Ok(RouteReply::Allowed)
+                    Ok(RouteReply::Allowed { prefsrc })
                 } else {
                     Err(io::Error::new(
                         io::ErrorKind::NetworkUnreachable,
@@ -569,6 +602,7 @@ mod platform {
         watch: OwnedFd,
         seq: u32,
         link_state: LinkState,
+        reported_state: LinkState,
     }
 
     impl InterfaceGuard {
@@ -588,8 +622,6 @@ mod platform {
                 QuicBindError::interface(name.clone(), "bind route netlink socket", &errno_to_io(e))
             })?;
 
-            // Bind the link watch BEFORE reading initial state so no transition
-            // between opening and reading can be missed.
             let watch = socket_with(
                 AddressFamily::NETLINK,
                 SocketType::DGRAM,
@@ -635,6 +667,7 @@ mod platform {
                 watch,
                 seq: 0,
                 link_state: LinkState::Down,
+                reported_state: LinkState::Up,
             };
 
             match guard.query_link_state() {
@@ -655,6 +688,10 @@ mod platform {
 
         pub(crate) fn name(&self) -> &str {
             &self.name
+        }
+
+        pub(crate) fn is_deleted(&self) -> bool {
+            self.link_state == LinkState::Deleted
         }
 
         pub(crate) fn bind_socket(
@@ -691,13 +728,20 @@ mod platform {
 
         /// Queries normal OS routing policy for a UDP send to `dst`.
         ///
+        /// When `src` is `None` (a wildcard socket with no explicit source),
+        /// resolves the route's preferred source address (`RTA_PREFSRC`),
+        /// re-checks routing policy with that concrete source so source-based
+        /// rules and blackholes apply, and returns `Ok(Some(resolved_src))` so
+        /// the caller pins that exact source address on the outgoing datagram.
+        /// Refuses the send if the source cannot be determined.
+        ///
         /// Never returns `io::ErrorKind::WouldBlock`.
         pub(crate) fn check_route(
             &mut self,
             src: Option<IpAddr>,
             local_port: u16,
             dst: SocketAddr,
-        ) -> io::Result<()> {
+        ) -> io::Result<Option<IpAddr>> {
             match self.link_state {
                 LinkState::Deleted => {
                     return Err(io::Error::new(
@@ -714,6 +758,31 @@ mod platform {
                 LinkState::Up => {}
             }
 
+            let explicit_src = src.filter(|ip| !ip.is_unspecified());
+            if explicit_src.is_some() {
+                self.query_route_once(explicit_src, local_port, dst)?;
+                return Ok(None);
+            }
+
+            let Some(resolved_src) = self.query_route_once(None, local_port, dst)? else {
+                return Err(io::Error::new(
+                    io::ErrorKind::NetworkUnreachable,
+                    format!(
+                        "could not determine source address on QUIC interface `{}` for {dst}",
+                        self.name
+                    ),
+                ));
+            };
+            self.query_route_once(Some(resolved_src), local_port, dst)?;
+            Ok(Some(resolved_src))
+        }
+
+        fn query_route_once(
+            &mut self,
+            src: Option<IpAddr>,
+            local_port: u16,
+            dst: SocketAddr,
+        ) -> io::Result<Option<IpAddr>> {
             let seq = self.next_seq();
             let (req, expected_family) =
                 encode_getroute_request(seq, self.ifindex, src, local_port, dst)?;
@@ -737,16 +806,19 @@ mod platform {
                     .ok_or_else(|| io::Error::other("invalid netlink route reply length"))?;
                 match parse_route_reply(slice, seq, expected_family, self.ifindex)? {
                     RouteReply::IgnoreSeq => continue,
-                    RouteReply::Allowed => return Ok(()),
+                    RouteReply::Allowed { prefsrc } => return Ok(prefsrc),
                 }
             }
             Err(io::Error::other("no matching netlink route reply received"))
         }
 
         /// Drains pending link notifications until `WouldBlock` and returns the
-        /// new [`LinkState`] if the state changed.
+        /// new [`LinkState`] if it differs from the last reported state.
+        ///
+        /// Because `reported_state` starts at [`LinkState::Up`], binding while
+        /// the interface is already admin-down reports [`LinkState::Down`] once
+        /// on the first sync so a later recovery is paired cleanly.
         pub(crate) fn sync_links(&mut self) -> Option<LinkState> {
-            let before = self.link_state;
             let mut need_resync = false;
             let mut buf = [0u8; 8192];
 
@@ -783,7 +855,8 @@ mod platform {
                 }
             }
 
-            if self.link_state != before {
+            if self.link_state != self.reported_state {
+                self.reported_state = self.link_state;
                 Some(self.link_state)
             } else {
                 None
@@ -864,6 +937,10 @@ mod platform {
             &self.name
         }
 
+        pub(crate) fn is_deleted(&self) -> bool {
+            false
+        }
+
         pub(crate) fn bind_socket(
             &self,
             _socket: &RawSocket,
@@ -891,7 +968,7 @@ mod platform {
             _src: Option<IpAddr>,
             _local_port: u16,
             _dst: SocketAddr,
-        ) -> io::Result<()> {
+        ) -> io::Result<Option<IpAddr>> {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "interface pinning is supported on Linux only",
@@ -915,10 +992,10 @@ mod tests {
     use super::netlink::{
         AF_INET, AF_INET6, AF_UNSPEC, GetLinkReply, IFF_UP, IFINFOMSG_LEN, IPPROTO_UDP,
         NLM_F_REQUEST, NLMSG_ERROR, NLMSG_HDR_LEN, RTA_DPORT, RTA_DST, RTA_IP_PROTO, RTA_OIF,
-        RTA_SPORT, RTA_SRC, RTATTR_HDR_LEN, RTM_DELLINK, RTM_F_LOOKUP_TABLE, RTM_GETROUTE,
-        RTM_NEWLINK, RTM_NEWROUTE, RTMSG_LEN, RTN_LOCAL, RTN_UNICAST, RouteReply, align4,
-        apply_watch_datagram, encode_getlink_request, encode_getroute_request, is_ipv6_link_local,
-        parse_getlink_reply, parse_route_reply, sanitize_route_error,
+        RTA_PREFSRC, RTA_SPORT, RTA_SRC, RTATTR_HDR_LEN, RTM_DELLINK, RTM_F_LOOKUP_TABLE,
+        RTM_GETROUTE, RTM_NEWLINK, RTM_NEWROUTE, RTMSG_LEN, RTN_LOCAL, RTN_UNICAST, RouteReply,
+        align4, apply_watch_datagram, encode_getlink_request, encode_getroute_request,
+        is_ipv6_link_local, parse_getlink_reply, parse_route_reply, sanitize_route_error,
     };
     use super::{LinkState, validate_name};
     use crate::error::QuicBindError;
@@ -1081,14 +1158,12 @@ mod tests {
             0xfd77, 0, 0, 0, 0, 0, 0, 2
         )));
 
-        // Mismatched non-zero scope_id fails immediately with InvalidInput.
         let bad = SocketAddr::V6(SocketAddrV6::new(ll, 4001, 0, 3));
         let err = encode_getroute_request(1, ifindex, None, 0, bad)
             .err()
             .expect("mismatched scope_id must fail");
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
 
-        // Zero or matching scope_id includes RTA_OIF = ifindex, omits RTA_SPORT when 0.
         for scope in [0, 9] {
             let dst = SocketAddr::V6(SocketAddrV6::new(ll, 4001, 0, scope));
             let (req, family) = encode_getroute_request(5, ifindex, None, 0, dst).expect("encode");
@@ -1109,7 +1184,6 @@ mod tests {
             );
         }
 
-        // Non-link-local IPv6 does NOT include RTA_OIF.
         let ula = Ipv6Addr::new(0xfd77, 0, 0, 0, 0, 0, 0, 2);
         let dst = SocketAddr::V6(SocketAddrV6::new(ula, 4001, 0, 0));
         let (req, _) = encode_getroute_request(6, ifindex, None, 0, dst).expect("encode");
@@ -1129,18 +1203,28 @@ mod tests {
             let msg = build_route_reply(10, AF_INET, rtm_type, Some(4));
             assert_eq!(
                 parse_route_reply(&msg, 10, AF_INET, ifindex).expect("allowed"),
-                RouteReply::Allowed
+                RouteReply::Allowed { prefsrc: None }
             );
         }
 
-        // Wrong seq is ignored.
+        let mut with_prefsrc = vec![AF_INET, 32, 0, 0, 0, 0, 0, RTN_UNICAST];
+        with_prefsrc.extend_from_slice(&0u32.to_ne_bytes());
+        push_attr(&mut with_prefsrc, RTA_OIF, &4u32.to_ne_bytes());
+        push_attr(&mut with_prefsrc, RTA_PREFSRC, &[192, 168, 5, 10]);
+        let prefsrc_msg = build_nlmsg(RTM_NEWROUTE, 0, 10, &with_prefsrc);
+        assert_eq!(
+            parse_route_reply(&prefsrc_msg, 10, AF_INET, ifindex).expect("allowed"),
+            RouteReply::Allowed {
+                prefsrc: Some(IpAddr::V4(Ipv4Addr::new(192, 168, 5, 10)))
+            }
+        );
+
         let wrong_seq = build_route_reply(99, AF_INET, RTN_UNICAST, Some(4));
         assert_eq!(
             parse_route_reply(&wrong_seq, 10, AF_INET, ifindex).expect("ignore"),
             RouteReply::IgnoreSeq
         );
 
-        // Wrong OIF fails closed.
         let wrong_oif = build_route_reply(10, AF_INET, RTN_UNICAST, Some(5));
         assert_eq!(
             parse_route_reply(&wrong_oif, 10, AF_INET, ifindex)
@@ -1149,7 +1233,6 @@ mod tests {
             io::ErrorKind::NetworkUnreachable
         );
 
-        // Missing OIF fails closed.
         let no_oif = build_route_reply(10, AF_INET, RTN_UNICAST, None);
         assert_eq!(
             parse_route_reply(&no_oif, 10, AF_INET, ifindex)
@@ -1158,7 +1241,6 @@ mod tests {
             io::ErrorKind::NetworkUnreachable
         );
 
-        // Blackhole route fails closed even if OIF matches.
         let blackhole = build_route_reply(10, AF_INET, RTN_BLACKHOLE, Some(4));
         assert_eq!(
             parse_route_reply(&blackhole, 10, AF_INET, ifindex)
@@ -1167,7 +1249,6 @@ mod tests {
             io::ErrorKind::NetworkUnreachable
         );
 
-        // NLMSG_ERROR with -EINVAL maps to InvalidInput, never WouldBlock.
         let einval = build_nlmsg(NLMSG_ERROR, 0, 10, &(-22i32).to_ne_bytes());
         assert_eq!(
             parse_route_reply(&einval, 10, AF_INET, ifindex)
@@ -1176,15 +1257,12 @@ mod tests {
             io::ErrorKind::InvalidInput
         );
 
-        // NLMSG_ERROR with -EAGAIN (11) must NOT surface as WouldBlock.
         let eagain = build_nlmsg(NLMSG_ERROR, 0, 10, &(-11i32).to_ne_bytes());
         let err = parse_route_reply(&eagain, 10, AF_INET, ifindex).expect_err("eagain");
         assert_ne!(err.kind(), io::ErrorKind::WouldBlock);
 
-        // Truncated / malformed messages fail closed.
         parse_route_reply(&[0u8; 4], 10, AF_INET, ifindex).expect_err("truncated must fail");
         let mut bad_attr = build_route_reply(10, AF_INET, RTN_UNICAST, None);
-        // Append an invalid 0-length attribute and update nlmsg_len.
         bad_attr.extend_from_slice(&[0, 0, 4, 0]);
         let new_len = u32::try_from(bad_attr.len()).expect("len");
         bad_attr
@@ -1209,27 +1287,22 @@ mod tests {
     fn watch_ignores_af_bridge_tracks_iff_up_and_makes_deleted_permanent() {
         let mut state = LinkState::Up;
 
-        // AF_BRIDGE RTM_DELLINK for the same ifindex must NOT mark deleted.
         let bridge_del = build_link_msg(RTM_DELLINK, 0, AF_BRIDGE, 5, 0);
         apply_watch_datagram(&bridge_del, 5, &mut state);
         assert_eq!(state, LinkState::Up);
 
-        // Different ifindex is ignored.
         let other_del = build_link_msg(RTM_DELLINK, 0, AF_UNSPEC, 6, 0);
         apply_watch_datagram(&other_del, 5, &mut state);
         assert_eq!(state, LinkState::Up);
 
-        // Admin down -> Down.
         let down = build_link_msg(RTM_NEWLINK, 0, AF_UNSPEC, 5, 0);
         apply_watch_datagram(&down, 5, &mut state);
         assert_eq!(state, LinkState::Down);
 
-        // Admin up -> Up.
         let up = build_link_msg(RTM_NEWLINK, 0, AF_UNSPEC, 5, IFF_UP);
         apply_watch_datagram(&up, 5, &mut state);
         assert_eq!(state, LinkState::Up);
 
-        // AF_UNSPEC RTM_DELLINK -> Deleted, and subsequent NEWLINK cannot revive it.
         let mut coalesced = build_link_msg(RTM_DELLINK, 0, AF_UNSPEC, 5, 0);
         coalesced.extend_from_slice(&build_link_msg(RTM_NEWLINK, 0, AF_UNSPEC, 5, IFF_UP));
         apply_watch_datagram(&coalesced, 5, &mut state);

@@ -531,8 +531,9 @@ fn bind_configured(mut settings: Settings) -> Result<Host, Failure> {
 }
 
 /// Tells settings that can never work from what may work later. Only the
-/// endpoint's own listen addresses and QUIC interface have a cause: for a mesh
-/// or mDNS socket, changing those would not help.
+/// endpoint's own listen addresses and QUIC interface (including when used for
+/// a relay-mesh backbone) have a cause: for a mesh socket address or mDNS
+/// socket, changing those would not help.
 fn bind_failure(error: &BindError) -> Failure {
     let cause = match error {
         BindError::Listen(TransportError::ListenFailed { kind, .. })
@@ -541,8 +542,18 @@ fn bind_failure(error: &BindError) -> Failure {
             operation: "validate",
             kind: IoErrorKind::InvalidInput,
             ..
+        })
+        | BindError::RelayMesh(QuicBindError::Interface {
+            operation: "validate",
+            kind: IoErrorKind::InvalidInput,
+            ..
         }) => OpenCause::Other,
         BindError::Quic(
+            QuicBindError::InterfaceNotFound { .. }
+            | QuicBindError::InterfaceUnsupported { .. }
+            | QuicBindError::Interface { .. },
+        )
+        | BindError::RelayMesh(
             QuicBindError::InterfaceNotFound { .. }
             | QuicBindError::InterfaceUnsupported { .. }
             | QuicBindError::Interface { .. },
@@ -1020,7 +1031,7 @@ mod tests {
             check(
                 BindError::RelayMesh(error),
                 Status::Refused,
-                OpenCause::Other,
+                OpenCause::InterfaceUnavailable,
             );
         }
         let defect = BindError::Invariant { reason: "a defect" };

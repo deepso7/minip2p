@@ -253,3 +253,19 @@ fn each_datagram_a_receive_call_read_owns_an_allocation_of_its_own_length() {
         assert_eq!(datagram.capacity(), datagram.len(), "exactly sized");
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn flush_drops_retained_datagrams_refused_by_interface_guard() {
+    let config = QuicNodeConfig::generate().with_interface("lo");
+    let mut transport = loopback(config);
+    let blocked: std::net::SocketAddr = "192.0.2.1:4001".parse().expect("address");
+    transport.socket().retain_datagram(b"blocked", blocked);
+    assert_eq!(transport.socket().retained(), 1);
+    transport.poll(now()).expect("poll");
+    assert_eq!(
+        transport.socket().retained(),
+        0,
+        "flush must drop retained datagrams refused by the interface guard rather than requeuing them"
+    );
+}

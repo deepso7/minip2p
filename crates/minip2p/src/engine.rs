@@ -771,7 +771,7 @@ impl<T: Transport, E: EntropySource, M: Carrier> Engine<T, E, M> {
     pub(crate) fn drive_backbone(&mut self, now: Now) -> Result<(), DriverError> {
         #[cfg(all(feature = "relay-server", feature = "quic"))]
         if let Some(relay_server) = self.relay_server.as_mut() {
-            relay_server.drive_backbone(&mut self.core, now)?;
+            relay_server.drive_backbone(&mut self.core, &mut self.events, now)?;
         }
         Ok(())
     }

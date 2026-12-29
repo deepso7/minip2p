@@ -22,6 +22,8 @@ use minip2p_swarm::{SwarmCore, SwarmEvent};
 use minip2p_transport::Transport;
 
 #[cfg(feature = "quic")]
+use crate::EndpointEvent;
+#[cfg(feature = "quic")]
 use crate::relay_mesh::Backbone;
 
 /// Synchronous relay-server runtime control failure.
@@ -118,12 +120,15 @@ impl RelayServerDriver {
 
     /// A mesh node's backbone batch: redials the members that are due, then
     /// feeds one backbone poll's events to the link bookkeeping and the
-    /// agent. Nothing on the backbone reaches the application but the
-    /// agent's own mesh events.
+    /// agent. Backbone listener lifecycle events (`ListenerError` and
+    /// `ListenerRecovered`) are forwarded to `endpoint_events` so endpoints
+    /// whose only QUIC transport is the backbone still observe interface
+    /// failures; all other backbone traffic stays internal.
     #[cfg(feature = "quic")]
     pub(crate) fn drive_backbone<T: Transport, E: EntropySource>(
         &mut self,
         swarm: &mut SwarmCore<T, E>,
+        endpoint_events: &mut VecDeque<EndpointEvent>,
         now: Now,
     ) -> Result<(), DriverError> {
         let Some(backbone) = self.backbone.as_mut() else {
@@ -139,6 +144,19 @@ impl RelayServerDriver {
             return Ok(());
         };
         for event in backbone.core.poll(now)? {
+            match &event {
+                SwarmEvent::ListenerError { addr, error } => {
+                    endpoint_events.push_back(EndpointEvent::ListenerError {
+                        addr: addr.clone(),
+                        error: error.clone(),
+                    });
+                }
+                SwarmEvent::ListenerRecovered { addr } => {
+                    endpoint_events
+                        .push_back(EndpointEvent::ListenerRecovered { addr: addr.clone() });
+                }
+                _ => {}
+            }
             if let Some(backbone) = self.backbone.as_mut() {
                 backbone.observe(&event, now);
             }
