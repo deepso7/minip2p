@@ -135,9 +135,13 @@ quinn-udp = { version = "0.6.3", default-features = false, features = [
 ] }
 bytes = { workspace = true, features = ["std"] }
 mio = { workspace = true }
-socket2 = { workspace = true }
+socket2 = { workspace = true, features = ["all"] }
 thiserror = { workspace = true, features = ["std"] }
 zeroize = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+mio = { workspace = true, features = ["os-ext"] }
+rustix = { version = "1.1", default-features = false, features = ["net"] }
 
 [dev-dependencies]
 criterion = { workspace = true }

@@ -140,7 +140,7 @@ fn a_burst_past_the_receive_bound_drains_without_another_readiness_edge() {
         polls += 1;
     }
     assert_eq!(transport.socket().received, TRAINS * SEGMENTS);
-    assert!(!socket::has_queued_input(&transport.socket().udp));
+    assert!(!transport.socket().has_queued_input());
 }
 
 #[test]

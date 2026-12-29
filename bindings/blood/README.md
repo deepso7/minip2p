@@ -1,6 +1,6 @@
 # minip2p for Blood
 
-A [Blood](https://github.com/anomalyco/blood) 0.0.22 binding for minip2p, and a program that echoes bytes between two peers over loopback QUIC. It is experimental, for Linux x86-64 and macOS on Apple silicon. `Endpoint.open()` is a loopback endpoint with a fresh key that speaks `/echo/1`; `Endpoint.open_with()` takes your own key, address and protocol. `Endpoint.open_config()` takes any number of addresses and protocols, and turns on [more features](#configured-endpoints). A `PortableEndpoint` has no sockets: the caller moves its packets.
+A [Blood](https://github.com/anomalyco/blood) 0.0.26 binding for minip2p, and a program that echoes bytes between two peers over loopback QUIC. It is experimental, for Linux x86-64 and macOS on Apple silicon. `Endpoint.open()` is a loopback endpoint with a fresh key that speaks `/echo/1`; `Endpoint.open_with()` takes your own key, address and protocol. `Endpoint.open_config()` takes any number of addresses and protocols, and turns on [more features](#configured-endpoints). A `PortableEndpoint` has no sockets: the caller moves its packets.
 
 | Path | What it is |
 | --- | --- |
@@ -109,7 +109,7 @@ Drive it like any other endpoint, but read `batch.all_events()`: `batch.events()
 | --- | --- | --- | --- |
 | [Several addresses and protocols](dist/README.md#configured-endpoints) | `with_listen`, `with_listen_default`, `with_protocol` | `StreamReady` | `echo/config_tests.blood` |
 | [Dials, peers and connections](dist/README.md#dials-and-connections), [keys](dist/README.md#keys) and [closing](dist/README.md#closing) | `with_connect_deadline`, `with_timeouts`, `with_protocol_options`, `with_hybrid_seed`, `with_key_exchange` | `Control` | `echo/config_tests.blood` |
-| [Limits](dist/README.md#backpressure-and-memory) and WebTransport certificates | `with_quic_limits`, `with_tcp_config`, `with_webtransport_certificate` | `Transport` | `echo/transport_tests.blood` |
+| [Limits](dist/README.md#backpressure-and-memory), interface pinning and WebTransport certificates | `with_quic_limits`, `with_quic_interface`, `with_tcp_config`, `with_webtransport_certificate` | `Transport` | `echo/transport_tests.blood` |
 | [Gossipsub](dist/README.md#gossipsub) | `with_gossipsub`, `with_gossipsub_config` | `Pubsub` | `echo/pubsub_tests.blood` |
 | [Beacons and mDNS](dist/README.md#finding-peers) | `with_discovery`, `with_mdns`, `with_peer_discovery_config` | `Discovery` | `echo/discovery_tests.blood` |
 | [Relays, AutoNAT and hole punching](dist/README.md#behind-a-nat) | `with_relay`, `with_autonat_server`, `with_nat`, `with_circuit_limit` | `Nat` | `echo/nat_tests.blood` |

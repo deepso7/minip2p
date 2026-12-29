@@ -60,6 +60,9 @@ pub struct StdBuilderState {
     keypair: Option<Keypair>,
     #[cfg(feature = "quic")]
     quic_limits: QuicLimits,
+    /// Optional Linux network interface name to pin every QUIC socket to.
+    #[cfg(feature = "quic")]
+    quic_interface: Option<String>,
     /// What WebTransport listeners present to browsers.
     #[cfg(feature = "quic")]
     webtransport_certificates: WebTransportCertificates,
@@ -89,6 +92,8 @@ impl Default for StdBuilderState {
             keypair: None,
             #[cfg(feature = "quic")]
             quic_limits: QuicLimits::default(),
+            #[cfg(feature = "quic")]
+            quic_interface: None,
             #[cfg(feature = "quic")]
             webtransport_certificates: WebTransportCertificates::default(),
             #[cfg(feature = "tcp")]
@@ -131,6 +136,63 @@ impl EndpointBuilder<StdBuilderState> {
     #[cfg(feature = "quic")]
     pub fn quic_limits(mut self, limits: QuicLimits) -> Self {
         self.state.quic_limits = limits;
+        self
+    }
+
+    /// Pins every QUIC socket of this endpoint to a single network interface
+    /// by OS name (for example `"eth0"` or `"lan0"`).
+    ///
+    /// Opt-in (`None` by default), independent of `MdnsConfig::interfaces`,
+    /// and **Linux-only**: on any other platform, [`bind`](Self::bind) fails
+    /// closed with [`BindError::Quic`]
+    /// ([`QuicBindError::InterfaceUnsupported`]) (or `BindError::RelayMesh`
+    /// when only a relay-mesh backbone uses QUIC).
+    ///
+    /// Keeps all QUIC traffic of the endpoint — dials, inbound and stateless
+    /// replies, DCUtR hole punching, and the relay-mesh backbone when
+    /// configured — on the named interface while respecting the OS routing
+    /// policy (VPN rules, source/port rules, blackhole/unreachable/prohibit
+    /// routes). Does **not** cover TCP listeners or dials, relayed
+    /// connections carried over TCP, DNS name resolution, or mDNS.
+    ///
+    /// [`bind`](Self::bind) checks that at least one QUIC listen address or a
+    /// relay-mesh backbone is configured
+    /// ([`EndpointOptionsError::QuicInterfaceWithoutListener`]) and fails
+    /// closed on an empty or NUL-containing name
+    /// ([`QuicBindError::Interface`]), a missing interface
+    /// ([`QuicBindError::InterfaceNotFound`]), an unsupported kernel, or
+    /// missing permissions.
+    ///
+    /// At runtime, bringing the pinned interface admin-down emits
+    /// [`EndpointEvent::ListenerError`] with
+    /// [`IoErrorKind::NetworkUnreachable`](minip2p_core::platform::IoErrorKind::NetworkUnreachable)
+    /// and recovers with [`EndpointEvent::ListenerRecovered`] once it
+    /// returns; deleting the interface emits `ListenerError` with
+    /// [`IoErrorKind::NotFound`](minip2p_core::platform::IoErrorKind::NotFound),
+    /// closes active QUIC connections, and fails closed permanently even if
+    /// another interface later takes the same name — close and reopen the
+    /// endpoint after `NotFound`.
+    ///
+    /// # Caveats
+    ///
+    /// - **Prefer a concrete listen address** on the pinned interface rather
+    ///   than a wildcard (`0.0.0.0` / `::`) so source-based policy routing
+    ///   rules match the socket's source IP.
+    /// - **Concurrent route changes:** a narrow TOCTOU window exists between
+    ///   the per-transmit `RTM_GETROUTE` policy check and the UDP send;
+    ///   kernel `SO_BINDTOIFINDEX` still guarantees no packet exits another
+    ///   interface.
+    /// - **Out-of-band steering:** `RTM_GETROUTE` cannot observe firewall
+    ///   marks (`fwmark`), IPsec (`xfrm`) policies, or `tc` egress redirects.
+    /// - **Local-host (`lo`) traffic:** sends to a local host IP route via
+    ///   `lo` (`RTN_LOCAL`), so pinning to a non-`lo` interface rejects them
+    ///   unless they route through the pinned interface.
+    /// - **IPv6 link-local (`fe80::/10`):** link-local lookups pass the
+    ///   pinned interface index and reject any non-zero `scope_id` that does
+    ///   not match it.
+    #[cfg(feature = "quic")]
+    pub fn quic_interface(mut self, interface: impl Into<String>) -> Self {
+        self.state.quic_interface = Some(interface.into());
         self
     }
 
@@ -497,6 +559,10 @@ impl EndpointBuilder<StdBuilderState> {
         {
             return Err(EndpointOptionsError::WebTransportCertificateWithoutListener.into());
         }
+        #[cfg(feature = "quic")]
+        if self.state.quic_interface.is_some() && !self.has_quic_transport() {
+            return Err(EndpointOptionsError::QuicInterfaceWithoutListener.into());
+        }
         #[cfg(feature = "relay-server")]
         check_webtransport_announce(
             &self.state.relay_server_announce_addrs,
@@ -591,6 +657,17 @@ impl EndpointBuilder<StdBuilderState> {
             return Err(EndpointOptionsError::RelayMeshMember { addr: addr.clone() });
         }
         Ok(())
+    }
+
+    /// Whether this endpoint will bind any QUIC transport: a QUIC or
+    /// WebTransport listen address, or a relay-mesh backbone.
+    #[cfg(feature = "quic")]
+    fn has_quic_transport(&self) -> bool {
+        #[cfg(feature = "relay-server")]
+        let has_mesh = self.state.relay_mesh.is_some();
+        #[cfg(not(feature = "relay-server"))]
+        let has_mesh = false;
+        self.state.listen_addrs.iter().any(is_quic_listen) || has_mesh
     }
 
     /// Whether WebTransport presents a CA-signed certificate rather than the
@@ -865,6 +942,9 @@ pub(super) fn bind_transports(
                     .with_webtransport_certificates(
                         options.state.webtransport_certificates.clone(),
                     );
+                if let Some(interface) = &options.state.quic_interface {
+                    config = config.with_interface(interface.clone());
+                }
                 config.pq_kex = options.common.pq.kex;
                 config.pq_auth = options.common.pq.auth;
                 let addresses: Vec<Multiaddr> =
@@ -994,6 +1074,7 @@ pub(super) fn build_endpoint(
     let relay_mesh = options.state.relay_mesh.clone().map(|mesh| {
         (
             mesh,
+            options.state.quic_interface.clone(),
             options.common.agent_version.clone(),
             options.common.timeouts,
         )
@@ -1049,11 +1130,18 @@ pub(super) fn build_endpoint(
         mdns_sockets,
     )?;
     #[cfg(all(feature = "relay-server", feature = "quic"))]
-    if let Some((mesh, agent_version, timeouts)) = relay_mesh {
+    if let Some((mesh, quic_interface, agent_version, timeouts)) = relay_mesh {
         let relay_server = engine.relay_server.as_mut().ok_or(BindError::Invariant {
             reason: "a validated relay mesh has no relay server",
         })?;
-        relay_server.backbone = Some(bind_backbone(mesh, agent_version, timeouts, pq, &mut poll)?);
+        relay_server.backbone = Some(bind_backbone(
+            mesh,
+            quic_interface,
+            agent_version,
+            timeouts,
+            pq,
+            &mut poll,
+        )?);
     }
     Ok(Endpoint {
         engine,
@@ -1079,6 +1167,7 @@ pub(super) fn build_endpoint(
 #[cfg(all(feature = "relay-server", feature = "quic"))]
 pub(super) fn bind_backbone(
     mesh: RelayMeshConfig,
+    quic_interface: Option<String>,
     agent_version: String,
     timeouts: SwarmTimeouts,
     pq: crate::builder::PqPolicy,
@@ -1086,6 +1175,9 @@ pub(super) fn bind_backbone(
 ) -> Result<crate::relay_mesh::Backbone, BindError> {
     let mut config = QuicNodeConfig::new(mesh.identity.clone())
         .with_namespaces(minip2p_quic::QuicNamespaces::MESH);
+    if let Some(interface) = quic_interface {
+        config = config.with_interface(interface);
+    }
     config.pq_kex = pq.kex;
     config.pq_auth = pq.auth;
     let mut transport = QuicTransport::bind(config, &mesh.listen).map_err(BindError::RelayMesh)?;

@@ -318,6 +318,8 @@ pub struct QuicNodeConfig {
     pub(crate) webtransport_certificates: WebTransportCertificates,
     /// Where each socket allocates its connection ids.
     pub(crate) namespaces: QuicNamespaces,
+    /// Optional network interface to pin every socket and outbound transmit to.
+    pub(crate) interface: Option<String>,
 }
 
 impl QuicNodeConfig {
@@ -337,6 +339,7 @@ impl QuicNodeConfig {
             limits: QuicLimits::default(),
             webtransport_certificates: WebTransportCertificates::default(),
             namespaces: QuicNamespaces::default(),
+            interface: None,
         }
     }
 
@@ -387,6 +390,71 @@ impl QuicNodeConfig {
     /// Returns the namespaces this transport allocates connection ids in.
     pub fn namespaces(&self) -> QuicNamespaces {
         self.namespaces
+    }
+
+    /// Pins this transport to a single network interface by OS name (for
+    /// example `"eth0"` or `"lan0"`).
+    ///
+    /// Opt-in (`None` by default) and **Linux-only**: on any other platform,
+    /// [`QuicTransport::bind`](crate::QuicTransport::bind) fails closed with
+    /// [`QuicBindError::InterfaceUnsupported`](crate::QuicBindError::InterfaceUnsupported)
+    /// before opening any UDP socket.
+    ///
+    /// On Linux, binding enforces a two-layer guard so dials, inbound and
+    /// stateless replies (including Retry), and raw
+    /// [`send_datagram`](minip2p_transport::Transport::send_datagram) hole
+    /// punches only ever leave through the named interface while still
+    /// respecting the OS routing policy (VPN policy rules, source/port rules,
+    /// blackhole/unreachable/prohibit routes):
+    ///
+    /// 1. Each UDP socket is bound to the interface index with
+    ///    `SO_BINDTOIFINDEX` before `bind(2)` so the kernel never transmits
+    ///    packets out of any other interface.
+    /// 2. Every outbound transmit queries `RTM_GETROUTE` under normal routing
+    ///    policy and is refused unless the resolved route is `RTN_UNICAST` or
+    ///    `RTN_LOCAL` exiting on that exact interface index.
+    /// 3. A `NETLINK_ROUTE` link watch tracks admin up/down transitions and
+    ///    interface deletion: going down emits
+    ///    [`TransportEvent::ListenerError`](minip2p_transport::TransportEvent::ListenerError)
+    ///    (`NetworkUnreachable`) while keeping connections alive and emits
+    ///    [`TransportEvent::ListenerRecovered`](minip2p_transport::TransportEvent::ListenerRecovered)
+    ///    on recovery; deletion emits `ListenerError` (`NotFound`), closes all
+    ///    active connections immediately without sending packets, and fails
+    ///    closed permanently even if another interface is later created with
+    ///    the same name.
+    ///
+    /// Fails closed at bind on an empty or NUL-containing name, a missing
+    /// interface ([`QuicBindError::InterfaceNotFound`](crate::QuicBindError::InterfaceNotFound)),
+    /// an unsupported kernel (`ENOPROTOOPT`), or missing permissions (`EPERM`).
+    ///
+    /// # Caveats
+    ///
+    /// - **Bind a concrete listen address on that interface** rather than a
+    ///   wildcard (`0.0.0.0` / `::`), so the socket's source IP matches
+    ///   source-based policy routing rules.
+    /// - **Concurrent route changes:** there is a small TOCTOU window between
+    ///   the per-transmit `RTM_GETROUTE` check and the UDP send; kernel
+    ///   `SO_BINDTOIFINDEX` still guarantees no packet can exit a different
+    ///   interface.
+    /// - **Out-of-band packet steering:** `RTM_GETROUTE` cannot observe
+    ///   firewall marks (`fwmark`), IPsec (`xfrm`) policies, or `tc` egress
+    ///   redirects.
+    /// - **Local-host (`RTN_LOCAL`) traffic:** packets addressed to a local
+    ///   host IP route via `lo` (`RTA_OIF = lo`), so pinning to a non-`lo`
+    ///   interface rejects local-host sends unless they route through the
+    ///   pinned interface; pinning to `lo` permits `RTN_LOCAL` on `lo`.
+    /// - **IPv6 link-local (`fe80::/10`):** because link-local lookups require
+    ///   an output interface, `RTA_OIF` is passed for `fe80::/10` destinations
+    ///   only, and any non-zero `scope_id` that does not match the pinned
+    ///   interface index is rejected.
+    pub fn with_interface(mut self, interface: impl Into<String>) -> Self {
+        self.interface = Some(interface.into());
+        self
+    }
+
+    /// Returns the configured network interface name, if any.
+    pub fn interface(&self) -> Option<&str> {
+        self.interface.as_deref()
     }
 
     /// Returns the host keypair.

@@ -99,19 +99,31 @@ pub enum TransportEvent {
     },
     /// The transport is now listening on the given address.
     Listening { addr: Multiaddr },
-    /// The listener on `addr` could not take an inbound connection (out of
-    /// file descriptors, say), for `error`.
+    /// The listener on `addr` hit a runtime error, for `error`.
     ///
-    /// A capability failure event: the listener stays open and the
-    /// transport keeps retrying. Reported once per change in failure state;
-    /// [`ListenerRecovered`](Self::ListenerRecovered) follows once a
-    /// connection is accepted again.
+    /// A capability failure event, reported once per change in failure state,
+    /// leaving the rest of the endpoint unaffected:
+    ///
+    /// - **Transient failures** (such as a TCP listener out of file
+    ///   descriptors, or a pinned QUIC interface brought admin-down with
+    ///   [`IoErrorKind::NetworkUnreachable`](minip2p_core::platform::IoErrorKind::NetworkUnreachable)):
+    ///   the listener stays open, keeps retrying where applicable, and emits
+    ///   [`ListenerRecovered`](Self::ListenerRecovered) once it recovers.
+    /// - **Permanent failures** (such as a pinned QUIC interface deleted from
+    ///   the host, reported with
+    ///   [`IoErrorKind::NotFound`](minip2p_core::platform::IoErrorKind::NotFound)):
+    ///   active connections on that transport close immediately, the transport
+    ///   fails closed permanently, and
+    ///   [`ListenerRecovered`](Self::ListenerRecovered) never follows — close
+    ///   and reopen the transport or endpoint instead.
     ListenerError {
         addr: Multiaddr,
         error: Box<TransportError>,
     },
-    /// The listener on `addr` accepted a connection again after its last
-    /// [`ListenerError`](Self::ListenerError).
+    /// The listener on `addr` recovered after a transient
+    /// [`ListenerError`](Self::ListenerError) (such as accepting a TCP
+    /// connection again, or a pinned QUIC interface returning admin-up).
+    /// Permanent failures (such as a deleted QUIC interface) never emit this.
     ListenerRecovered { addr: Multiaddr },
 }
 

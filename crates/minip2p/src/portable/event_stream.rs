@@ -214,20 +214,32 @@ pub enum EndpointEvent {
     /// for the application to republish. External-address changes never
     /// fire it.
     ListenAddressesChanged { addrs: alloc::vec::Vec<PeerAddr> },
-    /// The listener on `addr` could not take an inbound connection (out of
-    /// file descriptors, say), for `error`.
+    /// The listener on `addr` hit a runtime error, for `error`.
     ///
-    /// A capability failure event: the listener stays open and keeps
-    /// retrying (every `ACCEPT_FAILURE_RETRY`, 100 ms, for a failed TCP
-    /// `accept`), and the rest of the endpoint is unaffected. Reported once
-    /// per change in failure state; [`Self::ListenerRecovered`] follows once
-    /// a connection is accepted again.
+    /// A capability failure event, reported once per change in failure state,
+    /// leaving unrelated transports and capabilities unaffected:
+    ///
+    /// - **Transient failures** (such as a TCP listener out of file
+    ///   descriptors, which retries every `ACCEPT_FAILURE_RETRY`, 100 ms, or a
+    ///   pinned QUIC interface brought admin-down, reported with
+    ///   [`IoErrorKind::NetworkUnreachable`](minip2p_core::platform::IoErrorKind::NetworkUnreachable)):
+    ///   the listener stays open and [`Self::ListenerRecovered`] follows once
+    ///   it recovers.
+    /// - **Permanent failures** (such as a pinned QUIC interface deleted from
+    ///   the host, reported with
+    ///   [`IoErrorKind::NotFound`](minip2p_core::platform::IoErrorKind::NotFound)):
+    ///   the transport closes its active connections and stays failed closed
+    ///   even if another interface takes the same name;
+    ///   [`Self::ListenerRecovered`] never follows — close and reopen the
+    ///   endpoint instead.
     ListenerError {
         addr: Multiaddr,
         error: TransportError,
     },
-    /// The listener on `addr` accepted a connection again after its last
-    /// [`Self::ListenerError`].
+    /// The listener on `addr` recovered after a transient
+    /// [`Self::ListenerError`] (such as accepting a TCP connection again, or a
+    /// pinned QUIC interface returning admin-up). Permanent failures (such as
+    /// a deleted QUIC interface) never emit this.
     ListenerRecovered { addr: Multiaddr },
     /// The one terminal event of a Connection attempt.
     ///

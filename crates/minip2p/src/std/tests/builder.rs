@@ -599,3 +599,98 @@ fn default_agent_version_matches_package_version() {
         format!("minip2p/{}", env!("CARGO_PKG_VERSION"))
     );
 }
+
+#[test]
+fn quic_interface_requires_a_quic_listener_or_relay_mesh() {
+    assert!(matches!(
+        Endpoint::builder().quic_interface("lo").bind().err(),
+        Some(BindError::Options(
+            EndpointOptionsError::QuicInterfaceWithoutListener
+        ))
+    ));
+    #[cfg(feature = "tcp")]
+    assert!(matches!(
+        Endpoint::builder()
+            .listen_on("/ip4/127.0.0.1/tcp/0")
+            .expect("tcp listen address")
+            .quic_interface("lo")
+            .bind()
+            .err(),
+        Some(BindError::Options(
+            EndpointOptionsError::QuicInterfaceWithoutListener
+        ))
+    ));
+}
+
+#[test]
+fn quic_interface_validates_and_binds_at_bind() {
+    let quic = || {
+        Endpoint::builder()
+            .listen_on("/ip4/127.0.0.1/udp/0/quic-v1")
+            .expect("quic listen address")
+    };
+    assert!(matches!(
+        quic().quic_interface("").bind().err(),
+        Some(BindError::Quic(QuicBindError::Interface {
+            operation: "validate",
+            kind: crate::IoErrorKind::InvalidInput,
+            ..
+        }))
+    ));
+    let missing = quic().quic_interface("minip2p_no_such_if0").bind().err();
+    #[cfg(target_os = "linux")]
+    assert!(matches!(
+        missing,
+        Some(BindError::Quic(QuicBindError::InterfaceNotFound {
+            ref interface
+        })) if interface == "minip2p_no_such_if0"
+    ));
+    #[cfg(not(target_os = "linux"))]
+    assert!(matches!(
+        missing,
+        Some(BindError::Quic(QuicBindError::InterfaceUnsupported {
+            ref interface,
+            ..
+        })) if interface == "minip2p_no_such_if0"
+    ));
+    #[cfg(target_os = "linux")]
+    quic()
+        .quic_interface("lo")
+        .bind()
+        .expect("pinning QUIC to loopback succeeds on Linux");
+}
+
+#[cfg(all(feature = "relay-server", feature = "tcp"))]
+#[test]
+fn quic_interface_propagates_to_relay_mesh_backbone_on_tcp_only_relay() {
+    let public = Keypair::generate_ed25519();
+    let backbone = Keypair::generate_ed25519();
+    let error = Endpoint::builder()
+        .identity(public)
+        .relay_server()
+        .relay_mesh(RelayMeshConfig {
+            identity: backbone,
+            listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()],
+            members: Vec::new(),
+        })
+        .listen_on("/ip4/127.0.0.1/tcp/0")
+        .expect("tcp listen address")
+        .quic_interface("minip2p_no_such_if0")
+        .bind()
+        .err();
+    #[cfg(target_os = "linux")]
+    assert!(matches!(
+        error,
+        Some(BindError::RelayMesh(QuicBindError::InterfaceNotFound {
+            ref interface
+        })) if interface == "minip2p_no_such_if0"
+    ));
+    #[cfg(not(target_os = "linux"))]
+    assert!(matches!(
+        error,
+        Some(BindError::RelayMesh(QuicBindError::InterfaceUnsupported {
+            ref interface,
+            ..
+        })) if interface == "minip2p_no_such_if0"
+    ));
+}

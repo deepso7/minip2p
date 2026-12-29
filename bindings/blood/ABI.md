@@ -104,8 +104,9 @@ Skip any unknown kind by its `payload_len`. Connection ids are never 0; stream i
 | 2 | this machine doesn't have a listen address, at least not now |
 | 3 | the system doesn't allow a listen address, as for a port below 1024 |
 | 4 | 64 handles are open |
+| 5 | the QUIC interface of `0x0206` does not exist, cannot be enforced on this platform or kernel, or could not be configured |
 
-Causes 1 to 3 are only about `0x0201` and `0x0202`, not about a mesh or mDNS socket, and come with -5, as does 4.
+Causes 1 to 3 are only about `0x0201` and `0x0202`, and 5 is only about `0x0206` on QUIC, not about a mesh or mDNS socket; all come with -5, as does 4.
 
 | Key | Value |
 | --- | --- |
@@ -126,6 +127,7 @@ Causes 1 to 3 are only about `0x0201` and `0x0202`, not about a mesh or mDNS soc
 | `0x0203` | QUIC limits, each an optional field: `max_connections: u64`, `max_streams_per_connection: u64`, `max_pending_bytes_per_stream: u64`, `max_pending_connection_bytes: u64`, `control_stream_reserve_bytes: u64`, `max_pending_datagrams: u64`, `idle_timeout_ms: u64`, `require_address_validation: bool`, `stream_receive_window: u64`, `connection_receive_window: u64` (2^64-1 is unlimited), `send_window: u64`, `webtransport_handshake_timeout_ms: u64`, `congestion_controller: u8` (0 CUBIC, 1 NewReno, 2 BBR), `packet_threshold: u32`, `time_threshold: u32` (the bits of an `f32`) |
 | `0x0204` | TCP limits, each an optional field: `max_connections: u64`, `handshake_timeout_ms: u64`, `max_buffered_send: u64`, `send_stall_timeout_ms: u64` (2^64-1 is no timeout, for both), then Yamux's `receive_window: u32`, `max_frame_len: u32`, `max_streams: u64`, `max_buffered_send: u64`, `max_total_buffered_send: u64`, `control_stream_reserve: u64`, `max_pending_control: u64` |
 | `0x0205` | `chain: bytes, key: bytes`, both PEM: the certificate for `/webtransport` addresses |
+| `0x0206` | UTF-8, a network interface name (Linux only, fail-closed): pins all QUIC traffic of the endpoint (dials, replies, hole punching, and relay-mesh backbone) to that interface while respecting OS routing policy. Only once; needs a QUIC listen address or relay mesh. Not on a portable endpoint |
 | `0x0701` | UTF-8, a unicast IP address and prefix length such as `10.0.0.1/24`; at most two. Makes the endpoint [portable](#portable-endpoints). Comes before the other `0x07xx` keys, which are -3 without it |
 | `0x0702` | `mtu: u32, packets: u32`: the longest IP packet, 1500 without this key, and how many may wait in each direction, 256 without it. The MTU is 576 (1280 with an IPv6 address) to 65535 |
 | `0x0703` | `rx_buffer: u32, tx_buffer: u32, backlog: u32, max_sockets: u32, connect_timeout_ms`: optional `u64`, `first_port: u16, last_port: u16`: the TCP sockets. `SmoltcpConfig` in `transports/tcp` describes them |
@@ -206,7 +208,7 @@ A configured endpoint has more kinds, and its kind 2 has the protocol's UTF-8 af
 | 28 | the cause of the kind 5 right after it | as that one | as that one | `kind: u8`: 0 transport, 1 negotiation, 2 Identify, 3 ping, 4 Identify rejected, 5 stream not opened, 6 protocol not supported, 7 other; `peer`: optional `str` |
 | 29 | the endpoint has closed, after `0x0113` | 0 | 2^64-1 | `outcome: u8`: 0 every connection finished, 1 time ran out, 2 the network failed; unfinished connections, a list of `conn: u64, peer`: optional `str`; errors, a list of `driver_error, message: str` |
 | 32 | the listen addresses have changed | 0 | 2^64-1 | list of `str`: all of them, as from `0x0201` |
-| 33 | a listener can't accept connections; it keeps trying | 0 | 2^64-1 | `address: str, message: str, code: u8, io: u8`, the last two as in a `driver_error` of family 2 |
+| 33 | a listener can't accept connections; transient failures keep trying, permanent QUIC interface deletion (`io` = 1, not found) requires reopening the endpoint | 0 | 2^64-1 | `address: str, message: str, code: u8, io: u8`, the last two as in a `driver_error` of family 2 |
 | 34 | that listener accepts connections again | 0 | 2^64-1 | `address: str` |
 
 The `outcome` of kind 18:
@@ -451,4 +453,4 @@ A portable endpoint has no sockets: TCP runs over IP packets that the caller mov
 
 To drive it, set the clock, hand over what arrived, call `mp_poll_batch` until it returns 0, take every packet, then ask `mp_deadline_ms`, which counts from the clock last set; 0 means start again at once. While the queue of packets to take is full, the endpoint can neither send nor receive. `mp_close` loses the packets not taken, so peers aren't told. To tell them, take the waiting packets, close with operation `0x0113`, then deliver every packet that `0x0703` still returns; packets that don't fit in the queue are never sent. Its kind 29 has outcome 0 when every connection was closed here, not when the peers know, and 1 when something could not close at once, such as a dial under way. Nothing is sent again if a packet is lost. To make up for that, `mp_disconnect` each connection first, and go on driving for up to 10 s of the endpoint's clock before `mp_close`: until then TCP sends them again. The kind 4 comes at once and doesn't show that the peer knows; nothing here does.
 
-Without a `0x0201`, a `/tcp` address of its own, it can only dial: until `0x0704` adds one, `mp_addr` is empty and `0x0201` as an operation is -5. After that, `mp_addr` has the first address and keeps it when `0x0704` adds more; `0x0201` as an operation returns all of them. TCP limits (`0x0204`) apply, with a default Yamux `receive_window` of 256 KiB, and so do those of relayed connections (`0x0320`–`0x0328`). There is no QUIC, so `0x0202`, `0x0203` and `0x0205` are -3, as are a relay server's announced addresses and mesh.
+Without a `0x0201`, a `/tcp` address of its own, it can only dial: until `0x0704` adds one, `mp_addr` is empty and `0x0201` as an operation is -5. After that, `mp_addr` has the first address and keeps it when `0x0704` adds more; `0x0201` as an operation returns all of them. TCP limits (`0x0204`) apply, with a default Yamux `receive_window` of 256 KiB, and so do those of relayed connections (`0x0320`–`0x0328`). There is no QUIC, so `0x0202`, `0x0203`, `0x0205` and `0x0206` are -3, as are a relay server's announced addresses and mesh.

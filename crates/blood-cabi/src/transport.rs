@@ -23,6 +23,8 @@ pub(crate) const QUIC_LIMITS: u16 = 0x0203;
 pub(crate) const TCP_CONFIG: u16 = 0x0204;
 /// `chain: bytes, key: bytes`, both PEM.
 pub(crate) const WEBTRANSPORT_CERTIFICATE: u16 = 0x0205;
+/// A network interface name, as raw UTF-8; pins all QUIC traffic to it.
+pub(crate) const QUIC_INTERFACE: u16 = 0x0206;
 
 /// Returns every listen address, as a list of strings.
 pub(crate) const LISTEN_ADDRS: u32 = 0x0201;
@@ -50,6 +52,7 @@ pub(crate) struct Transport {
     /// Encoded, because the defaults it overrides depend on the platform.
     tcp: Option<Vec<u8>>,
     pub(crate) certificate: Option<Certificate>,
+    pub(crate) quic_interface: Option<String>,
 }
 
 /// A PEM certificate chain and its private key.
@@ -186,6 +189,10 @@ impl Lane for Transport {
                 let (chain, key) = (value.bytes()?.to_vec(), value.bytes()?.to_vec());
                 once(&mut self.certificate, Certificate { chain, key })
             }
+            QUIC_INTERFACE => {
+                let name = core::str::from_utf8(value.rest()).map_err(Failure::invalid)?;
+                once(&mut self.quic_interface, name.to_owned())
+            }
             _ => Err(Failure::invalid("unknown setting")),
         }
     }
@@ -210,11 +217,18 @@ impl Lane for Transport {
                 .webtransport_certificate_pem(chain, key)
                 .map_err(Failure::invalid)?;
         }
+        if let Some(interface) = self.quic_interface.take() {
+            builder = builder.quic_interface(interface);
+        }
         Ok(builder)
     }
 
     fn check_portable(&self) -> Result<(), Failure> {
-        if self.listen_default || self.quic.is_some() || self.certificate.is_some() {
+        if self.listen_default
+            || self.quic.is_some()
+            || self.certificate.is_some()
+            || self.quic_interface.is_some()
+        {
             return Err(Failure::invalid("a portable endpoint has no QUIC"));
         }
         Ok(())

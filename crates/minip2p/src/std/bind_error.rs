@@ -158,6 +158,14 @@ pub enum EndpointOptionsError {
          `/ip4|ip6/udp/<port>/quic-v1/webtransport`; add one with EndpointBuilder::listen_on"
     )]
     WebTransportCertificateWithoutListener,
+    /// A QUIC network interface was configured, but no QUIC listener or
+    /// relay-mesh backbone would use it.
+    #[cfg(feature = "quic")]
+    #[error(
+        "a QUIC network interface was configured, but no QUIC listener or relay-mesh backbone \
+         is enabled; add a QUIC listen address with EndpointBuilder::listen_on or listen_default"
+    )]
+    QuicInterfaceWithoutListener,
     /// Relay-server announce addresses were configured without enabling the
     /// relay server.
     #[cfg(feature = "relay-server")]

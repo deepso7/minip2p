@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use minip2p::{
     BeaconConfig, BindError, Endpoint, EndpointBuilder, EndpointOptionsError, GossipsubConfig,
-    MdnsConfig, Multiaddr, NatConfig, PeerDiscoveryConfig, PeerId, QuicBindError,
+    IoErrorKind, MdnsConfig, Multiaddr, NatConfig, PeerDiscoveryConfig, PeerId, QuicBindError,
     ReservationPolicy, TransportError, WaitHandle,
 };
 
@@ -1053,13 +1053,23 @@ fn map_bind_error(error: BindError) -> FfiError {
             | QuicBindError::Tls { .. }
             | QuicBindError::Certificate(_)
             | QuicBindError::AddressFamilies { .. }
-            | QuicBindError::PqPolicy(_),
+            | QuicBindError::PqPolicy(_)
+            | QuicBindError::Interface {
+                operation: "validate",
+                kind: IoErrorKind::InvalidInput,
+                ..
+            },
         ) => config(ConfigCapability::Transport),
         BindError::Quic(QuicBindError::InvalidAddress { .. })
         | BindError::Listen(TransportError::InvalidAddress { .. }) => {
             FfiError::InvalidAddress { detail }
         }
-        BindError::Quic(QuicBindError::Socket { .. })
+        BindError::Quic(
+            QuicBindError::Socket { .. }
+            | QuicBindError::InterfaceNotFound { .. }
+            | QuicBindError::InterfaceUnsupported { .. }
+            | QuicBindError::Interface { .. },
+        )
         | BindError::Listen(_)
         | BindError::MdnsSocket(_)
         | BindError::ReadinessPoll { .. } => FfiError::Transport { detail },
@@ -1084,7 +1094,8 @@ fn map_options_error(error: EndpointOptionsError) -> FfiError {
         }
         EndpointOptionsError::NoTransport
         | EndpointOptionsError::DuplicateQuicFamily { .. }
-        | EndpointOptionsError::TransportConflict(_) => FfiError::InvalidConfig {
+        | EndpointOptionsError::TransportConflict(_)
+        | EndpointOptionsError::QuicInterfaceWithoutListener => FfiError::InvalidConfig {
             capability: ConfigCapability::Options,
             detail,
         },

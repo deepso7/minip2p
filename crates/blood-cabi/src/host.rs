@@ -19,6 +19,7 @@ use minip2p::{
     Multiaddr, PeerAddr, PeerId, Platform, QuicBindError, StdPlatform, StreamId, StreamKey,
     TransportError,
 };
+use minip2p_core::platform::IoErrorKind;
 
 use crate::batch::{MIN_BATCH, Queue, Record, Slot, Writer};
 use crate::control::{self, Protocol};
@@ -530,12 +531,22 @@ fn bind_configured(mut settings: Settings) -> Result<Host, Failure> {
 }
 
 /// Tells settings that can never work from what may work later. Only the
-/// endpoint's own listen addresses have a cause: for a mesh or mDNS socket,
-/// changing those would not help.
+/// endpoint's own listen addresses and QUIC interface have a cause: for a mesh
+/// or mDNS socket, changing those would not help.
 fn bind_failure(error: &BindError) -> Failure {
     let cause = match error {
         BindError::Listen(TransportError::ListenFailed { kind, .. })
         | BindError::Quic(QuicBindError::Socket { kind, .. }) => (*kind).into(),
+        BindError::Quic(QuicBindError::Interface {
+            operation: "validate",
+            kind: IoErrorKind::InvalidInput,
+            ..
+        }) => OpenCause::Other,
+        BindError::Quic(
+            QuicBindError::InterfaceNotFound { .. }
+            | QuicBindError::InterfaceUnsupported { .. }
+            | QuicBindError::Interface { .. },
+        ) => OpenCause::InterfaceUnavailable,
         _ => OpenCause::Other,
     };
     let failure = match error {
@@ -544,14 +555,24 @@ fn bind_failure(error: &BindError) -> Failure {
             | QuicBindError::InvalidLimit { .. }
             | QuicBindError::InvalidAddress { .. }
             | QuicBindError::AddressFamilies { .. }
-            | QuicBindError::WebTransportCertificate(_),
+            | QuicBindError::WebTransportCertificate(_)
+            | QuicBindError::Interface {
+                operation: "validate",
+                kind: IoErrorKind::InvalidInput,
+                ..
+            },
         )
         | BindError::RelayMesh(
             QuicBindError::PqPolicy(_)
             | QuicBindError::InvalidLimit { .. }
             | QuicBindError::InvalidAddress { .. }
             | QuicBindError::AddressFamilies { .. }
-            | QuicBindError::WebTransportCertificate(_),
+            | QuicBindError::WebTransportCertificate(_)
+            | QuicBindError::Interface {
+                operation: "validate",
+                kind: IoErrorKind::InvalidInput,
+                ..
+            },
         ) => Failure::invalid(error),
         BindError::Entropy(_)
         | BindError::Listen(_)
@@ -923,8 +944,6 @@ mod ack_tests;
 
 #[cfg(test)]
 mod tests {
-    use minip2p_core::platform::IoErrorKind;
-
     use super::*;
 
     fn socket(kind: IoErrorKind) -> QuicBindError {
@@ -963,11 +982,46 @@ mod tests {
             check(mesh, Status::Refused, OpenCause::Other);
         }
         let families = || QuicBindError::AddressFamilies { count: 2 };
+        let invalid_interface = || QuicBindError::Interface {
+            interface: String::new(),
+            operation: "validate",
+            kind: IoErrorKind::InvalidInput,
+            detail: "interface name must not be empty".to_owned(),
+        };
         for error in [
             BindError::Quic(families()),
             BindError::RelayMesh(families()),
+            BindError::Quic(invalid_interface()),
+            BindError::RelayMesh(invalid_interface()),
         ] {
             check(error, Status::InvalidArgument, OpenCause::Other);
+        }
+        let unavailable_interface = [
+            QuicBindError::InterfaceNotFound {
+                interface: "lan0".to_owned(),
+            },
+            QuicBindError::InterfaceUnsupported {
+                interface: "lan0".to_owned(),
+                reason: "only supported on Linux",
+            },
+            QuicBindError::Interface {
+                interface: "lan0".to_owned(),
+                operation: "SO_BINDTOIFINDEX",
+                kind: IoErrorKind::PermissionDenied,
+                detail: "operation not permitted".to_owned(),
+            },
+        ];
+        for error in unavailable_interface {
+            check(
+                BindError::Quic(error.clone()),
+                Status::Refused,
+                OpenCause::InterfaceUnavailable,
+            );
+            check(
+                BindError::RelayMesh(error),
+                Status::Refused,
+                OpenCause::Other,
+            );
         }
         let defect = BindError::Invariant { reason: "a defect" };
         check(defect, Status::Refused, OpenCause::Other);

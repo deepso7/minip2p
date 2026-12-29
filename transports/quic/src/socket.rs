@@ -14,6 +14,7 @@ use minip2p_transport::{ConnectionIdAllocator, ConnectionNamespace};
 use quinn_udp::{RecvMeta, UdpSocketState};
 
 use crate::diagnostics::{DatagramTally, SocketBuffers};
+use crate::interface::InterfaceGuard;
 
 /// Largest UDP payload a single datagram can carry.
 const MAX_DATAGRAM_SIZE: usize = 65_535;
@@ -126,7 +127,7 @@ impl Received {
 /// configured for the socket's family, and each socket has its own receive bound, so one family's
 /// traffic cannot starve the other's.
 pub(crate) struct Socket {
-    pub(crate) udp: UdpSocket,
+    udp: UdpSocket,
     state: UdpSocketState,
     /// Fixed when the socket was bound.
     pub(crate) local_addr: SocketAddr,
@@ -260,6 +261,27 @@ impl Socket {
         !self.pending.is_empty()
     }
 
+    /// Clones the underlying UDP socket for `PollSource::attach`.
+    pub(crate) fn try_clone_udp(&self) -> io::Result<UdpSocket> {
+        self.udp.try_clone()
+    }
+
+    /// Sends one raw UDP datagram, enforcing `guard` before transmitting.
+    pub(crate) fn send_raw_datagram(
+        &mut self,
+        destination: SocketAddr,
+        payload: &[u8],
+        guard: Option<&mut InterfaceGuard>,
+    ) -> io::Result<()> {
+        if let Some(guard) = guard {
+            let src_ip = (!self.local_addr.ip().is_unspecified()).then_some(self.local_addr.ip());
+            guard.check_route(src_ip, self.local_addr.port(), destination)?;
+        }
+        self.udp.send_to(payload, destination)?;
+        self.tally.sent(1, payload.len());
+        Ok(())
+    }
+
     /// Sends one engine transmit whose bytes are `contents`.
     ///
     /// Returns `Ok(true)` once it left, and `Ok(false)` when it was retained:
@@ -273,6 +295,7 @@ impl Socket {
         &mut self,
         transmit: &quinn_proto::Transmit,
         contents: &[u8],
+        guard: Option<&mut InterfaceGuard>,
     ) -> io::Result<bool> {
         let transmit = quinn_udp::Transmit {
             destination: transmit.destination,
@@ -292,7 +315,7 @@ impl Socket {
             self.retain(&transmit);
             return Ok(false);
         }
-        match self.try_send(&transmit) {
+        match self.try_send(&transmit, guard) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 self.retain(&transmit);
@@ -305,16 +328,34 @@ impl Socket {
     /// Best-effort send for stateless replies (Retry, version negotiation,
     /// stateless reset, refusals) that the peer regenerates by retransmitting.
     /// Retained on `WouldBlock` while there is room; dropped otherwise.
-    pub(crate) fn send_stateless(&mut self, transmit: &quinn_proto::Transmit, contents: &[u8]) {
-        match self.send(transmit, contents) {
+    pub(crate) fn send_stateless(
+        &mut self,
+        transmit: &quinn_proto::Transmit,
+        contents: &[u8],
+        guard: Option<&mut InterfaceGuard>,
+    ) {
+        match self.send(transmit, contents, guard) {
             Ok(_) | Err(_) => {}
         }
     }
 
-    fn try_send(&mut self, transmit: &quinn_udp::Transmit<'_>) -> io::Result<()> {
+    fn try_send(
+        &mut self,
+        transmit: &quinn_udp::Transmit<'_>,
+        guard: Option<&mut InterfaceGuard>,
+    ) -> io::Result<()> {
         #[cfg(test)]
         if self.blocked {
             return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if let Some(guard) = guard {
+            let src_ip = transmit
+                .src_ip
+                .filter(|ip| !ip.is_unspecified())
+                .or_else(|| {
+                    (!self.local_addr.ip().is_unspecified()).then_some(self.local_addr.ip())
+                });
+            guard.check_route(src_ip, self.local_addr.port(), transmit.destination)?;
         }
         self.state.try_send((&self.udp).into(), transmit)?;
         self.tally.sent(
@@ -346,9 +387,9 @@ impl Socket {
     ///
     /// Retained transmits may target different destinations, so a dead route
     /// for one neither fails the flush nor blocks the rest: it is dropped.
-    pub(crate) fn flush(&mut self) {
+    pub(crate) fn flush(&mut self, mut guard: Option<&mut InterfaceGuard>) {
         while let Some(pending) = self.pending.pop_front() {
-            match self.try_send(&pending.as_transmit()) {
+            match self.try_send(&pending.as_transmit(), guard.as_deref_mut()) {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     self.pending.push_front(pending);
                     break;
@@ -422,6 +463,18 @@ impl Socket {
             self.recv_calls += 1;
         }
         Ok(true)
+    }
+
+    /// Non-blocking check for a datagram queued on this socket.
+    #[cfg(test)]
+    pub(crate) fn has_queued_input(&self) -> bool {
+        has_queued_input(&self.udp)
+    }
+
+    /// Clones the underlying UDP socket for tests.
+    #[cfg(test)]
+    pub(crate) fn clone_udp(&self) -> UdpSocket {
+        self.udp.try_clone().expect("clone UDP socket")
     }
 
     /// Segments the platform lets one transmit carry.

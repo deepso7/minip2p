@@ -47,7 +47,11 @@ priv fn TransportEnd.step(mut s: TransportEnd, mut e: minip2p.Endpoint) needs { 
 /// Echoes `text` over one address of `server`, sleeping on the descriptors whenever neither side has
 /// work. Returns how often a descriptor ended the sleep.
 priv fn echo_over(mut server: minip2p.Endpoint, address: str, listen: str, text: [u8]) -> u64 needs { minip2p.Native, std.sys.Clock, std.sys.Poll } fails { minip2p.Error, minip2p.ConfigError, Fault, std.sys.IoError } {
-    let client = minip2p.Endpoint.open_config(transport_config(listen))?
+    echo_with(mut server, address, transport_config(listen), text)?
+}
+
+priv fn echo_with(mut server: minip2p.Endpoint, address: str, client_config: minip2p.Config, text: [u8]) -> u64 needs { minip2p.Native, std.sys.Clock, std.sys.Poll } fails { minip2p.Error, minip2p.ConfigError, Fault, std.sys.IoError } {
+    let client = minip2p.Endpoint.open_config(client_config)?
     defer client.close()
     let poller = std.sys.Poll.open()?
     let ready: Vec<std.sys.PollEvent> = []
@@ -186,5 +190,47 @@ test "a WebTransport certificate is replaced only by one that works" {
         let none: Option<minip2p.Error> = try { own.set_webtransport_certificate(TEST_LEAF, TEST_LEAF_KEY)?; .None } catch { x => .Some(x) }
         assert none == .Some(.Native { op: "set_webtransport_certificate", reason: .Refused })
         assert transport_refusal(transport_config(QUIC).with_webtransport_certificate(TEST_LEAF, TEST_LEAF_KEY)) is .Some(x) && x.reason == .InvalidArgument
+    }
+}
+
+test "a QUIC interface setting validates inputs, reports unavailable interfaces, and pins loopback on Linux" {
+    provide { std.sys.Host, minip2p.PortableNative, minip2p.Native } {
+        let missing = transport_refusal(transport_config(QUIC).with_quic_interface("minip2p_no_such_if0"))
+        assert missing is .Some(e) && e.reason == .Refused && e.cause == .InterfaceUnavailable && e.message.contains("minip2p_no_such_if0")
+
+        let invalid = [
+            (transport_config(QUIC).with_quic_interface(""), "empty"),
+            (transport_config(QUIC).with_quic_interface("lo").with_quic_interface("lo"), "given twice"),
+            (transport_config(TCP).with_quic_interface("lo"), "QUIC"),
+        ]
+        for w in invalid {
+            assert transport_refusal(w.0) is .Some(e) && e.reason == .InvalidArgument && e.cause == .Other && e.message.contains(w.1)
+        }
+
+        let portable: Option<minip2p.ConfigError> = try {
+            minip2p.PortableEndpoint.open(
+                "10.0.0.1/24",
+                minip2p.Config.new().with_listen("/ip4/10.0.0.1/tcp/4001").with_quic_interface("lo"),
+            )?.close()
+            .None
+        } catch { e => .Some(e) }
+        assert portable is .Some(e) && e.reason == .InvalidArgument && e.cause == .Other && e.message.contains("portable")
+
+        let pinned: Result<str, minip2p.ConfigError> = try {
+            let server = minip2p.Endpoint.open_config(transport_config(QUIC).with_quic_interface("lo"))?
+            defer server.close()
+            let addr = server.addr()?
+            let _ = echo_with(mut server, addr, transport_config(QUIC).with_quic_interface("lo"), b"pinned loopback")?
+            .Ok(addr)
+        } catch {
+            minip2p.ConfigError { reason, message, cause } => .Err(minip2p.ConfigError { reason, message, cause }),
+            _ => ?
+        }
+        match pinned {
+            .Ok(addr) => { assert addr.contains("/quic-v1/") }
+            .Err(e) => {
+                assert e.reason == .Refused && e.cause == .InterfaceUnavailable && e.message.contains("only supported on Linux")
+            }
+        }
     }
 }
