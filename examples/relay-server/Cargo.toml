@@ -45,7 +45,7 @@ toml = { version = "1.2.3", default-features = false, features = [
 # Release binaries are static musl, whose allocator roughly halves relayed
 # throughput; mimalloc brings it back to the glibc build's.
 [target.'cfg(target_env = "musl")'.dependencies]
-mimalloc = { version = "0.1.52", default-features = false }
+mimalloc = { version = "3.7.3", default-features = false }
 
 [dev-dependencies]
 tempfile = "3.27.0"
