@@ -68,7 +68,7 @@ napi = { version = "=3.17.0", default-features = false, features = [
   "napi8",
   "serde-json",
 ] }
-napi-derive = "=3.8.0"
+napi-derive = "=3.9.0"
 serde = { workspace = true, features = ["std"] }
 
 [build-dependencies]
