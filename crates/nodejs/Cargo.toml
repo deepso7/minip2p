@@ -72,4 +72,4 @@ napi-derive = "=3.8.0"
 serde = { workspace = true, features = ["std"] }
 
 [build-dependencies]
-napi-build = "=2.7.0"
+napi-build = "=2.8.0"
